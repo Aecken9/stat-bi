@@ -491,8 +491,8 @@ def _newcombe_interval(
 ) -> tuple[float, float]:
     """Newcombe's (1998) interval for a difference of proportions from two Wilson intervals.
 
-    Used when every bootstrap draw is identical (no successes or no failures), where a
-    resampling interval of zero width would claim certainty.
+    Used when the bootstrap interval has zero width (for example no successes or no failures),
+    which would claim certainty.
     """
     a, b = groups
     low = diff - math.hypot(b.rate_pct - b.ci_low, a.ci_high - a.rate_pct)
@@ -671,8 +671,8 @@ def _interpret_comparison(
             (
                 "The interval for the difference is a seeded percentile bootstrap and"
                 if interval_kind == "bootstrap"
-                else "Every bootstrap draw was identical, so the interval for the difference is "
-                "Newcombe's, built from Wilson intervals. It"
+                else "Resampling gave an interval of zero width, so the interval for the "
+                "difference is Newcombe's, built from Wilson intervals. It"
             )
             + " can disagree slightly with the p-value near the threshold. Observed power "
             "restates the p-value; use the minimum detectable effect (80% power) for planning."

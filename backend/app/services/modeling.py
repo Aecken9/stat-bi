@@ -41,8 +41,9 @@ class ResidualSample:
 class ModelComparison:
     """Naive (predictors only) against adjusted (predictors plus controls), on the same rows.
 
-    When `robust_errors` is set, OLS intervals and p-values are heteroskedasticity-robust (HC3)
-    because the Breusch-Pagan test rejected constant variance. Logit estimates are log-odds.
+    When `robust_errors` is set, OLS intervals and p-values are heteroskedasticity-robust (HC3,
+    or HC1 when a row has leverage 1) because the Breusch-Pagan test rejected constant variance.
+    Logit estimates are log-odds.
     `fit` describes the adjusted model. `primary_term` is the first term of the first predictor:
     the effect the interpretation talks about.
     """
