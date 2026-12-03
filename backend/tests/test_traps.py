@@ -246,7 +246,8 @@ def test_same_seed_builds_identical_tables(
     build_novacart_in_new_process: Callable[[], Path],
 ):
     """DATA_SPEC "Global": "Seed: `SEED = 20261203`, via `numpy.random.default_rng(SEED)`. Same
-    seed ⇒ byte-identical DuckDB."
+    seed ⇒ identical table contents (the `.duckdb` file bytes may differ: DuckDB writes a per-file
+    header)."
 
     Compares the session's build with a second build in this process and a third in a new one.
     """

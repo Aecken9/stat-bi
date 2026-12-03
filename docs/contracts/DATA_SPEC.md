@@ -5,7 +5,7 @@
 
 ## Global
 - Period: `2025-12-01` to `2026-11-30` (12 full months; "latest month" = 2026-11; Q3 = Jul–Sep 2026).
-- Seed: `SEED = 20261203`, via `numpy.random.default_rng(SEED)`. Same seed ⇒ byte-identical DuckDB.
+- Seed: `SEED = 20261203`, via `numpy.random.default_rng(SEED)`. Same seed ⇒ identical table contents (the `.duckdb` file bytes may differ: DuckDB writes a per-file header).
 - Output: `backend/data/novacart.duckdb` (git-ignored; rebuilt by `python -m app.db.seed_novacart`).
 - Sizes (±5%): sessions ≈ 60,000 · orders ≈ 7,500 · customers ≈ 4,500 · campaigns = 18 · regions = 6 · products ≈ 120.
 
