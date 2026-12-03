@@ -201,3 +201,33 @@ SELECT
 FROM main.fact_sessions AS s
 GROUP BY CAST(s.session_ts AS DATE), s.device
 ORDER BY date, device;
+
+CREATE OR REPLACE VIEW main.vw_sessions AS
+SELECT
+    s.session_id,
+    s.session_ts,
+    CAST(s.session_ts AS DATE) AS date,
+    CAST(date_trunc('month', s.session_ts) AS DATE) AS month,
+    s.customer_id,
+    c.tier,
+    COALESCE(c.is_wholesale, FALSE) AS is_wholesale,
+    s.campaign_id,
+    s.channel,
+    s.device,
+    s.region,
+    s.checkout_latency_ms,
+    s.converted,
+    o.order_id,
+    o.product_id,
+    o.quantity,
+    o.gross_revenue,
+    o.discount_amount,
+    o.promo_code,
+    o.cogs,
+    o.net_margin
+FROM main.fact_sessions AS s
+LEFT JOIN main.dim_customers AS c
+    ON c.customer_id = s.customer_id
+LEFT JOIN main.fact_orders AS o
+    ON o.session_id = s.session_id
+ORDER BY s.session_id;

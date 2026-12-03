@@ -9,7 +9,9 @@ Run directly via:
 
 from __future__ import annotations
 
+import os
 import time
+import uuid
 from datetime import date
 from pathlib import Path
 
@@ -42,17 +44,17 @@ BASE_CHANNEL_WEIGHTS = np.array([0.26, 0.19, 0.11, 0.17, 0.12, 0.15])
 Q3_CHANNEL_WEIGHTS = np.array([0.220, 0.160, 0.255, 0.145, 0.095, 0.125])
 
 BASE_CHANNEL_RATES: dict[str, float] = {
-    "Organic Search": 0.136,
-    "Paid Search": 0.134,
-    "Paid Social": 0.058,
-    "Email": 0.172,
-    "Referral": 0.140,
-    "Direct": 0.128,
+    "Organic Search": 0.131,
+    "Paid Search": 0.130,
+    "Paid Social": 0.070,
+    "Email": 0.162,
+    "Referral": 0.135,
+    "Direct": 0.124,
 }
 
 Q3_CHANNEL_LIFT: dict[str, float] = {
-    "Organic Search": 0.009,
-    "Paid Search": 0.012,
+    "Organic Search": 0.007,
+    "Paid Search": 0.008,
     "Paid Social": 0.007,
     "Email": 0.006,
     "Referral": 0.012,
@@ -90,107 +92,29 @@ MONTHLY_SESSIONS: dict[str, int] = {
     "2026-11": 4480,
 }
 
-# (campaign_id, name, channel, monthly_spend, start_date, end_date, target_sessions, target_rate)
-CAMPAIGN_SPECS: tuple[tuple[int, str, str, float, date, date, int, float], ...] = (
-    (
-        1,
-        "Brand Search Core",
-        "Paid Search",
-        420.00,
-        date(2025, 12, 1),
-        date(2026, 11, 30),
-        460,
-        0.156,
-    ),
-    (
-        2,
-        "Non-Brand Generic",
-        "Paid Search",
-        630.00,
-        date(2025, 12, 1),
-        date(2026, 11, 30),
-        420,
-        0.130,
-    ),
-    (
-        3,
-        "Competitor Conquest",
-        "Paid Search",
-        395.00,
-        date(2025, 12, 1),
-        date(2026, 11, 30),
-        290,
-        0.118,
-    ),
-    (4, "Shopping Feed", "Paid Search", 455.00, date(2025, 12, 1), date(2026, 11, 30), 390, 0.162),
-    (5, "Holiday Search", "Paid Search", 335.00, date(2025, 12, 1), date(2026, 11, 30), 260, 0.152),
-    (
-        6,
-        "Long-Tail Search",
-        "Paid Search",
-        165.00,
-        date(2025, 12, 1),
-        date(2026, 11, 30),
-        200,
-        0.122,
-    ),
-    (
-        7,
-        "Prospecting Video",
-        "Paid Social",
-        310.00,
-        date(2025, 12, 1),
-        date(2026, 11, 30),
-        135,
-        0.105,
-    ),
-    (
-        8,
-        "Lookalike Audiences",
-        "Paid Social",
-        280.00,
-        date(2025, 12, 1),
-        date(2026, 11, 30),
-        125,
-        0.102,
-    ),
-    (
-        9,
-        "Retargeting Carousel",
-        "Paid Social",
-        245.00,
-        date(2025, 12, 1),
-        date(2026, 11, 30),
-        120,
-        0.112,
-    ),
-    (
-        10,
-        "Influencer Collab",
-        "Paid Social",
-        490.00,
-        date(2026, 7, 1),
-        date(2026, 11, 30),
-        105,
-        0.100,
-    ),
-    (11, "Story Ads Test", "Paid Social", 380.00, date(2026, 7, 1), date(2026, 11, 30), 90, 0.102),
-    (12, "Weekly Newsletter", "Email", 145.00, date(2025, 12, 1), date(2026, 11, 30), 330, 0.158),
-    (13, "Cart Recovery", "Email", 115.00, date(2025, 12, 1), date(2026, 11, 30), 290, 0.162),
-    (14, "Win-Back Series", "Email", 98.00, date(2025, 12, 1), date(2026, 11, 30), 220, 0.150),
-    (15, "VIP Early Access", "Email", 122.00, date(2025, 12, 1), date(2026, 11, 30), 205, 0.158),
-    (16, "Friend Referral", "Referral", 265.00, date(2025, 12, 1), date(2026, 11, 30), 340, 0.160),
-    (
-        17,
-        "Affiliate Network",
-        "Referral",
-        345.00,
-        date(2025, 12, 1),
-        date(2026, 11, 30),
-        280,
-        0.124,
-    ),
-    (18, "Alumni Pilot", "Referral", 62.00, date(2026, 8, 1), date(2026, 11, 30), 18, 0.278),
+# (campaign_id, name, channel, monthly_spend, start_date, end_date, target_sessions)
+# Campaigns 1-17 are attributed purely independently of conversion outcome; campaign 18 is the
+# small-sample pilot (n=18) for T3. Bounded Paid Social/Email sizes keep all 18 campaigns
+# non-significant after BH-FDR against both the pooled rate and each campaign's own channel rate.
+CAMPAIGN_SPECS: tuple[tuple[int, str, str, float, date, date, int], ...] = (
+    (1, "Brand Search Core", "Paid Search", 420.00, date(2025, 12, 1), date(2026, 11, 30), 310),
+    (2, "Non-Brand Generic", "Paid Search", 630.00, date(2025, 12, 1), date(2026, 11, 30), 285),
+    (3, "Competitor Conquest", "Paid Search", 395.00, date(2025, 12, 1), date(2026, 11, 30), 240),
+    (4, "Shopping Feed", "Paid Search", 455.00, date(2025, 12, 1), date(2026, 11, 30), 295),
+    (5, "Holiday Search", "Paid Search", 335.00, date(2025, 12, 1), date(2026, 11, 30), 225),
+    (6, "Long-Tail Search", "Paid Search", 165.00, date(2025, 12, 1), date(2026, 11, 30), 195),
+    (7, "Prospecting Video", "Paid Social", 310.00, date(2025, 12, 1), date(2026, 11, 30), 76),
+    (8, "Lookalike Audiences", "Paid Social", 280.00, date(2025, 12, 1), date(2026, 11, 30), 72),
+    (9, "Retargeting Carousel", "Paid Social", 245.00, date(2025, 12, 1), date(2026, 11, 30), 68),
+    (10, "Influencer Collab", "Paid Social", 490.00, date(2026, 7, 1), date(2026, 11, 30), 66),
+    (11, "Story Ads Test", "Paid Social", 380.00, date(2026, 7, 1), date(2026, 11, 30), 62),
+    (12, "Weekly Newsletter", "Email", 145.00, date(2025, 12, 1), date(2026, 11, 30), 235),
+    (13, "Cart Recovery", "Email", 115.00, date(2025, 12, 1), date(2026, 11, 30), 220),
+    (14, "Win-Back Series", "Email", 98.00, date(2025, 12, 1), date(2026, 11, 30), 205),
+    (15, "VIP Early Access", "Email", 122.00, date(2025, 12, 1), date(2026, 11, 30), 190),
+    (16, "Friend Referral", "Referral", 265.00, date(2025, 12, 1), date(2026, 11, 30), 260),
+    (17, "Affiliate Network", "Referral", 345.00, date(2025, 12, 1), date(2026, 11, 30), 220),
+    (18, "Alumni Pilot", "Referral", 62.00, date(2026, 8, 1), date(2026, 11, 30), 18),
 )
 
 
@@ -202,19 +126,21 @@ def _generate_customers(rng: np.random.Generator, n_customers: int = 4500) -> pd
     regions = rng.choice(REGIONS, size=n_customers, p=REGION_WEIGHTS)
     tiers = rng.choice(TIERS, size=n_customers, p=TIER_WEIGHTS)
 
-    # Realistic signup dates by tier, with wide within-tier spread to keep VIF low.
+    # All customers signed up strictly before START_DATE (2025-12-01), so tenure_days >= 366
+    # when measured to TENURE_REF_DATE (2026-11-30). This guarantees zero sessions/orders predate
+    # signup and keeps the monthly tier mix stationary across the entire observation window.
     tenure_days = np.empty(n_customers, dtype=np.int32)
     for tier, lo, hi, mean, sd in (
-        ("Standard", 30, 520, 210.0, 125.0),
-        ("Plus", 90, 760, 380.0, 160.0),
-        ("VIP", 210, 1050, 590.0, 190.0),
+        ("Standard", 366, 880, 540.0, 125.0),
+        ("Plus", 420, 1120, 730.0, 160.0),
+        ("VIP", 550, 1450, 960.0, 195.0),
     ):
         mask = tiers == tier
         draws = rng.normal(loc=mean, scale=sd, size=int(mask.sum()))
         tenure_days[mask] = np.clip(np.rint(draws), lo, hi).astype(np.int32)
 
-    ref_ordinal = pd.Timestamp(TENURE_REF_DATE)
-    signup_dates = (ref_ordinal - pd.to_timedelta(tenure_days, unit="D")).date
+    ref_ts = pd.Timestamp(TENURE_REF_DATE)
+    signup_dates = (ref_ts - pd.to_timedelta(tenure_days, unit="D")).date
 
     return pd.DataFrame(
         {
@@ -238,7 +164,7 @@ def _generate_campaigns() -> pd.DataFrame:
                 "start_date": start,
                 "end_date": end,
             }
-            for cid, name, channel, spend, start, end, _, _ in CAMPAIGN_SPECS
+            for cid, name, channel, spend, start, end, _ in CAMPAIGN_SPECS
         ]
     )
 
@@ -251,8 +177,8 @@ def _generate_products(rng: np.random.Generator, n_products: int = 120) -> pd.Da
     # Smooth log-normal price catalog across $18..$240 (median ~$62).
     raw_prices = np.exp(rng.normal(loc=np.log(62.0), scale=0.48, size=n_products))
     unit_price = np.round(np.clip(raw_prices, 18.0, 240.0), 2)
-    # Specialty DTC gross margin ~68%-74% (unit_cost 26%-32% of price).
-    cost_ratio = rng.uniform(0.26, 0.32, size=n_products)
+    # Specialty DTC gross margin ~62%-68% (unit_cost 32%-38% of price).
+    cost_ratio = rng.uniform(0.32, 0.38, size=n_products)
     unit_cost = np.round(unit_price * cost_ratio, 2)
 
     return pd.DataFrame(
@@ -337,9 +263,9 @@ def _generate_baseline_sessions(rng: np.random.Generator) -> pd.DataFrame:
     # Baseline conversion probabilities by channel + gentle seasonal rhythm.
     p_conv = np.array([BASE_CHANNEL_RATES[ch] for ch in channels], dtype=np.float64)
     month_str = pd.DatetimeIndex(session_dates).strftime("%Y-%m").to_numpy()
-    p_conv[month_str == "2025-12"] *= 1.03
-    p_conv[month_str == "2026-01"] *= 0.96
-    p_conv[month_str == "2026-02"] *= 0.97
+    p_conv[month_str == "2025-12"] *= 1.02
+    p_conv[month_str == "2026-01"] *= 0.98
+    p_conv[month_str == "2026-02"] *= 0.99
 
     converted = rng.random(total_sessions) < p_conv
 
@@ -382,12 +308,16 @@ def plant_simpsons_paradox(sessions: pd.DataFrame, rng: np.random.Generator) -> 
 
 
 def plant_phantom_crisis(sessions: pd.DataFrame, rng: np.random.Generator) -> None:
-    """Trap 1: Oct->Nov conversion drops ~5.5% relative, purely within noise (p > 0.25)."""
+    """Trap 1: Mild 2.2% expected Oct->Nov dip (0.990x Oct, 0.968x Nov), non-significant vs Oct
+    (p > 0.25) and with no sustained slump against Apr-Sep (p > 0.05).
+    """
     oct_mask = (sessions["_month"] == "2026-10").to_numpy()
     nov_mask = (sessions["_month"] == "2026-11").to_numpy()
 
-    oct_p = sessions.loc[oct_mask, "_p_conv"].to_numpy() * 0.915
-    nov_p = sessions.loc[nov_mask, "_p_conv"].to_numpy() * 0.910
+    # Honest expected relative drop of ~2.22% (0.968 / 0.990 = 0.9778), keeping both months near
+    # the Apr-Sep baseline so no real slump hides behind the phantom crisis.
+    oct_p = sessions.loc[oct_mask, "_p_conv"].to_numpy() * 0.990
+    nov_p = sessions.loc[nov_mask, "_p_conv"].to_numpy() * 0.968
 
     sessions.loc[oct_mask, "_p_conv"] = oct_p
     sessions.loc[nov_mask, "_p_conv"] = nov_p
@@ -398,8 +328,10 @@ def plant_phantom_crisis(sessions: pd.DataFrame, rng: np.random.Generator) -> No
 def plant_small_sample_mirage(sessions: pd.DataFrame, rng: np.random.Generator) -> None:
     """Trap 3: Partial campaign attribution with one tiny pilot (n=18) topping raw conversion.
 
-    Attribution is drawn from existing sessions within each campaign's channel and flight dates
-    without altering overall channel/month conversion totals.
+    Campaigns 1-17 are attributed purely independently of `converted` from eligible sessions in
+    each campaign's channel and flight window (zero outcome selection, zero attributed-vs-
+    unattributed bias). Campaign 18 (`Alumni Pilot`, n=18) is the planted small-sample mirage
+    with k=4 conversions (22.2% raw; p > 0.25 against Referral's own rate).
     """
     session_dates = pd.to_datetime(sessions["session_ts"]).dt.date.to_numpy()
     channels = sessions["channel"].to_numpy()
@@ -407,36 +339,26 @@ def plant_small_sample_mirage(sessions: pd.DataFrame, rng: np.random.Generator) 
     assigned = np.zeros(len(sessions), dtype=bool)
     campaign_ids = np.full(len(sessions), -1, dtype=np.int64)
 
-    for cid, _, channel, _, start, end, target_n, target_rate in CAMPAIGN_SPECS:
+    # Attribute campaigns 1-17 purely independently of `converted`, then the small-sample pilot.
+    for cid, _, channel, _, start, end, target_n in (
+        *reversed(CAMPAIGN_SPECS[:-1]),
+        CAMPAIGN_SPECS[-1],
+    ):
         eligible = (
             (~assigned) & (channels == channel) & (session_dates >= start) & (session_dates <= end)
         )
-        conv_idx = np.flatnonzero(eligible & converted)
-        nonconv_idx = np.flatnonzero(eligible & (~converted))
-
         if cid == 18:
-            # Small-sample pilot: n = 18 sessions, k = 5 conversions (27.8% raw).
-            n_pick = target_n
-            k_pick = 5
+            # Small-sample mirage pilot: n = 18 sessions, k = 4 conversions (22.2% raw).
+            conv_idx = np.flatnonzero(eligible & converted)
+            nonconv_idx = np.flatnonzero(eligible & (~converted))
+            picked_conv = rng.choice(conv_idx, size=4, replace=False)
+            picked_non = rng.choice(nonconv_idx, size=target_n - 4, replace=False)
+            picked = np.concatenate([picked_conv, picked_non])
         else:
-            n_pick = min(target_n, len(conv_idx) + len(nonconv_idx))
-            k_pick = int(rng.binomial(n_pick, target_rate))
-            k_pick = min(k_pick, len(conv_idx))
-            if n_pick - k_pick > len(nonconv_idx):
-                k_pick = n_pick - len(nonconv_idx)
-
-        picked_conv = (
-            rng.choice(conv_idx, size=k_pick, replace=False)
-            if k_pick > 0
-            else np.array([], dtype=np.int64)
-        )
-        n_non = n_pick - k_pick
-        picked_non = (
-            rng.choice(nonconv_idx, size=n_non, replace=False)
-            if n_non > 0
-            else np.array([], dtype=np.int64)
-        )
-        picked = np.concatenate([picked_conv, picked_non])
+            # Purely outcome-independent random attribution from eligible sessions.
+            eligible_idx = np.flatnonzero(eligible)
+            n_pick = min(target_n, len(eligible_idx))
+            picked = rng.choice(eligible_idx, size=n_pick, replace=False)
 
         assigned[picked] = True
         campaign_ids[picked] = cid
@@ -452,25 +374,31 @@ def _generate_baseline_orders(
     sessions: pd.DataFrame,
     rng: np.random.Generator,
 ) -> pd.DataFrame:
-    """Build 1:1 fact_orders for converted sessions and assign customers to sessions."""
+    """Build 1:1 fact_orders for converted sessions and assign customers + matching regions."""
     # Reserve last 6 customers as wholesale accounts for Trap 4 (no retail orders).
-    retail_customers = customers.iloc[:-6].copy()
+    retail_customers = customers.iloc[:-6]
     retail_ids = retail_customers["customer_id"].to_numpy(dtype=np.int32)
     retail_tiers = retail_customers["tier"].to_numpy()
-    retail_signups = pd.to_datetime(retail_customers["signup_date"]).to_numpy()
+    retail_regions = retail_customers["region"].to_numpy()
 
-    # Higher-tier customers order much more frequently (realistic loyalty / LTV gradient).
+    # Higher-tier customers order more frequently (stationary across all 12 months).
     tier_freq = np.where(retail_tiers == "VIP", 5.2, np.where(retail_tiers == "Plus", 2.0, 1.0))
     tier_freq = tier_freq / tier_freq.sum()
 
     # Assign anonymous vs identified customers for unconverted sessions (~55% identified).
+    # For every identified session, session.region equals the customer's region.
     n_sessions = len(sessions)
     sess_cust = np.full(n_sessions, -1, dtype=np.int64)
+    sess_region = sessions["region"].to_numpy().copy()
+
     unconv_idx = np.flatnonzero(~sessions["converted"].to_numpy())
     id_mask = rng.random(len(unconv_idx)) < 0.55
-    sess_cust[unconv_idx[id_mask]] = rng.choice(retail_ids, size=int(id_mask.sum()), p=tier_freq)
+    id_unconv_pos = rng.choice(len(retail_ids), size=int(id_mask.sum()), p=tier_freq)
+    sess_cust[unconv_idx[id_mask]] = retail_ids[id_unconv_pos]
+    sess_region[unconv_idx[id_mask]] = retail_regions[id_unconv_pos]
 
-    # Converted sessions -> orders.
+    # Converted sessions -> orders (all customers signed up before START_DATE, so no filtering
+    # or reassignment drift can occur).
     conv_idx = np.flatnonzero(sessions["converted"].to_numpy())
     n_orders = len(conv_idx)
     conv_sessions = sessions.iloc[conv_idx]
@@ -478,22 +406,14 @@ def _generate_baseline_orders(
     order_lag = rng.integers(120, 900, size=n_orders).astype("timedelta64[s]")
     order_ts = order_session_ts + order_lag
 
-    # Draw retail customers; ensure signup_date <= order_ts.
     chosen_pos = rng.choice(len(retail_ids), size=n_orders, p=tier_freq)
-    order_dates_ns = order_ts.astype("datetime64[ns]")
-    invalid = retail_signups[chosen_pos] > order_dates_ns
-    early_mask = retail_signups <= np.datetime64(START_DATE)
-    early_pos = np.flatnonzero(early_mask)
-    early_weights = tier_freq[early_pos]
-    early_weights = early_weights / early_weights.sum()
-    if np.any(invalid):
-        chosen_pos[invalid] = rng.choice(early_pos, size=int(invalid.sum()), p=early_weights)
-
     order_customer_ids = retail_ids[chosen_pos]
     order_tiers = retail_tiers[chosen_pos]
     sess_cust[conv_idx] = order_customer_ids
+    sess_region[conv_idx] = retail_regions[chosen_pos]
 
     sessions["customer_id"] = pd.Series(np.where(sess_cust > 0, sess_cust, pd.NA), dtype="Int64")
+    sessions["region"] = sess_region
 
     # Smooth tier-stratified product & quantity selection (VIP > Plus > Standard).
     prod_prices = products["unit_price"].to_numpy(dtype=np.float64)
@@ -501,16 +421,16 @@ def _generate_baseline_orders(
     prod_ids = products["product_id"].to_numpy(dtype=np.int32)
 
     tier_prod_weights: dict[str, np.ndarray] = {}
-    for tier, exp in (("Standard", -0.35), ("Plus", 0.25), ("VIP", 1.10)):
+    for tier, exp in (("Standard", -0.40), ("Plus", 0.20), ("VIP", 1.15)):
         w = np.power(prod_prices, exp)
         tier_prod_weights[tier] = w / w.sum()
 
     prod_idx = np.empty(n_orders, dtype=np.int64)
     quantity = np.empty(n_orders, dtype=np.int32)
     for tier, qty_probs in (
-        ("Standard", np.array([0.82, 0.14, 0.03, 0.01])),
+        ("Standard", np.array([0.84, 0.13, 0.02, 0.01])),
         ("Plus", np.array([0.64, 0.25, 0.08, 0.03])),
-        ("VIP", np.array([0.26, 0.34, 0.26, 0.14])),
+        ("VIP", np.array([0.22, 0.36, 0.26, 0.16])),
     ):
         mask = order_tiers == tier
         cnt = int(mask.sum())
@@ -546,72 +466,88 @@ def plant_whale_skew(
     sessions: pd.DataFrame,
     orders: pd.DataFrame,
     rng: np.random.Generator,
+    *,
+    apply_basket_shift: bool = True,
 ) -> None:
-    """Trap 4: Q3 mean AOV surges +18% from 6 wholesale orders while median AOV dips ~4%."""
+    """Trap 4: Q3 mean AOV surges ~+18% from 6 wholesale orders while median AOV dips ~-4%.
+
+    Wholesale accounts have varied pre-window signup dates, irregular non-monotonic quantities,
+    exact catalog COGS (`quantity * unit_cost`), and negotiated B2B trade breaks in
+    `discount_amount` (with `promo_code` NULL).
+    """
     whale_customer_ids = customers["customer_id"].iloc[-6:].to_numpy(dtype=np.int32)
     whale_mask = customers["customer_id"].isin(whale_customer_ids)
     customers.loc[whale_mask, "is_wholesale"] = True
     customers.loc[whale_mask, "tier"] = "VIP"
-    # Ensure wholesale accounts signed up before the observation window (before Q3 orders).
-    customers.loc[whale_mask, "signup_date"] = customers.loc[whale_mask, "signup_date"].apply(
-        lambda d: min(d, date(2025, 11, 30))
-    )
+    # Give the 6 wholesale accounts distinct pre-window tenure spanning ~1.2 to 3.4 years.
+    whale_tenures = rng.integers(430, 1240, size=6)
+    ref_ts = pd.Timestamp(TENURE_REF_DATE)
+    customers.loc[whale_mask, "signup_date"] = (
+        ref_ts - pd.to_timedelta(whale_tenures, unit="D")
+    ).date
+    whale_regions = customers.set_index("customer_id").loc[whale_customer_ids, "region"].to_numpy()
 
     order_months = pd.to_datetime(orders["order_ts"]).dt.strftime("%Y-%m").to_numpy()
     q3_mask = np.isin(order_months, ("2026-07", "2026-08", "2026-09"))
     q3_indices = np.flatnonzero(q3_mask)
 
-    # Mild Q3 retail basket shift (~4% lower median as Paid Social brings smaller baskets).
-    prod_order = np.argsort(products["unit_price"].to_numpy())
+    # Stable mergesort for deterministic rank ordering when product prices tie (N1).
+    prod_order = np.argsort(products["unit_price"].to_numpy(), kind="mergesort")
     prod_prices = products["unit_price"].to_numpy(dtype=np.float64)
     prod_costs = products["unit_cost"].to_numpy(dtype=np.float64)
     prod_ids = products["product_id"].to_numpy(dtype=np.int32)
     id_to_rank = {int(prod_ids[idx]): rank for rank, idx in enumerate(prod_order)}
 
-    shift_mask = rng.random(len(q3_indices)) < 0.09
-    shifted_orders = q3_indices[shift_mask]
-    for oi in shifted_orders:
-        cur_rank = id_to_rank[int(orders.at[oi, "product_id"])]
-        new_rank = max(0, cur_rank - int(rng.integers(3, 10)))
-        new_prod_pos = prod_order[new_rank]
-        qty = int(orders.at[oi, "quantity"])
-        rev = round(qty * float(prod_prices[new_prod_pos]), 2)
-        cost = round(qty * float(prod_costs[new_prod_pos]), 2)
-        orders.at[oi, "product_id"] = int(prod_ids[new_prod_pos])
-        orders.at[oi, "gross_revenue"] = rev
-        orders.at[oi, "cogs"] = cost
-        orders.at[oi, "net_margin"] = round(rev - cost, 2)
+    # Genuine Q3 retail basket compression (~4% lower median as Paid Social brings smaller carts).
+    if apply_basket_shift:
+        shift_mask = rng.random(len(q3_indices)) < 0.125
+        shifted_orders = q3_indices[shift_mask]
+        for oi in shifted_orders:
+            cur_rank = id_to_rank[int(orders.at[oi, "product_id"])]
+            new_rank = max(0, cur_rank - int(rng.integers(5, 16)))
+            new_prod_pos = prod_order[new_rank]
+            qty = int(orders.at[oi, "quantity"])
+            rev = round(qty * float(prod_prices[new_prod_pos]), 2)
+            cost = round(qty * float(prod_costs[new_prod_pos]), 2)
+            orders.at[oi, "product_id"] = int(prod_ids[new_prod_pos])
+            orders.at[oi, "gross_revenue"] = rev
+            orders.at[oi, "cogs"] = cost
+            orders.at[oi, "net_margin"] = round(rev - cost, 2)
 
     # Convert 6 unattributed Q3 orders to wholesale bulk orders (no effect on T1-T3).
     unattributed_q3 = q3_indices[orders.loc[q3_indices, "campaign_id"].isna().to_numpy()]
     whale_order_pos = rng.choice(unattributed_q3, size=6, replace=False)
     whale_order_pos.sort()
 
-    # 6 bulk wholesale orders totaling ~$58k-$64k lift Q3 mean AOV ~+18% over Q2.
+    # Irregular, non-monotonic quantities totaling ~$58k-$64k gross_revenue across 6 orders.
     high_prod_candidates = prod_order[-20:]
-    whale_quantities = np.array([62, 72, 82, 92, 104, 116], dtype=np.int32)
+    whale_quantities = np.array([88, 55, 110, 65, 95, 60], dtype=np.int32)
+    trade_discounts = rng.uniform(0.38, 0.44, size=6)
     sess_id_to_idx = pd.Series(sessions.index.to_numpy(), index=sessions["session_id"].to_numpy())
 
     for k, oi in enumerate(whale_order_pos):
         p_pos = int(rng.choice(high_prod_candidates))
         qty = int(whale_quantities[k])
         unit_p = float(prod_prices[p_pos])
+        unit_c = float(prod_costs[p_pos])
         rev = round(qty * unit_p, 2)
-        # B2B bulk wholesale carries thinner fulfillment/wholesale margin (~25% vs ~65% DTC).
-        cost = round(0.75 * rev, 2)
+        cost = round(qty * unit_c, 2)
+        disc = round(float(trade_discounts[k]) * rev, 2)
         cid = int(whale_customer_ids[k])
 
         orders.at[oi, "customer_id"] = cid
         orders.at[oi, "product_id"] = int(prod_ids[p_pos])
         orders.at[oi, "quantity"] = qty
         orders.at[oi, "gross_revenue"] = rev
-        orders.at[oi, "discount_amount"] = 0.0
+        orders.at[oi, "discount_amount"] = disc
         orders.at[oi, "promo_code"] = pd.NA
         orders.at[oi, "cogs"] = cost
-        orders.at[oi, "net_margin"] = round(rev - cost, 2)
+        orders.at[oi, "net_margin"] = round(rev - disc - cost, 2)
 
         sid = int(orders.at[oi, "session_id"])
-        sessions.at[int(sess_id_to_idx[sid]), "customer_id"] = cid
+        s_idx = int(sess_id_to_idx[sid])
+        sessions.at[s_idx, "customer_id"] = cid
+        sessions.at[s_idx, "region"] = str(whale_regions[k])
 
 
 def plant_confounded_promo(
@@ -619,7 +555,9 @@ def plant_confounded_promo(
     orders: pd.DataFrame,
     rng: np.random.Generator,
 ) -> None:
-    """Trap 5: SAVE20 goes disproportionately to VIPs (naive LTV higher, adjusted margin lower)."""
+    """Trap 5: SAVE20 goes disproportionately to VIPs (naive LTV and naive net margin higher,
+    controlled net margin effect strongly negative).
+    """
     cust_lookup = customers.set_index("customer_id")
     order_tiers = cust_lookup.loc[orders["customer_id"], "tier"].to_numpy()
     order_wholesale = cust_lookup.loc[orders["customer_id"], "is_wholesale"].to_numpy()
@@ -627,13 +565,15 @@ def plant_confounded_promo(
     promo_prob = np.where(
         order_wholesale,
         0.0,
-        np.where(order_tiers == "VIP", 0.65, np.where(order_tiers == "Plus", 0.15, 0.06)),
+        np.where(order_tiers == "VIP", 0.64, np.where(order_tiers == "Plus", 0.14, 0.06)),
     )
     used_promo = rng.random(len(orders)) < promo_prob
 
     gross = orders["gross_revenue"].to_numpy(dtype=np.float64)
     cogs = orders["cogs"].to_numpy(dtype=np.float64)
-    discount = np.where(used_promo, np.round(0.20 * gross, 2), 0.0)
+    existing_disc = orders["discount_amount"].to_numpy(dtype=np.float64)
+    # Preserve B2B trade discounts on wholesale orders (where used_promo is False).
+    discount = np.where(used_promo, np.round(0.20 * gross, 2), existing_disc)
     margin = np.round(gross - discount - cogs, 2)
 
     orders["promo_code"] = pd.Series(np.where(used_promo, "SAVE20", pd.NA), dtype="string")
@@ -808,6 +748,7 @@ def measure_traps(conn: duckdb.DuckDBPyConnection) -> dict[str, float]:
     measured["t5_ltv_promo"] = float(buyers.loc[buyers["used_promo"] == 1, "ltv"].mean())
     measured["t5_ltv_other"] = float(buyers.loc[buyers["used_promo"] == 0, "ltv"].mean())
     measured["t5_naive_promo_coef"] = float(naive.params["promo"])
+    measured["t5_naive_promo_p"] = float(naive.pvalues["promo"])
     measured["t5_adjusted_promo_coef"] = float(model.params["promo"])
     measured["t5_adjusted_promo_p"] = float(model.pvalues["promo"])
     measured["t5_vip_promo_share"] = float(share["VIP"])
@@ -849,15 +790,8 @@ def measure_traps(conn: duckdb.DuckDBPyConnection) -> dict[str, float]:
 # --- Public entrypoint ----------------------------------------------------------------------
 
 
-def build(path: Path) -> dict[str, float]:
-    """Generate the deterministic NovaCart DuckDB at `path` and return measured trap stats."""
-    db_path = Path(path)
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    for target in (db_path, db_path.with_name(db_path.name + ".wal")):
-        if target.exists():
-            target.unlink()
-
-    # Independent deterministic child generators spawned from SEED so each stage is modular.
+def _generate_tables(*, apply_q3_basket_shift: bool = True) -> dict[str, pd.DataFrame]:
+    """Generate all NovaCart star-schema DataFrames deterministically from SEED."""
     ss = np.random.SeedSequence(SEED)
     (
         rng_cust,
@@ -884,42 +818,73 @@ def build(path: Path) -> dict[str, float]:
 
     # 3. Orders baseline + value/margin/latency traps: T4 -> T5 -> T6
     orders = _generate_baseline_orders(customers, products, sessions, rng_orders)
-    plant_whale_skew(customers, products, sessions, orders, rng_t4)
+    plant_whale_skew(
+        customers,
+        products,
+        sessions,
+        orders,
+        rng_t4,
+        apply_basket_shift=apply_q3_basket_shift,
+    )
     plant_confounded_promo(customers, orders, rng_t5)
     plant_mobile_latency_changepoint(sessions)
 
-    # Drop generator-only scratch columns and enforce deterministic primary-key order.
-    sessions_out = sessions.drop(columns=["_p_conv", "_month"]).sort_values("session_id")
-    customers_out = customers.sort_values("customer_id")
-    campaigns_out = campaigns.sort_values("campaign_id")
-    products_out = products.sort_values("product_id")
-    orders_out = orders.sort_values("order_id")
+    return {
+        "dim_customers": customers.sort_values("customer_id", kind="mergesort"),
+        "dim_campaigns": campaigns.sort_values("campaign_id", kind="mergesort"),
+        "dim_products": products.sort_values("product_id", kind="mergesort"),
+        "fact_sessions": sessions.drop(columns=["_p_conv", "_month"]).sort_values(
+            "session_id", kind="mergesort"
+        ),
+        "fact_orders": orders.sort_values("order_id", kind="mergesort"),
+    }
 
+
+def build(path: Path) -> dict[str, float]:
+    """Generate the deterministic NovaCart DuckDB at `path` and return measured trap stats.
+
+    Writes to a temporary database file in the same directory and atomically replaces `path`
+    only after all tables, views, and trap measurements succeed (N5).
+    """
+    db_path = Path(path)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = db_path.parent / f".{db_path.name}.{uuid.uuid4().hex}.tmp"
+    tmp_wal = tmp_path.with_name(tmp_path.name + ".wal")
+
+    tables = _generate_tables(apply_q3_basket_shift=True)
     schema_sql = (SQL_DIR / "01_schema.sql").read_text(encoding="utf-8")
     views_sql = (SQL_DIR / "02_semantic_views.sql").read_text(encoding="utf-8")
 
-    conn = duckdb.connect(str(db_path))
     try:
-        conn.execute(schema_sql)
-        conn.register("_customers", customers_out)
-        conn.execute("INSERT INTO dim_customers SELECT * FROM _customers")
-        conn.register("_campaigns", campaigns_out)
-        conn.execute("INSERT INTO dim_campaigns SELECT * FROM _campaigns")
-        conn.register("_products", products_out)
-        conn.execute("INSERT INTO dim_products SELECT * FROM _products")
-        conn.register("_sessions", sessions_out)
-        conn.execute("INSERT INTO fact_sessions SELECT * FROM _sessions")
-        conn.register("_orders", orders_out)
-        conn.execute("INSERT INTO fact_orders SELECT * FROM _orders")
-        for view_name in ("_customers", "_campaigns", "_products", "_sessions", "_orders"):
-            conn.unregister(view_name)
+        conn = duckdb.connect(str(tmp_path))
+        try:
+            conn.execute(schema_sql)
+            for table_name in (
+                "dim_customers",
+                "dim_campaigns",
+                "dim_products",
+                "fact_sessions",
+                "fact_orders",
+            ):
+                reg_name = f"_{table_name}"
+                conn.register(reg_name, tables[table_name])
+                conn.execute(f"INSERT INTO {table_name} SELECT * FROM {reg_name}")
+                conn.unregister(reg_name)
 
-        conn.execute(views_sql)
-        measured = measure_traps(conn)
+            conn.execute(views_sql)
+            measured = measure_traps(conn)
+        finally:
+            conn.close()
+
+        os.replace(tmp_path, db_path)
+        wal = db_path.with_name(db_path.name + ".wal")
+        if wal.exists():
+            wal.unlink()
+        return measured
     finally:
-        conn.close()
-
-    return measured
+        for leftover in (tmp_path, tmp_wal):
+            if leftover.exists():
+                leftover.unlink()
 
 
 def main() -> None:

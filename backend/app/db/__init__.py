@@ -1,5 +1,19 @@
 """Database connection management and NovaCart dataset builder."""
 
-from app.db.database import get_conn, load_csv
+from app.db.database import (
+    DatasetExistsError,
+    InvalidUploadError,
+    db_session,
+    get_conn,
+    list_datasets,
+    load_csv,
+)
 
-__all__ = ["get_conn", "load_csv"]
+__all__ = [
+    "DatasetExistsError",
+    "InvalidUploadError",
+    "db_session",
+    "get_conn",
+    "list_datasets",
+    "load_csv",
+]
