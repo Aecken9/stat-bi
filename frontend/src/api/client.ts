@@ -17,7 +17,6 @@ export interface RequestOptions {
 }
 
 const mockModules = import.meta.glob<{ default: unknown }>('../mocks/*.json');
-const tmpMockModules = import.meta.glob<{ default: unknown }>('../mocks-tmp/*.json');
 
 /**
  * Convert an API path (e.g. "/api/dashboard/chart/trend?foo=1") into the mock fixture
@@ -44,9 +43,8 @@ async function resolveMock<T>(path: string, signal?: AbortSignal): Promise<T> {
 
   const name = mockNameFromPath(path);
   const canonicalKey = `../mocks/${name}.json`;
-  const tmpKey = `../mocks-tmp/${name}.json`;
 
-  const loader = mockModules[canonicalKey] ?? tmpMockModules[tmpKey];
+  const loader = mockModules[canonicalKey];
   if (!loader) {
     throw new ApiError(
       404,
