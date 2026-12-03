@@ -3,6 +3,23 @@
 > T3 Code ships nightly, so menu labels move. Where a step says *(check label)*, look for the closest match
 > in your version. Everything outside T3 (CLIs, repo files) is version-independent.
 
+## Fast path: T3 is already connected to Claude, Gemini, and GitHub
+Skip Steps 2 and 3.1, and skip `gh auth login` in Step 0. Then:
+1. Step 0: install only the *project* toolchain (`uv`, Python 3.12, Node LTS) if `uv --version` or `node --version` fails.
+2. Step 1: merge the scaffold branch into `master`, and make sure the T3 project points to a real clone (not the Antigravity scratch folder).
+3. Run the 3 checks under "Verify the existing connection" below.
+4. Step 3.4–3.5 (worktree cleanup, delegation to both providers), then Steps 4–6.
+
+### Verify the existing connection (5 minutes)
+| Check | How | Expected |
+|---|---|---|
+| Claude bills the subscription, not the API | Claude thread: `/status` | Login method is your Claude account (Pro); no API key |
+| Gemini uses AI Pro, not an API key | Gemini thread: `/stats` or `/about` | Auth is Google login; `GEMINI_API_KEY` is not set in your environment |
+| Both read the shared rules | Ask each: "What lanes are in BOARD.md, and which files does L-STATS own?" | They answer correctly without being told where to look |
+| Gemini's project settings load | Gemini thread: `/memory show`, `/mcp` | AGENTS.md is listed; context7 + playwright are listed |
+| Claude's project config loads | Claude thread: `/agents`, `/mcp` | 4 project agents; approve context7 + playwright |
+| Delegation works | Orchestrator thread: "Spawn a Gemini Flash child in a worktree that replies with `git branch --show-current`, then stop." | The child runs on Gemini in a new worktree |
+
 ## Step 0: Toolchain (PowerShell)
 ```powershell
 winget install Git.Git GitHub.cli OpenJS.NodeJS.LTS astral-sh.uv
