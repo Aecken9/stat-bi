@@ -23,8 +23,8 @@ Gemini models: **Neon** (`gemini-4-neon`, the "Pro" tier) for heavy coding and a
 |---|---|---|---|---|---|---|
 | L-CONTRACT | W0 | C / Sonnet (plan mode) | `backend/pyproject.toml`, `backend/uv.lock`, `backend/app/{__init__,schemas,main}.py`, `backend/tests/test_schemas.py`, `frontend/src/mocks/**`, `docs/contracts/**`, `.github/**` | — | `briefs/W0-L-CONTRACT.md` | done |
 | L-SCAFFOLD | W0 | G / Gemini 4 Hydrogen | `frontend/**` except `src/mocks`, `src/api/types.ts`; `docs/img/w0-shell.png` | — | `briefs/W0-L-SCAFFOLD.md` | done |
-| L-TRAPTEST | W1 | C / Sonnet | `backend/tests/test_traps.py`, `backend/tests/conftest.py` | L-CONTRACT | `briefs/W1-L-TRAPTEST.md` | review |
-| L-DATA | W1 | G / Neon | `sql/**`, `backend/app/db/**` | L-TRAPTEST | `briefs/W1-L-DATA.md` | todo |
+| L-TRAPTEST | W1 | C / Sonnet | `backend/tests/test_traps.py`, `backend/tests/conftest.py` | L-CONTRACT | `briefs/W1-L-TRAPTEST.md` | done |
+| L-DATA | W1 | G / Neon | `sql/**`, `backend/app/db/**` | L-TRAPTEST | `briefs/W1-L-DATA.md` | doing |
 | L-STATS | W1 | C / Sonnet | `backend/app/services/{__init__,hypothesis,modeling,timeseries,distributions,interpret}.py`, `backend/tests/test_stats_*.py` | L-CONTRACT | `briefs/W1-L-STATS.md` | doing |
 | L-FE-SHELL | W1 | G / Neon | `frontend/src/components/{HeaderBar,KpiStrip,DashboardGrid,SqlDrawer}*`, `frontend/src/App.tsx`, `frontend/src/state/**`, `frontend/package.json`, `frontend/package-lock.json`, `docs/img/w1-*.png` | L-SCAFFOLD | `briefs/W1-L-FE-SHELL.md` | done |
 | L-API | W2 | C / Sonnet | `backend/app/main.py`, `backend/app/routers/**`, `backend/app/services/blindspots.py`, `backend/tests/test_api_*.py` | L-DATA, L-STATS | write at W1 gate | todo |

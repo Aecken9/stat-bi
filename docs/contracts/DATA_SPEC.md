@@ -75,15 +75,17 @@ Every `vw_*` object is a real view in schema `main`.
 | view | columns | rows |
 |---|---|---|
 | `vw_monthly_kpis` | `month, sessions, orders` | one per month |
-| `vw_channel_funnel` | `channel, month, sessions, orders, spend` | one per channel × month |
+| `vw_channel_funnel` | `channel, month, sessions, orders, spend` | one per channel × month: all 6 channels, all 12 months |
 | `vw_campaign_performance` | `campaign_id, sessions, orders` | one per campaign |
 | `vw_order_values` | `order_id, customer_id, order_ts, gross_revenue, net_margin, promo_code, is_wholesale` | one per order |
-| `vw_customer_ltv` | `customer_id, tier, tenure_days, lifetime_revenue` | one per customer |
+| `vw_customer_ltv` | `customer_id, tier, tenure_days, lifetime_revenue` | one per customer, including those with no orders |
 | `vw_mobile_latency_daily` | `date, device, avg_checkout_latency_ms` | one per day, all 365 days, at least `mobile` and `desktop` |
 
-`month` and `date` are DATE (`month` = first day of the month). Quarterly sessions and orders in
-`vw_channel_funnel` sum exactly to `vw_monthly_kpis`, so both views assign each order to the same month.
-`spend` is never null: the `monthly_spend` of that channel's campaigns active in the month, 0 if none.
+`month` and `date` are DATE (`month` = first day of the month). Sessions and orders in
+`vw_channel_funnel` sum exactly to `vw_monthly_kpis` month by month, so both views assign each order to
+the same month. `spend` is never null: the sum of `monthly_spend` over that channel's campaigns whose
+`start_date`–`end_date` range touches the month (no proration; every campaign needs an `end_date`),
+0 if none.
 `tenure_days` is measured to the fixed date `2026-11-30`, never `CURRENT_DATE`.
 
 ## Planted traps: acceptance criteria
