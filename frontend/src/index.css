@@ -1,0 +1,67 @@
+@import "tailwindcss";
+
+/* Design tokens. Components use these via Tailwind's theme, never raw hex. */
+:root {
+  --color-bg: #f7f8fa;
+  --color-surface: #ffffff;
+  --color-border: #e3e6eb;
+  --color-text: #161b26;
+  --color-muted: #5b6475;
+  --color-accent: #3557d6;
+  --color-accent-soft: #e8edfc;
+  --color-signal: #1f8a5b;
+  --color-noise: #8a6a1f;
+  --color-danger: #c23a3a;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --color-bg: #0f1218;
+    --color-surface: #171b23;
+    --color-border: #2a303c;
+    --color-text: #e8ebf1;
+    --color-muted: #9aa3b5;
+    --color-accent: #7d96ff;
+    --color-accent-soft: #1e2640;
+    --color-signal: #4cc48c;
+    --color-noise: #d6b25a;
+    --color-danger: #ef7676;
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --color-bg: #0f1218;
+  --color-surface: #171b23;
+  --color-border: #2a303c;
+  --color-text: #e8ebf1;
+  --color-muted: #9aa3b5;
+  --color-accent: #7d96ff;
+  --color-accent-soft: #1e2640;
+  --color-signal: #4cc48c;
+  --color-noise: #d6b25a;
+  --color-danger: #ef7676;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-bg: var(--color-bg);
+  --color-surface: var(--color-surface);
+  --color-border: var(--color-border);
+  --color-text: var(--color-text);
+  --color-muted: var(--color-muted);
+  --color-accent: var(--color-accent);
+  --color-accent-soft: var(--color-accent-soft);
+  --color-signal: var(--color-signal);
+  --color-noise: var(--color-noise);
+  --color-danger: var(--color-danger);
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+body {
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
