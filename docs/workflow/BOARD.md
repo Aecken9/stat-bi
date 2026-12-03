@@ -26,7 +26,7 @@ Gemini models: **Neon** (`gemini-4-neon`, the "Pro" tier) for heavy coding and a
 | L-TRAPTEST | W1 | C / Sonnet | `backend/tests/test_traps.py`, `backend/tests/conftest.py` | L-CONTRACT | `briefs/W1-L-TRAPTEST.md` | doing |
 | L-DATA | W1 | G / Neon | `sql/**`, `backend/app/db/**` | L-TRAPTEST | `briefs/W1-L-DATA.md` | todo |
 | L-STATS | W1 | C / Sonnet | `backend/app/services/{__init__,hypothesis,modeling,timeseries,distributions,interpret}.py`, `backend/tests/test_stats_*.py` | L-CONTRACT | `briefs/W1-L-STATS.md` | doing |
-| L-FE-SHELL | W1 | G / Neon | `frontend/src/components/{HeaderBar,KpiStrip,DashboardGrid,SqlDrawer}*`, `frontend/src/App.tsx`, `frontend/src/state/**`, `frontend/package.json`, `frontend/package-lock.json`, `docs/img/w1-*.png` | L-SCAFFOLD | `briefs/W1-L-FE-SHELL.md` | doing |
+| L-FE-SHELL | W1 | G / Neon | `frontend/src/components/{HeaderBar,KpiStrip,DashboardGrid,SqlDrawer}*`, `frontend/src/App.tsx`, `frontend/src/state/**`, `frontend/package.json`, `frontend/package-lock.json`, `docs/img/w1-*.png` | L-SCAFFOLD | `briefs/W1-L-FE-SHELL.md` | review |
 | L-API | W2 | C / Sonnet | `backend/app/main.py`, `backend/app/routers/**`, `backend/app/services/blindspots.py`, `backend/tests/test_api_*.py` | L-DATA, L-STATS | write at W1 gate | todo |
 | L-BIQ | W2 | G / Neon | `backend/app/services/bi_queries.py`, `sql/03_audit_queries.sql`, `backend/tests/test_bi_queries.py` | L-DATA | write at W1 gate | todo |
 | L-FE-LENS | W2 | G / Neon | `frontend/src/components/lens/**`, `frontend/src/charts/**` | L-FE-SHELL | write at W1 gate | todo |
@@ -82,3 +82,22 @@ Gemini models: **Neon** (`gemini-4-neon`, the "Pro" tier) for heavy coding and a
 - Verified on `master`: `ruff check` clean · `pytest -q`: 70 passed · `npm ci`, `npm run lint`, `npm run build` ok
 - Generated `frontend/src/api/types.ts` (openapi-typescript 7.13.0, from the stub API); lint and build still ok
 - Dispatched: L-TRAPTEST, L-STATS, L-FE-SHELL. L-DATA follows the L-TRAPTEST merge
+
+### L-FE-SHELL — 2026-12-03 — Gemini 4 Neon (Antigravity)
+- Delivered:
+  - `frontend/src/state/{lens,urlSync,index}.ts`: zustand store (`useDashboardStore`) for global `lens`, `filters`, `activeNav`, and `statLabPreset`, bidirectionally synced to URL query params (`?lens=`, `?dataset=`, `?date_from=`, `?date_to=`, `?channels=`, `?regions=`, `?devices=`, `?tiers=`, `?view=`) with `popstate` hydration.
+  - `frontend/src/components/HeaderBar.tsx`: dataset switcher (`GET /api/datasets`), date-range inputs and accessible multi-select filter popovers for Channel, Region, Device, and Customer Tier (`GET /api/dashboard/filter-options`), active filter counter + reset, and keyboard-accessible `Traditional BI ↔ Statistical Lens` toggle.
+  - `frontend/src/components/KpiStrip.tsx`: 5 live KPI cards (`POST /api/dashboard/kpis`) with tabular numerals, directional delta badges, **View SQL** action, and a `data-slot="kpi-blindspots"` (`aria-live="polite"`) banner; in Statistical Lens mode, renders 95% CI ranges, AOV median callout, and icon+text Signal/Noise/Warning badges with p-values.
+  - `frontend/src/components/DashboardGrid.tsx`: 4 plain Plotly chart cards (`trend` combo conversion+sessions, `channel` Q2 vs Q3 grouped bars + Overall, `campaigns` horizontal leaderboard with Top 10 / All 18 toggle, `aov` Quarterly AOV / Promo LTV toggle) using generated API types + local view types, each with **View SQL**, `data-slot="blindspot-badge"` (`renderBlindspotSlot` hook), and `data-slot="lens-overlay"` (`renderLensOverlay` hook) for `L-FE-LENS`.
+  - `frontend/src/components/SqlDrawer.tsx`: accessible slide-over dialog (`Escape` + focus management) displaying `SqlTraceEntry[]` with theme-token SQL syntax highlighting, bound `?` parameter chips, and per-query + Copy-all clipboard actions.
+  - `frontend/src/App.tsx`: replaced W0 placeholders and hand-written types with `components["schemas"][...]` from `src/api/types.ts`, wired all dashboard fetches through `src/api/client.ts` with `AbortController`, and preserved named slots for `L-FE-LAB`, `L-CSV`, and `L-TOUR`.
+  - `docs/img/w1-traditional.png`, `docs/img/w1-statistical-lens.png`, `docs/img/w1-sql-drawer.png`: verified full-page screenshots at 1440×1380.
+- Verified: `cd frontend && npm ci`: 480 packages, 0 vulnerabilities · `npm run lint`: clean (0 errors/warnings) · `npm run build`: `tsc -b && vite build` ok (66 modules, main chunk 200.79 kB) · `VITE_USE_MOCKS=1 npm run build`: ok (14 mock chunks emitted only in mock build) · live dev server verified in headless preview with `VITE_USE_MOCKS=1`: toggle, filters, URL deep-link hydration (`?lens=statistical&channels=Paid+Social%2CEmail`), SQL Inspector drawer (`Escape` close), and Stat Lab preset handoff all working with 0 runtime errors.
+- Measured (rendered from NovaCart mocks):
+  - KPIs (Traditional BI → Statistical Lens): Sessions `4,480` (`-3.0%`, 95% CI `[4,337, 4,623]`, `Noise · p = 0.92`), Conversion `11.54%` (`-5.6%`, 95% CI `[10.64%, 12.51%]`, `Noise · p = 0.31`), Revenue `$57,095` (`-10.2%`, 95% CI `[$50.7k, $63.5k]`, `Noise · p = 0.36`), AOV `$110.44` (`-1.8%`, 95% CI `[$103.07, $117.80]`, `Median $81.35`, `Noise · p = 0.70`), Net margin `$23,984` (`-9.6%`, 95% CI `[$21.5k, $26.5k]`, `Noise · p = 0.36`).
+  - Charts: Channel Overall `13.39% → 13.06% (-0.33 pp)` while all 6 channels rise; Campaigns #1 `Alumni Pilot 27.8%`; AOV Q2 `$115.99` → Q3 `$136.87` (`+18.0% QoQ`); 7 blindspots surfaced across KPI + 4 chart slots in Lens mode.
+- Deviations from brief / new deps: Added runtime dependency `zustand@^5.1.0` (specified in brief). Playwright MCP was not available in this environment, so screenshots were captured via T3 `preview_snapshot` (same approach as `L-SCAFFOLD`).
+- Open questions / follow-ups:
+  - `L-FE-LENS`: mount chart overlays via `DashboardGrid`'s `renderLensOverlay` / `renderBlindspotSlot` props and `KpiStrip`'s `renderBlindspotSlot` prop (or replace default slot renderers).
+  - `L-FE-LAB`: consume `useDashboardStore((s) => s.statLabPreset)` inside the `data-slot="statlab-workbench"` view.
+  - `L-TOUR`: mount the guided tour bar into `data-slot="guided-tour"` and drive state via `useDashboardStore` (`setFilters`, `setLens`, `openStatLabWithPreset`) or URL query params.
