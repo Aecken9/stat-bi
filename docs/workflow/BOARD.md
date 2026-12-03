@@ -25,7 +25,7 @@ Gemini models: **Neon** (`gemini-4-neon`, the "Pro" tier) for heavy coding and a
 | L-SCAFFOLD | W0 | G / Gemini 4 Hydrogen | `frontend/**` except `src/mocks`, `src/api/types.ts`; `docs/img/w0-shell.png` | — | `briefs/W0-L-SCAFFOLD.md` | done |
 | L-TRAPTEST | W1 | C / Sonnet | `backend/tests/test_traps.py`, `backend/tests/conftest.py` | L-CONTRACT | `briefs/W1-L-TRAPTEST.md` | done |
 | L-DATA | W1 | G / Neon | `sql/**`, `backend/app/db/**` | L-TRAPTEST | `briefs/W1-L-DATA.md` | doing |
-| L-STATS | W1 | C / Sonnet | `backend/app/services/{__init__,hypothesis,modeling,timeseries,distributions,interpret}.py`, `backend/tests/test_stats_*.py` | L-CONTRACT | `briefs/W1-L-STATS.md` | doing |
+| L-STATS | W1 | C / Sonnet | `backend/app/services/{__init__,hypothesis,modeling,timeseries,distributions,interpret}.py`, `backend/tests/test_stats_*.py` | L-CONTRACT | `briefs/W1-L-STATS.md` | review |
 | L-FE-SHELL | W1 | G / Neon | `frontend/src/components/{HeaderBar,KpiStrip,DashboardGrid,SqlDrawer}*`, `frontend/src/App.tsx`, `frontend/src/state/**`, `frontend/package.json`, `frontend/package-lock.json`, `docs/img/w1-*.png` | L-SCAFFOLD | `briefs/W1-L-FE-SHELL.md` | done |
 | L-API | W2 | C / Sonnet | `backend/app/main.py`, `backend/app/routers/**`, `backend/app/services/blindspots.py`, `backend/tests/test_api_*.py` | L-DATA, L-STATS | write at W1 gate | todo |
 | L-BIQ | W2 | G / Neon | `backend/app/services/bi_queries.py`, `sql/03_audit_queries.sql`, `backend/tests/test_bi_queries.py` | L-DATA | write at W1 gate | todo |
@@ -125,3 +125,37 @@ Gemini models: **Neon** (`gemini-4-neon`, the "Pro" tier) for heavy coding and a
   - L-DATA: keep daily mean latency noise at about 4% or less, with no large one-day spikes. In simulations with a +20% step, the spec's non-robust STL CUSUM starts missing at about 6% noise, and a single +50% outlier day made it miss half the time. The fixture latency series already has a 4.5% secondary step against the 7.5% limit.
   - T3's rank rests on tiny differences when the campaigns are no more spread than binomial (the L-DATA brief asks for κ < 1e4; the tests don't assert it). T6 can pass a short bump that reverts.
   - This fix pass has not had a second cross-provider review.
+
+### L-STATS — 2026-12-03 — Claude / Sonnet 5.5
+- Delivered (`backend/app/services/`, pure functions; every public engine returns a dataclass with an `interpretation`):
+  - `__init__.py`: `SEED`, `InsufficientDataError`, input cleaning · `interpret.py`: shared `Interpretation` builders
+  - `hypothesis.py`: `compare_two_groups` (Welch / Mann-Whitney / two-proportion z, reason logged as the first assumption; seeded bootstrap CI, effect size, power, MDE; `as_api_result()` / `as_api_charts()`), `wilson_ci` (+ array helper `wilson_bounds`), `bh_fdr`
+  - `modeling.py`: `naive_vs_adjusted` (OLS/logit, R²/AUC, VIF), `kitagawa_decomposition`, `eb_beta_binomial_shrink` (marginal-MLE prior, exact binomial vs pooled rate, BH, funnel limits)
+  - `timeseries.py`: `stl_decompose` (non-robust), `cusum_changepoints`, `forecast` (ETS, 80/95% PIs), `analyze_timeseries` (all three under one interpretation)
+  - `distributions.py`: `describe`, `trim_sensitivity`, `histogram_payload`, `kde_payload`, `qq_payload`, `iqr_outliers`
+  - `backend/tests/test_stats_{hypothesis,modeling,timeseries,distributions,interpret}.py`
+- Verified (after rebase on 7f02120): `uv sync --locked` ok · `uv run ruff check .`: "All checks passed!" · `uv run pytest -q`: 236 passed, 10 skipped (traps: no seed module yet), 1 warning (Starlette/httpx) · `uv run pytest -q tests/test_stats_*.py`: 166 passed · first pass: `stats-verifier` reported 21 defects and one caller note, fixed with regression tests or disclosed; `cross-reviewer`: no blockers, SHOULDs 1–4 and 3 of 5 NITs fixed · CI result: see the PR checks
+- Measured (engines on the W0 mock fixtures, not the real DB):
+  - T1: z = −1.0156, p = 0.3098, diff −0.69 pp, power 0.17, MDE 1.86 pp
+  - T2: total −0.33 pp, rate +0.40 pp, mix −0.73 pp, Simpson detected
+  - T3: prior α = 298.1, β = 1955.4; Alumni Pilot 27.8% → 13.3% (rank 7); 0/18 significant, min q = 0.40
+  - T4: Q3 mean 136.87, median 81.23, skew 18.52, 192 upper-fence outliers; Q2 vs Q3 Mann-Whitney p = 0.097
+  - T5: no rows in the mocks; on seeded synthetic data (true promo effect −30) the naive effect is positive and the adjusted one negative
+  - T6: 2026-08-12, +170.0 ms, p = 0.001 (CUSUM on observed − seasonal)
+- Deviations from brief / new deps: no new deps. Added `analyze_timeseries`. OLS switches to HC3 errors when Breusch-Pagan p < 0.05 (with a leverage-1 row: HC1, or classical if a predictor term depends on that row); two-proportion p-values come from Fisher when an expected cell is < 10 (power/MDE then null). STL keeps the statsmodels seasonal window 7, as DATA_SPEC now says (the mock note says 35). `services` imports models from `app.schemas`.
+- Open questions / follow-ups:
+  - L-API, time series: call `analyze_timeseries(series, freq, horizon)`. Missing dates are interpolated, so fill true zeros first. `cusum_changepoints(stl.resid)` alone locates the T6 step (`peak_date`) but reports no changepoint; pass `level=stl.deseasonalized`.
+  - L-API, errors: map `InsufficientDataError` → `insufficient_data`, other `ValueError` → `bad_filter`. Engines need only 2 values per group; n < 30 is flagged in `assumptions`, so L-API decides whether to reject it.
+  - L-API / L-FE-LAB: continuous hypothesis results differ from the binary fixture (`diff`, `mde`, `mde_units`, `estimand`, `df`; charts `group_summaries`, `bootstrap_diff`). `p_value`, `power`, `mde` and median CIs can be null. L-API computes `promo_share_pct_by_tier`.
+  - Changepoint limits: steps on a strong trend, reverting shifts and evenly spaced steps can be missed; p-values are optimistic under strong autocorrelation (flagged). Weekly settings are tested on synthetic data only.
+  - Not done: bootstrap takes a few seconds at ~30k rows per group; short-series forecast intervals are too narrow (flagged under 30 periods).
+- Review fix pass (Gemini review of 0e7c7b9: no BLOCKERs, 6 SHOULD, 4 NIT):
+  - CCR #3: κ = α + β bounded to [1e-2, 1e6]; the log-likelihood cancels the ln κ terms exactly and uses Stirling's series for large arguments (memory does not grow with the counts). An underdispersed case hits the cap and keeps rank 7 under reordering. Against `fit_beta_binomial` in `test_traps.py` on 22 data sets: shrunk rates within 1.3e-6 pp, same rank for the top campaign
+  - SHOULDs 1–6 fixed, each with a test that fails on the old engines: leverage-1 rows no longer use float64 HC3; zero-mean trim sensitivity (material above 0.05 SD); skewed data with mean = median claim no direction; notes name the Newcombe fallback; no MDE when alpha ≥ 0.8; `horizon` is validated on short series and the forecast spread is `forecast_resid_sd` (`resid_sd` stays STL's)
+  - NITs, all 4 fixed: infinities rejected in `bh_fdr` / `wilson_ci`; no more splitting once `max_changepoints` is reached (ends are still trimmed) and `block_length` ≥ series length is an error; the reversal headline no longer says "lowers/raises"
+  - `stats-verifier` on the fix diff: no numerical defects; 3 low (a note, a docstring, an over-claiming test), fixed in wording and the test, not re-verified
+- T6 against DATA_SPEC (CCR #4): `stl_decompose` matches (`period=7`, seasonal window 7, non-robust; residuals equal statsmodels) and `cusum_changepoints(stl.resid).peak_date` is the day after |S_t| peaks (tested; 2026-08-12 on the mock). Differences, all in the engine's own detection, not in the tests:
+  - `analyze_timeseries` dates accepted shifts on observed − seasonal, because residual-only CUSUM cannot accept or size a step the trend has absorbed. Over 60 synthetic seeds per setting (step 123–250 ms, drift 0–40 ms a year) the two dates differ in 3–18 runs; the residual rule is at most 1 day from the truth, the engine at most 5
+  - `magnitude` is mean after − mean before on that series, not the least-squares step with weekday effects and trend: with 40 ms a year of drift it reads 186–189 ms for a true 170 (the reference reads 164–170)
+  - Acceptance is p ≤ 0.01, ≥ 1 noise SD, step beats line and 14-day segments, not the tests' 7.5% "single"/"none" rule
+- Follow-up for the orchestrator: if the reported T6 date must equal the tests' reading, `analyze_timeseries` could date accepted shifts from the residual peak nearby (not done here).
