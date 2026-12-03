@@ -19,7 +19,7 @@ the orchestrator may override it in the brief.
 ## Lanes
 | ID | Wave | Prov / model | Owns (may edit) | Depends on | Brief | Status |
 |---|---|---|---|---|---|---|
-| L-CONTRACT | W0 | C / Sonnet (plan mode) | `backend/pyproject.toml`, `backend/uv.lock`, `backend/app/{__init__,schemas,main}.py`, `backend/tests/test_schemas.py`, `frontend/src/mocks/**`, `docs/contracts/**`, `.github/**` | — | `briefs/W0-L-CONTRACT.md` | doing |
+| L-CONTRACT | W0 | C / Sonnet (plan mode) | `backend/pyproject.toml`, `backend/uv.lock`, `backend/app/{__init__,schemas,main}.py`, `backend/tests/test_schemas.py`, `frontend/src/mocks/**`, `docs/contracts/**`, `.github/**` | — | `briefs/W0-L-CONTRACT.md` | review |
 | L-SCAFFOLD | W0 | G / Gemini 4 Hydrogen | `frontend/**` except `src/mocks`, `src/api/types.ts`; `docs/img/w0-shell.png` | — | `briefs/W0-L-SCAFFOLD.md` | doing |
 | L-TRAPTEST | W1 | C / Sonnet | `backend/tests/test_traps.py`, `backend/tests/conftest.py` | L-CONTRACT | `briefs/W1-L-TRAPTEST.md` | todo |
 | L-DATA | W1 | G / Pro | `sql/**`, `backend/app/db/**` | L-TRAPTEST | `briefs/W1-L-DATA.md` | todo |
@@ -38,6 +38,32 @@ the orchestrator may override it in the brief.
 ## Contract Change Requests
 | # | Lane | File | Change | Why | Decision |
 |---|---|---|---|---|---|
+| 1 | L-CONTRACT | `AGENTS.md` | In "Hard rules", replace `sql: string[]` with `sql: SqlTrace` (`{label, sql, params}[]`) | AGENTS.md disagrees with `docs/contracts/API.md`; `schemas.py` follows API.md, and the SQL Inspector needs the labels and params | pending |
 
 ## Handoff Log
 <!-- Append one block per finished lane, via docs/workflow/playbooks/lane-handoff.md -->
+
+### L-CONTRACT — 2026-12-03 — Claude / Sonnet 5.5
+- Delivered:
+  - `backend/` uv project (Python 3.12): `pyproject.toml` (pytest `traps` marker, ruff rules), `uv.lock`
+  - `backend/app/schemas.py`: models for every type and request/response in API.md
+  - `backend/app/main.py`: stub app, CORS for :5173, 11 path operations (the chart route serves 4 charts), contract error shape for bad requests
+  - `frontend/src/mocks/*.json`: 14 fixtures; the stub serves these files directly
+  - `backend/tests/test_schemas.py`: fixtures, routes, OpenAPI, errors, cross-fixture totals, T1–T6
+  - `.github/workflows/ci.yml`: a `detect` job replaces the job-level `hashFiles()`; lane guard kept
+  - `docs/contracts/API.md`: "v1 conventions" and informative fixture shapes (percent values are in percent: 12.0 = 12%)
+- Verified: `uv sync --locked` ok · `uv run ruff check .`: "All checks passed!" · `uv run pytest -q`: 70 passed, 1 warning (Starlette deprecates httpx in TestClient) · live uvicorn served `/api/health` and `/openapi.json` with 11 paths · openapi-typescript 7.13.0 on that spec gives one `Filters`, `alpha?`, `horizon?` · CI result: see the PR checks
+- Measured (mock fixtures, not the real DB):
+  - T1: Oct 565/4620, Nov 517/4480, drop 5.6%, p = 0.31
+  - T2: overall 13.39% → 13.06%, all 6 channels up, Paid Social share +11.0 pp, rate +0.40 pp, mix −0.73 pp, campaign spend up
+  - T3: Alumni Pilot n = 18, raw 27.8% → shrunk 13.3% (rank 7), 0/18 pass BH (min q = 0.40)
+  - T4: mean AOV +18.0%, median −4.0%, 6 wholesale orders, Q3 skew 18.5
+  - T5: naive promo +5.55 USD (p = 0.002), adjusted −29.87 USD (p ≈ 1e-51), max VIF 2.0, promo share VIP 60.8% vs Standard 6.8%
+  - T6: step on 2026-08-12, +170 ms (+20.8%), p = 0.001
+- Deviations from brief / new deps: new Python deps fastapi, uvicorn[standard], duckdb, pandas, numpy, scipy, statsmodels, scikit-learn, pydantic, python-multipart; dev pytest, ruff, httpx. The fixture generator was a throwaway seeded script (`SEED = 20261203`) and is not committed. Pre-PR review was the Claude `cross-reviewer` (no blockers; findings fixed); the Gemini cross-provider review is still due.
+- Open questions / follow-ups:
+  - CCR #1 (AGENTS.md `sql` shape).
+  - L-DATA / orchestrator: if every Paid Social session carried a `campaign_id`, T2's low Paid Social rate would likely make those campaigns significant and break T3's "0 of 18". The mock campaign rows are a smaller sample that doesn't add up to the channel totals.
+  - L-TRAPTEST / L-STATS: on the mock latency series, robust STL bends the trend around the step, and CUSUM on its residuals misses 2026-08-12 by more than 7 days. Non-robust STL, or CUSUM on observed − seasonal, finds it.
+  - L-API: unknown routes and wrong methods still return FastAPI's `{detail}` body; API.md has no error code for them.
+  - L-TRAPTEST's PR will be red until L-DATA lands. Later API tests may need a seed step in CI.

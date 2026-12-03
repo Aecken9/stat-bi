@@ -1,0 +1,37 @@
+{
+  "chart_id": "channel",
+  "data": {
+    "periods": ["2026-Q2", "2026-Q3"],
+    "rows": [
+      {"channel": "Organic Search", "q2": {"sessions": 3861, "orders": 525, "conversion_pct": 13.598, "spend": 0.0}, "q3": {"sessions": 3565, "orders": 499, "conversion_pct": 13.997, "spend": 0.0}},
+      {"channel": "Paid Search", "q2": {"sessions": 2821, "orders": 378, "conversion_pct": 13.4, "spend": 7062.9}, "q3": {"sessions": 2635, "orders": 364, "conversion_pct": 13.814, "spend": 7575.46}},
+      {"channel": "Paid Social", "q2": {"sessions": 1782, "orders": 134, "conversion_pct": 7.52, "spend": 2501.86}, "q3": {"sessions": 3565, "orders": 282, "conversion_pct": 7.91, "spend": 3436.38}},
+      {"channel": "Email", "q2": {"sessions": 2524, "orders": 434, "conversion_pct": 17.195, "spend": 1389.13}, "q3": {"sessions": 2325, "orders": 409, "conversion_pct": 17.591, "spend": 1490.79}},
+      {"channel": "Referral", "q2": {"sessions": 1634, "orders": 232, "conversion_pct": 14.198, "spend": 1792.02}, "q3": {"sessions": 1395, "orders": 204, "conversion_pct": 14.624, "spend": 2073.01}},
+      {"channel": "Direct", "q2": {"sessions": 2228, "orders": 285, "conversion_pct": 12.792, "spend": 0.0}, "q3": {"sessions": 2015, "orders": 266, "conversion_pct": 13.201, "spend": 0.0}}
+    ],
+    "overall": {
+      "q2": {"sessions": 14850, "orders": 1988, "conversion_pct": 13.3872, "spend": 12745.91},
+      "q3": {"sessions": 15500, "orders": 2024, "conversion_pct": 13.0581, "spend": 14575.64}
+    }
+  },
+  "lens_overlay": {
+    "simpson_detected": true,
+    "kitagawa": {"total_change_pp": -0.3291, "rate_effect_pp": 0.4042, "mix_effect_pp": -0.7333},
+    "channels": [
+      {"channel": "Organic Search", "q2_share_pct": 26.0, "q3_share_pct": 23.0, "q2_ci_pct": [12.552, 14.715], "q3_ci_pct": [12.897, 15.175], "rate_effect_pp": 0.0979, "mix_effect_pp": -0.4139},
+      {"channel": "Paid Search", "q2_share_pct": 18.997, "q3_share_pct": 17.0, "q2_ci_pct": [12.192, 14.706], "q3_ci_pct": [12.549, 15.184], "rate_effect_pp": 0.0746, "mix_effect_pp": -0.2717},
+      {"channel": "Paid Social", "q2_share_pct": 12.0, "q3_share_pct": 23.0, "q2_ci_pct": [6.385, 8.837], "q3_ci_pct": [7.069, 8.842], "rate_effect_pp": 0.0684, "mix_effect_pp": 0.8486},
+      {"channel": "Email", "q2_share_pct": 16.997, "q3_share_pct": 15.0, "q2_ci_pct": [15.773, 18.717], "q3_ci_pct": [16.098, 19.192], "rate_effect_pp": 0.0634, "mix_effect_pp": -0.3473},
+      {"channel": "Referral", "q2_share_pct": 11.003, "q3_share_pct": 9.0, "q2_ci_pct": [12.59, 15.975], "q3_ci_pct": [12.867, 16.575], "rate_effect_pp": 0.0425, "mix_effect_pp": -0.2887},
+      {"channel": "Direct", "q2_share_pct": 15.003, "q3_share_pct": 13.0, "q2_ci_pct": [11.469, 14.243], "q3_ci_pct": [11.793, 14.749], "rate_effect_pp": 0.0573, "mix_effect_pp": -0.2604}
+    ]
+  },
+  "sql": [
+    {
+      "label": "Channel funnel, Q2 vs Q3",
+      "sql": "SELECT channel, quarter(month) AS qtr, sum(sessions) AS sessions, sum(orders) AS orders, sum(spend) AS spend FROM vw_channel_funnel WHERE month BETWEEN ? AND ? GROUP BY ALL ORDER BY channel, qtr",
+      "params": ["2026-04-01", "2026-09-01"]
+    }
+  ]
+}

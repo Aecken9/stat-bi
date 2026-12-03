@@ -1,0 +1,12 @@
+{
+  "dataset_id": "upload_7f3a9c",
+  "table": "marketing_leads",
+  "columns": [
+    {"name": "lead_id", "dtype": "BIGINT", "role": "id", "n_missing": 0, "n_unique": 1200},
+    {"name": "created_date", "dtype": "DATE", "role": "date", "n_missing": 0, "n_unique": 334},
+    {"name": "source", "dtype": "VARCHAR", "role": "categorical", "n_missing": 4, "n_unique": 6},
+    {"name": "region", "dtype": "VARCHAR", "role": "categorical", "n_missing": 0, "n_unique": 6},
+    {"name": "deal_value", "dtype": "DOUBLE", "role": "numeric", "n_missing": 37, "n_unique": 1088},
+    {"name": "touchpoints", "dtype": "BIGINT", "role": "numeric", "n_missing": 0, "n_unique": 14}
+  ]
+}

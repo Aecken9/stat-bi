@@ -1,0 +1,61 @@
+{
+  "result": {
+    "test": "two_proportion_z",
+    "reason": "Binary outcome compared across two independent groups.",
+    "groups": [
+      {"name": "2026-10", "n": 4620, "successes": 565, "rate_pct": 12.2294, "ci_low": 11.316, "ci_high": 13.206},
+      {"name": "2026-11", "n": 4480, "successes": 517, "rate_pct": 11.5402, "ci_low": 10.637, "ci_high": 12.509}
+    ],
+    "diff_pp": -0.6893,
+    "relative_lift_pct": -5.636,
+    "ci_low": -1.9772,
+    "ci_high": 0.6245,
+    "z": -1.0156,
+    "p_value": 0.3098,
+    "alpha": 0.05,
+    "significant": false,
+    "cohens_h": -0.0213,
+    "power": 0.174,
+    "mde_pp": 1.8583
+  },
+  "interpretation": {
+    "executive": {
+      "headline": "No evidence that conversion really dropped",
+      "takeaway": "November converted 0.69 points below October (p = 0.31). That is well within month-to-month sampling noise.",
+      "action": "Do not launch a recovery campaign on this signal; keep monitoring."
+    },
+    "details": {
+      "test": "Two-proportion z-test (pooled), two-sided",
+      "statistics": {
+        "z": -1.01558,
+        "p_value": 0.309827,
+        "diff_pp": -0.689259,
+        "cohens_h": -0.0213012,
+        "power": 0.174024,
+        "mde_pp": 1.85835
+      },
+      "assumptions": [
+        {"name": "Independent sessions", "passed": true, "note": "Months do not share sessions."},
+        {"name": "Expected counts of at least 10", "passed": true, "note": "Every cell has several hundred observations."}
+      ],
+      "notes": "Interval for the difference is a seeded percentile bootstrap; group intervals are Wilson."
+    }
+  },
+  "charts": {
+    "group_rates": [
+      {"name": "2026-10", "n": 4620, "successes": 565, "rate_pct": 12.2294, "ci_low": 11.316, "ci_high": 13.206},
+      {"name": "2026-11", "n": 4480, "successes": 517, "rate_pct": 11.5402, "ci_low": 10.637, "ci_high": 12.509}
+    ],
+    "bootstrap_diff_pp": {
+      "bin_edges": [-3.38, -3.2133, -3.0467, -2.88, -2.7133, -2.5467, -2.38, -2.2133, -2.0467, -1.88, -1.7133, -1.5467, -1.38, -1.2133, -1.0467, -0.88, -0.7133, -0.5467, -0.38, -0.2133, -0.0467, 0.12, 0.2867, 0.4533, 0.62, 0.7867, 0.9533, 1.12, 1.2867, 1.4533, 1.62],
+      "counts": [1, 0, 2, 1, 6, 11, 15, 39, 65, 105, 164, 230, 243, 310, 351, 425, 398, 373, 292, 272, 224, 171, 133, 67, 45, 31, 15, 6, 1, 4]
+    }
+  },
+  "sql": [
+    {
+      "label": "Conversion by month: latest vs previous",
+      "sql": "SELECT month, sessions, orders, conversion_rate FROM vw_monthly_kpis WHERE month IN (?, ?) ORDER BY month",
+      "params": ["2026-10-01", "2026-11-01"]
+    }
+  ]
+}
