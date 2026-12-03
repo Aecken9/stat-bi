@@ -6,6 +6,9 @@ are real failures.
 """
 
 import importlib
+import os
+import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from importlib.machinery import PathFinder
 from pathlib import Path
@@ -14,7 +17,8 @@ import duckdb
 import pytest
 
 SEED_MODULE = "app.db.seed_novacart"
-DB_PACKAGE_DIR = Path(__file__).resolve().parents[1] / "app" / "db"
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+DB_PACKAGE_DIR = BACKEND_DIR / "app" / "db"
 SKIP_REASON = f"{SEED_MODULE} does not exist yet (lane L-DATA has not landed)"
 
 
@@ -33,6 +37,34 @@ def build_novacart(tmp_path_factory: pytest.TempPathFactory) -> Callable[[], Pat
         seed = importlib.import_module(SEED_MODULE)
         path = tmp_path_factory.mktemp("novacart") / "novacart.duckdb"
         seed.build(path)
+        assert path.is_file(), f"{SEED_MODULE}.build() did not create {path}"
+        return path
+
+    return build
+
+
+@pytest.fixture(scope="session")
+def build_novacart_in_new_process(tmp_path_factory: pytest.TempPathFactory) -> Callable[[], Path]:
+    """Like `build_novacart`, but in a fresh interpreter with a different string hash seed.
+
+    This catches output that depends on set iteration order or other per-process state.
+    """
+
+    def build() -> Path:
+        if not seed_module_exists():
+            pytest.skip(SKIP_REASON)
+        path = tmp_path_factory.mktemp("novacart-process") / "novacart.duckdb"
+        code = f"import sys, pathlib, {SEED_MODULE} as seed; seed.build(pathlib.Path(sys.argv[1]))"
+        hash_seed = "2" if os.environ.get("PYTHONHASHSEED") == "1" else "1"
+        result = subprocess.run(
+            [sys.executable, "-c", code, str(path)],
+            cwd=BACKEND_DIR,
+            env={**os.environ, "PYTHONHASHSEED": hash_seed},
+            capture_output=True,
+            text=True,
+            errors="replace",
+        )
+        assert result.returncode == 0, f"build in a new process failed: {result.stderr}"
         assert path.is_file(), f"{SEED_MODULE}.build() did not create {path}"
         return path
 

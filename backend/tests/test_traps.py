@@ -123,18 +123,26 @@ def test_views_expose_the_columns_the_traps_read(novacart):
     assert not missing, f"missing views or columns: {missing}"
 
 
-def test_same_seed_builds_identical_tables(novacart_path: Path, build_novacart: Callable[[], Path]):
+def test_same_seed_builds_identical_tables(
+    novacart_path: Path,
+    build_novacart: Callable[[], Path],
+    build_novacart_in_new_process: Callable[[], Path],
+):
     """DATA_SPEC "Global": "Seed: `SEED = 20261203`, via `numpy.random.default_rng(SEED)`. Same
     seed ⇒ byte-identical DuckDB."
+
+    Compares the session's build with a second build in this process and a third in a new one.
     """
     first = table_checksums(novacart_path)
-    second = table_checksums(build_novacart())
+    again = table_checksums(build_novacart())
+    new_process = table_checksums(build_novacart_in_new_process())
     for name, (count, digest) in first.items():
         print(f"determinism {name}: rows={count} sha256={digest[:16]}")
 
     assert BASE_TABLES <= set(first), f"missing base tables: {BASE_TABLES - set(first)}"
     assert all(first[name][0] > 0 for name in BASE_TABLES)
-    assert first == second
+    assert again == first, "a second build in the same process differs"
+    assert new_process == first, "a build in a new process differs"
 
 
 # --- T1 -------------------------------------------------------------------------------------
@@ -465,7 +473,7 @@ def test_t6_mobile_latency_changepoint(novacart):
     error_days = detected - split
     print(
         f"T6 mobile step on {when.date()}: {step:+.1f} ms ({relative:+.2%}),"
-        f" next-largest step {second:+.2%}; desktop largest step {desktop_relative:+.2%}"
+        f" best further step {second:+.2%}; desktop best step {desktop_relative:+.2%}"
         f" on {desktop.index[desktop_split].date()}"
     )
     print(
