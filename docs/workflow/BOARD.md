@@ -26,7 +26,7 @@ Gemini models: **Neon** (`gemini-4-neon`, the "Pro" tier) for heavy coding and a
 | L-TRAPTEST | W1 | C / Sonnet | `backend/tests/test_traps.py`, `backend/tests/conftest.py` | L-CONTRACT | `briefs/W1-L-TRAPTEST.md` | doing |
 | L-DATA | W1 | G / Neon | `sql/**`, `backend/app/db/**` | L-TRAPTEST | `briefs/W1-L-DATA.md` | todo |
 | L-STATS | W1 | C / Sonnet | `backend/app/services/{__init__,hypothesis,modeling,timeseries,distributions,interpret}.py`, `backend/tests/test_stats_*.py` | L-CONTRACT | `briefs/W1-L-STATS.md` | doing |
-| L-FE-SHELL | W1 | G / Neon | `frontend/src/components/{HeaderBar,KpiStrip,DashboardGrid,SqlDrawer}*`, `frontend/src/App.tsx`, `frontend/src/state/**`, `frontend/package.json`, `frontend/package-lock.json`, `docs/img/w1-*.png` | L-SCAFFOLD | `briefs/W1-L-FE-SHELL.md` | review |
+| L-FE-SHELL | W1 | G / Neon | `frontend/src/components/{HeaderBar,KpiStrip,DashboardGrid,SqlDrawer}*`, `frontend/src/App.tsx`, `frontend/src/state/**`, `frontend/package.json`, `frontend/package-lock.json`, `docs/img/w1-*.png` | L-SCAFFOLD | `briefs/W1-L-FE-SHELL.md` | done |
 | L-API | W2 | C / Sonnet | `backend/app/main.py`, `backend/app/routers/**`, `backend/app/services/blindspots.py`, `backend/tests/test_api_*.py` | L-DATA, L-STATS | write at W1 gate | todo |
 | L-BIQ | W2 | G / Neon | `backend/app/services/bi_queries.py`, `sql/03_audit_queries.sql`, `backend/tests/test_bi_queries.py` | L-DATA | write at W1 gate | todo |
 | L-FE-LENS | W2 | G / Neon | `frontend/src/components/lens/**`, `frontend/src/charts/**` | L-FE-SHELL | write at W1 gate | todo |
