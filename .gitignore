@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+# Data (rebuilt deterministically by seed_novacart)
+backend/data/*.duckdb
+backend/data/*.duckdb.wal
+backend/data/uploads/
+# Node
+node_modules/
+frontend/dist/
+# Tooling
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+playwright-report/
+test-results/
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
