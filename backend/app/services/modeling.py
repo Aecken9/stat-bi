@@ -1,0 +1,759 @@
+"""Confounding models, rate-mix decomposition and empirical Bayes shrinkage."""
+
+import math
+import warnings
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+import numpy as np
+import pandas as pd
+import statsmodels.api as sm
+from scipy import optimize, special, stats
+from sklearn.metrics import roc_auc_score
+from statsmodels.stats.diagnostic import het_breuschpagan
+from statsmodels.stats.outliers_influence import variance_inflation_factor
+from statsmodels.tools.sm_exceptions import ConvergenceWarning, PerfectSeparationWarning
+
+from app.schemas import Assumption, Coef, Interpretation, RegressionFit, Vif
+from app.services import SEED, InsufficientDataError, to_float_array
+from app.services.hypothesis import bh_fdr, wilson_bounds
+from app.services.interpret import assumption, build_interpretation, format_number, format_p
+
+Family = Literal["ols", "logit"]
+
+INTERCEPT = "Intercept"
+VIF_LIMIT = 5.0
+MAX_LEVELS = 50
+RESIDUAL_SAMPLE = 500
+PRIOR_STRENGTH_BOUNDS = (1e-2, 1e6)  # bounds on alpha + beta
+
+
+@dataclass(frozen=True)
+class ResidualSample:
+    fitted: list[float]
+    resid: list[float]
+
+
+@dataclass(frozen=True)
+class ModelComparison:
+    """Naive (predictors only) against adjusted (predictors plus controls), on the same rows.
+
+    Logit estimates are log-odds. `fit` describes the adjusted model. `primary_term` is the first
+    term of the first predictor: the effect the interpretation talks about.
+    """
+
+    family: Family
+    outcome: str
+    primary_term: str
+    naive: list[Coef]
+    adjusted: list[Coef]
+    naive_fit: RegressionFit
+    fit: RegressionFit
+    vif: list[Vif]
+    residuals: ResidualSample
+    n_dropped: int
+    dropped_controls: list[str]
+    interpretation: Interpretation
+
+
+@dataclass(frozen=True)
+class SegmentEffect:
+    segment: str
+    share_a_pct: float
+    share_b_pct: float
+    rate_a_pct: float
+    rate_b_pct: float
+    rate_effect_pp: float
+    mix_effect_pp: float
+
+
+@dataclass(frozen=True)
+class KitagawaResult:
+    total_a_pct: float
+    total_b_pct: float
+    total_change_pp: float
+    rate_effect_pp: float
+    mix_effect_pp: float
+    segments: list[SegmentEffect]
+    simpson_detected: bool
+    interpretation: Interpretation
+
+
+@dataclass(frozen=True)
+class ShrunkRate:
+    """One group. `ci_*` is the 95% Wilson interval of the raw rate; rank 1 is the highest."""
+
+    label: str
+    successes: int
+    trials: int
+    raw_pct: float
+    shrunk_pct: float
+    ci_low_pct: float
+    ci_high_pct: float
+    raw_rank: int
+    shrunk_rank: int
+    p_value: float
+    q_value: float
+    significant: bool
+
+
+@dataclass(frozen=True)
+class FunnelLimits:
+    """Normal-approximation control limits around the pooled rate, in percent."""
+
+    n: list[int]
+    lo95_pct: list[float]
+    hi95_pct: list[float]
+    lo998_pct: list[float]
+    hi998_pct: list[float]
+
+
+@dataclass(frozen=True)
+class ShrinkageResult:
+    pooled_rate_pct: float
+    prior_alpha: float
+    prior_beta: float
+    rows: list[ShrunkRate]
+    funnel: FunnelLimits
+    fdr_q: float
+    n_significant: int
+    interpretation: Interpretation
+
+
+# --- Regression -----------------------------------------------------------------------------
+
+
+def _is_numeric(column: pd.Series) -> bool:
+    if pd.api.types.is_numeric_dtype(column) or pd.api.types.is_bool_dtype(column):
+        return True
+    return pd.api.types.infer_dtype(column, skipna=True) in {"boolean", "decimal"}
+
+
+def _encode(column: pd.Series) -> pd.DataFrame:
+    """Numeric and boolean columns pass through; others become `name[level]` dummies.
+
+    The reference level is the first category of an ordered categorical, otherwise the most
+    frequent level (ties: first alphabetically). The matrix is built by hand rather than from a
+    formula string, so column names from uploaded files are never evaluated.
+    """
+    name = str(column.name)
+    if column.dtype.kind in "mM":
+        raise ValueError(f"column {name!r} is a date; derive a numeric column first")
+    if _is_numeric(column):
+        return pd.DataFrame({name: to_float_array(column, name)}, index=column.index)
+    ordered = isinstance(column.dtype, pd.CategoricalDtype) and column.dtype.ordered
+    text = column.astype(str)
+    if ordered:
+        levels = [str(c) for c in column.dtype.categories if (text == str(c)).any()]
+    else:
+        levels = sorted(text.unique())
+    if len(levels) > MAX_LEVELS:
+        raise ValueError(f"column {name!r} has {len(levels)} levels (limit {MAX_LEVELS})")
+    if len(levels) < 2:
+        return pd.DataFrame(index=column.index)
+    counts = text.value_counts()
+    reference = levels[0] if ordered else max(levels, key=lambda level: counts[level])
+    return pd.DataFrame(
+        {
+            f"{name}[{level}]": (text == level).astype(float)
+            for level in levels
+            if level != reference
+        }
+    )
+
+
+def _check_rank(design: pd.DataFrame) -> None:
+    matrix = design.to_numpy()
+    matrix = matrix / np.linalg.norm(matrix, axis=0)
+    if np.linalg.matrix_rank(matrix) == matrix.shape[1]:
+        return
+    for width in range(2, matrix.shape[1] + 1):
+        if np.linalg.matrix_rank(matrix[:, :width]) < width:
+            raise InsufficientDataError(
+                f"term {design.columns[width - 1]!r} is perfectly collinear with earlier terms"
+            )
+
+
+def _fit(y: np.ndarray, design: pd.DataFrame, family: Family):
+    if family == "ols":
+        return sm.OLS(y, design).fit()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        try:
+            result = sm.Logit(y, design).fit(disp=0, method="newton", maxiter=100)
+        except np.linalg.LinAlgError as error:
+            raise InsufficientDataError("the logistic model could not be estimated") from error
+    separated = any(issubclass(w.category, PerfectSeparationWarning) for w in caught)
+    failed = any(issubclass(w.category, ConvergenceWarning) for w in caught)
+    if separated or failed or not result.mle_retvals.get("converged", False):
+        raise InsufficientDataError(
+            "the logistic model did not converge; a predictor probably separates the outcome"
+        )
+    return result
+
+
+def _coefficients(result, terms: Sequence[str], alpha: float) -> list[Coef]:
+    estimates = np.asarray(result.params, dtype=float)
+    bounds = np.asarray(result.conf_int(alpha=alpha), dtype=float)
+    p_values = np.asarray(result.pvalues, dtype=float)
+    coefficients = []
+    for term, estimate, (low, high), p in zip(terms, estimates, bounds, p_values, strict=True):
+        if not math.isfinite(p):  # zero standard error: an exact fit
+            p = 1.0 if abs(estimate) < 1e-12 else 0.0
+        coefficients.append(
+            Coef(
+                term=term,
+                estimate=float(estimate),
+                ci_low=float(low) if math.isfinite(low) else float(estimate),
+                ci_high=float(high) if math.isfinite(high) else float(estimate),
+                p_value=float(min(max(p, 0.0), 1.0)),
+            )
+        )
+    return coefficients
+
+
+def _model_fit(result, y: np.ndarray, family: Family) -> RegressionFit:
+    if family == "ols":
+        return RegressionFit(r2=float(result.rsquared), n=int(y.size))
+    return RegressionFit(auc=float(roc_auc_score(y, result.predict())), n=int(y.size))
+
+
+def _effect_text(coef: Coef, family: Family) -> str:
+    if family == "ols":
+        return f"{coef.estimate:+.3g}"
+    return f"an odds ratio of {format_number(math.exp(min(coef.estimate, 700)))}"
+
+
+def _interpret_models(
+    *,
+    family: Family,
+    outcome: str,
+    predictors: list[str],
+    controls: list[str],
+    naive: Coef,
+    adjusted: Coef,
+    alpha: float,
+    statistics: dict[str, float | None],
+    assumptions: list[Assumption],
+    formula: str,
+) -> Interpretation:
+    term = adjusted.term
+    significant = adjusted.p_value < alpha
+    flipped = naive.estimate * adjusted.estimate < 0
+    held = ", ".join(controls)
+    if not controls:
+        headline = f"No usable controls: the {term} effect on {outcome} is unadjusted"
+        action = "Add controls for likely confounders before acting."
+    elif significant and flipped:
+        verb = "lowers" if adjusted.estimate < 0 else "raises"
+        headline = f"The {term} effect reverses: it {verb} {outcome} once {held} are held equal"
+        action = (
+            "Do not decide from the raw comparison. Use the adjusted estimate, and confirm it "
+            "with a randomized test before a large change."
+        )
+    elif significant:
+        headline = f"{term} remains associated with {outcome} after controlling for {held}"
+        action = "Use the adjusted size of the effect, not the raw gap, in any business case."
+    else:
+        headline = f"No reliable {term} effect on {outcome} after controlling for {held}"
+        action = "Do not credit the raw gap to this driver; the controls can account for it."
+    takeaway = (
+        f"Unadjusted, {term} shows {_effect_text(naive, family)} ({format_p(naive.p_value)}). "
+        + (
+            f"Holding {held} equal it shows {_effect_text(adjusted, family)} "
+            f"({format_p(adjusted.p_value)})."
+            if controls
+            else "No controls were applied."
+        )
+    )
+    name = "OLS" if family == "ols" else "Logistic regression"
+    return build_interpretation(
+        headline=headline,
+        takeaway=takeaway,
+        action=action,
+        test=f"{name}: {formula}",
+        statistics=statistics,
+        assumptions=assumptions,
+        notes=(
+            f"Observational estimate: it adjusts only for the listed controls, not every driver "
+            f"of {', '.join(predictors)}."
+            + (" Coefficients are log-odds." if family == "logit" else "")
+        ),
+    )
+
+
+def naive_vs_adjusted(
+    df: pd.DataFrame,
+    outcome: str,
+    treatment: str | Sequence[str],
+    controls: Sequence[str],
+    family: Family = "ols",
+    *,
+    alpha: float = 0.05,
+    seed: int = SEED,
+) -> ModelComparison:
+    """Fit `outcome ~ treatment` and `outcome ~ treatment + controls` on complete rows.
+
+    OLS reports R-squared; logit reports AUC. VIF_j = 1 / (1 - R2_j) is computed on the adjusted
+    design. Constant controls (for example after filtering to one tier) are dropped and reported;
+    a constant or perfectly collinear term raises InsufficientDataError.
+    """
+    if family not in ("ols", "logit"):
+        raise ValueError(f"unknown family {family!r}")
+    if not 0 < alpha < 1:
+        raise ValueError("alpha must be strictly between 0 and 1")
+    predictors = [treatment] if isinstance(treatment, str) else list(treatment)
+    controls = list(controls)
+    columns = [outcome, *predictors, *controls]
+    if not predictors:
+        raise ValueError("at least one predictor is required")
+    if len(set(columns)) != len(columns):
+        raise ValueError("outcome, predictors and controls must be distinct columns")
+    missing = [c for c in columns if c not in df.columns]
+    if missing:
+        raise ValueError(f"unknown columns: {', '.join(missing)}")
+
+    frame = df[columns].replace([np.inf, -np.inf], np.nan).dropna().reset_index(drop=True)
+    n_dropped = len(df) - len(frame)
+    if len(frame) < 3:
+        raise InsufficientDataError(f"only {len(frame)} complete rows")
+    if not _is_numeric(frame[outcome]):
+        raise ValueError(f"outcome {outcome!r} must be numeric or boolean")
+    y = to_float_array(frame[outcome], outcome)
+    if np.ptp(y) == 0:
+        raise InsufficientDataError(f"outcome {outcome!r} does not vary")
+    if family == "logit" and not np.isin(y, (0.0, 1.0)).all():
+        raise ValueError("logistic regression needs a 0/1 outcome")
+
+    constant = pd.DataFrame({INTERCEPT: np.ones(len(frame))})
+    treatment_blocks = []
+    for name in predictors:
+        block = _encode(frame[name])
+        if block.empty or (block.nunique() < 2).all():
+            raise InsufficientDataError(f"predictor {name!r} does not vary")
+        treatment_blocks.append(block)
+    control_blocks, used, dropped = [], [], []
+    for name in controls:
+        block = _encode(frame[name])
+        block = block.loc[:, block.nunique() > 1]
+        if block.shape[1] == 0:
+            dropped.append(name)
+        else:
+            control_blocks.append(block)
+            used.append(name)
+
+    naive_design = pd.concat([constant, *treatment_blocks], axis=1)
+    design = pd.concat([naive_design, *control_blocks], axis=1)
+    if len(frame) < design.shape[1] + 2:
+        raise InsufficientDataError(
+            f"{len(frame)} rows cannot support {design.shape[1]} parameters"
+        )
+    _check_rank(design)
+
+    naive_result = _fit(y, naive_design, family)
+    result = _fit(y, design, family)
+    naive = _coefficients(naive_result, list(naive_design.columns), alpha)
+    adjusted = _coefficients(result, list(design.columns), alpha)
+    naive_fit = _model_fit(naive_result, y, family)
+    fit = _model_fit(result, y, family)
+    matrix = design.to_numpy()
+    vif = [
+        Vif(term=term, vif=float(variance_inflation_factor(matrix, i)))
+        for i, term in enumerate(design.columns)
+        if term != INTERCEPT
+    ]
+
+    primary = treatment_blocks[0].columns[0]
+    at = list(design.columns).index(primary)
+    naive_primary = next(c for c in naive if c.term == primary)
+    adjusted_primary = adjusted[at]
+    max_vif = max(entry.vif for entry in vif)
+    n_parameters = design.shape[1] - 1
+    checks = [
+        assumption(
+            f"Low multicollinearity (VIF < {VIF_LIMIT:g})",
+            max_vif < VIF_LIMIT,
+            f"Largest VIF is {max_vif:.2f}.",
+        )
+    ]
+    statistics: dict[str, float | None] = {
+        "naive_estimate": naive_primary.estimate,
+        "adjusted_estimate": adjusted_primary.estimate,
+        "naive_p_value": naive_primary.p_value,
+        "adjusted_p_value": adjusted_primary.p_value,
+        "max_vif": max_vif,
+        "n": len(frame),
+    }
+    if family == "ols":
+        residuals = np.asarray(result.resid, dtype=float)
+        fitted = np.asarray(result.fittedvalues, dtype=float)
+        bp_p = float(het_breuschpagan(residuals, matrix)[1])
+        robust = result.get_robustcov_results(cov_type="HC3")
+        checks.append(
+            assumption(
+                "Homoscedastic residuals",
+                math.isfinite(bp_p) and bp_p >= 0.05,
+                f"Breusch-Pagan {format_p(bp_p)}; compare the heteroscedasticity-robust (HC3) "
+                "p-value in the statistics.",
+            )
+        )
+        checks.append(
+            assumption(
+                "At least 10 observations per parameter",
+                len(frame) >= 10 * n_parameters,
+                f"{len(frame)} rows for {n_parameters} slopes.",
+            )
+        )
+        statistics |= {
+            "r2": fit.r2,
+            "naive_r2": naive_fit.r2,
+            "breusch_pagan_p": bp_p,
+            "hc3_p_value": float(robust.pvalues[at]),
+        }
+    else:
+        fitted = np.asarray(result.predict(), dtype=float)
+        residuals = y - fitted
+        events = int(min(y.sum(), y.size - y.sum()))
+        checks.append(
+            assumption(
+                "At least 10 events per parameter",
+                events >= 10 * n_parameters,
+                f"{events} observations in the rarer outcome for {n_parameters} slopes.",
+            )
+        )
+        statistics |= {
+            "auc": fit.auc,
+            "naive_auc": naive_fit.auc,
+            "mcfadden_r2": float(result.prsquared),
+            "naive_odds_ratio": math.exp(min(naive_primary.estimate, 700)),
+            "adjusted_odds_ratio": math.exp(min(adjusted_primary.estimate, 700)),
+        }
+    if n_dropped:
+        checks.append(assumption("Complete rows", False, f"Dropped {n_dropped} incomplete rows."))
+    if dropped:
+        checks.append(
+            assumption(
+                "Controls vary in this cohort",
+                False,
+                f"Dropped constant controls: {', '.join(dropped)}.",
+            )
+        )
+
+    sample = np.arange(len(frame))
+    if sample.size > RESIDUAL_SAMPLE:
+        sample = np.sort(np.random.default_rng(seed).choice(sample, RESIDUAL_SAMPLE, replace=False))
+    interpretation = _interpret_models(
+        family=family,
+        outcome=outcome,
+        predictors=predictors,
+        controls=used,
+        naive=naive_primary,
+        adjusted=adjusted_primary,
+        alpha=alpha,
+        statistics=statistics,
+        assumptions=checks,
+        formula=f"{outcome} ~ {' + '.join([*predictors, *used])}",
+    )
+    return ModelComparison(
+        family=family,
+        outcome=outcome,
+        primary_term=primary,
+        naive=naive,
+        adjusted=adjusted,
+        naive_fit=naive_fit,
+        fit=fit,
+        vif=vif,
+        residuals=ResidualSample(fitted[sample].tolist(), residuals[sample].tolist()),
+        n_dropped=n_dropped,
+        dropped_controls=dropped,
+        interpretation=interpretation,
+    )
+
+
+# --- Rate-mix decomposition -----------------------------------------------------------------
+
+
+def kitagawa_decomposition(
+    rates_a: Sequence[float],
+    mix_a: Sequence[float],
+    rates_b: Sequence[float],
+    mix_b: Sequence[float],
+    *,
+    segments: Sequence[str] | None = None,
+    names: tuple[str, str] = ("A", "B"),
+) -> KitagawaResult:
+    """Split the change in an overall proportion into rate and composition effects.
+
+    Kitagawa (1955), symmetric form, with segment shares s and rates r (fractions 0-1):
+    R_b - R_a = sum (r_b - r_a)(s_a + s_b)/2  [rate]  +  sum (s_b - s_a)(r_a + r_b)/2  [mix].
+    Mixes may be counts or shares. A segment absent from one period (zero mix, rate may be NaN)
+    borrows the other period's rate, so its whole contribution is a mix effect.
+    """
+    r_a, r_b = to_float_array(rates_a, "rates_a"), to_float_array(rates_b, "rates_b")
+    m_a, m_b = to_float_array(mix_a, "mix_a"), to_float_array(mix_b, "mix_b")
+    size = r_a.size
+    if size == 0 or not (m_a.size == r_b.size == m_b.size == size):
+        raise ValueError("rates and mixes need the same, non-zero number of segments")
+    if segments is not None and len(segments) != size:
+        raise ValueError("segments must name every segment")
+    labels = (
+        [str(s) for s in segments] if segments is not None else [str(i + 1) for i in range(size)]
+    )
+    for mix in (m_a, m_b):
+        if np.isnan(mix).any() or (mix < 0).any():
+            raise ValueError("mixes must be non-negative and complete")
+        if mix.sum() <= 0:
+            raise InsufficientDataError("a period has no observations")
+    if (np.isnan(r_a) & (m_a > 0)).any() or (np.isnan(r_b) & (m_b > 0)).any():
+        raise ValueError("every populated segment needs a rate")
+    present_a, present_b = m_a > 0, m_b > 0
+    r_a = np.where(present_a, r_a, np.where(present_b, r_b, 0.0))
+    r_b = np.where(present_b, r_b, r_a)
+    if ((r_a < 0) | (r_a > 1) | (r_b < 0) | (r_b > 1)).any():
+        raise ValueError("rates must be fractions between 0 and 1")
+
+    s_a, s_b = m_a / m_a.sum(), m_b / m_b.sum()
+    rate_effect = (r_b - r_a) * (s_a + s_b) / 2
+    mix_effect = (s_b - s_a) * (r_a + r_b) / 2
+    total_a, total_b = float(s_a @ r_a), float(s_b @ r_b)
+    change_pp = 100 * (total_b - total_a)
+    rate_pp, mix_pp = 100 * float(rate_effect.sum()), 100 * float(mix_effect.sum())
+
+    both = present_a & present_b
+    moves = (r_b - r_a)[both]
+    tolerance = 1e-12
+    all_up = moves.size >= 2 and bool((moves > tolerance).all())
+    all_down = moves.size >= 2 and bool((moves < -tolerance).all())
+    simpson = bool((all_up and change_pp < -1e-10) or (all_down and change_pp > 1e-10))
+
+    rows = [
+        SegmentEffect(
+            segment=labels[i],
+            share_a_pct=100 * float(s_a[i]),
+            share_b_pct=100 * float(s_b[i]),
+            rate_a_pct=100 * float(r_a[i]),
+            rate_b_pct=100 * float(r_b[i]),
+            rate_effect_pp=100 * float(rate_effect[i]),
+            mix_effect_pp=100 * float(mix_effect[i]),
+        )
+        for i in range(size)
+    ]
+    a_name, b_name = names
+    direction = "rose" if change_pp > 0 else "fell" if change_pp < 0 else "held"
+    shifted = rows[int(np.argmax(np.abs(s_b - s_a)))]
+    if simpson:
+        within = "rose" if all_up else "fell"
+        headline = f"Simpson's paradox: every segment {within}, yet the overall rate {direction}"
+        action = "Judge performance segment by segment, and manage the shift in mix separately."
+    elif abs(mix_pp) > abs(rate_pp):
+        headline = f"The overall rate {direction} mainly because the mix changed"
+        action = "Look at why the volume mix moved before changing what happens inside segments."
+    else:
+        headline = f"The overall rate {direction} mainly because segment rates changed"
+        action = "Investigate the segments with the largest rate effects."
+    interpretation = build_interpretation(
+        headline=headline,
+        takeaway=(
+            f"From {a_name} to {b_name} the rate moved {change_pp:+.2f} points: {rate_pp:+.2f} "
+            f"from rates within segments and {mix_pp:+.2f} from mix. {shifted.segment} had the "
+            f"largest share change, {shifted.share_b_pct - shifted.share_a_pct:+.1f} points."
+        ),
+        action=action,
+        test="Kitagawa rate-mix decomposition",
+        statistics={
+            "total_change_pp": change_pp,
+            "rate_effect_pp": rate_pp,
+            "mix_effect_pp": mix_pp,
+            "segments_rate_up": int((moves > tolerance).sum()),
+            "segments_rate_down": int((moves < -tolerance).sum()),
+        },
+        assumptions=[
+            assumption(
+                "Same segments in both periods",
+                bool(both.all()),
+                "All segments are populated in both periods."
+                if both.all()
+                else "A segment missing from one period is treated as pure mix effect.",
+            )
+        ],
+        notes="Descriptive decomposition of observed rates; it carries no sampling uncertainty.",
+    )
+    return KitagawaResult(
+        total_a_pct=100 * total_a,
+        total_b_pct=100 * total_b,
+        total_change_pp=change_pp,
+        rate_effect_pp=rate_pp,
+        mix_effect_pp=mix_pp,
+        segments=rows,
+        simpson_detected=simpson,
+        interpretation=interpretation,
+    )
+
+
+# --- Empirical Bayes shrinkage --------------------------------------------------------------
+
+
+def _fit_beta_prior(k: np.ndarray, n: np.ndarray) -> tuple[float, float]:
+    """Maximize the Beta-Binomial marginal likelihood over mean mu and strength M = a + b.
+
+    log L = sum [ln B(k + a, n - k + b) - ln B(a, b)] + constant.
+    """
+
+    def negative_log_likelihood(theta: np.ndarray) -> float:
+        mu, strength = special.expit(theta[0]), math.exp(theta[1])
+        a, b = mu * strength, (1 - mu) * strength
+        return -float(np.sum(special.betaln(k + a, n - k + b) - special.betaln(a, b)))
+
+    pooled = k.sum() / n.sum()
+    bounds = [(-20.0, 20.0), tuple(math.log(v) for v in PRIOR_STRENGTH_BOUNDS)]
+    # The likelihood can be flat in M, so start from several strengths and keep the best.
+    fits = [
+        optimize.minimize(
+            negative_log_likelihood,
+            [special.logit(pooled), math.log(start)],
+            method="Nelder-Mead",
+            bounds=bounds,
+            options={"xatol": 1e-9, "fatol": 1e-11, "maxiter": 4000},
+        )
+        for start in (2.0, 50.0, 2000.0)
+    ]
+    best = min(fits, key=lambda f: f.fun)
+    mu, strength = special.expit(best.x[0]), math.exp(best.x[1])
+    return float(mu * strength), float((1 - mu) * strength)
+
+
+def _funnel(pooled: float, trials: np.ndarray) -> FunnelLimits:
+    """p +/- z * sqrt(p(1-p)/n) for z at 95% and 99.8% coverage, clipped to 0-100%."""
+    low, high = float(trials.min()), float(trials.max())
+    if low == high:
+        low, high = max(1.0, low / 2), high * 2
+    grid = np.unique(np.round(np.geomspace(low, high, 40)).astype(int))
+    se = np.sqrt(pooled * (1 - pooled) / grid)
+    limit = lambda z: (100 * np.clip(pooled + z * se, 0, 1)).tolist()  # noqa: E731
+    z95, z998 = stats.norm.isf(0.025), stats.norm.isf(0.001)
+    return FunnelLimits(grid.tolist(), limit(-z95), limit(z95), limit(-z998), limit(z998))
+
+
+def eb_beta_binomial_shrink(
+    successes: Sequence[int],
+    trials: Sequence[int],
+    *,
+    labels: Sequence[str] | None = None,
+    fdr_q: float = 0.05,
+) -> ShrinkageResult:
+    """Shrink group rates toward the pooled rate with an empirical Bayes Beta-Binomial model.
+
+    With a Beta(a, b) prior fitted by marginal maximum likelihood, the posterior mean is
+    (k + a) / (n + a + b). Each group is also tested against the pooled rate (sum k / sum n) with
+    a two-sided exact binomial test, adjusted by Benjamini-Hochberg at `fdr_q`. Funnel limits are
+    the normal approximation around the pooled rate.
+    """
+    k, n = to_float_array(successes, "successes"), to_float_array(trials, "trials")
+    if k.size != n.size:
+        raise ValueError("successes and trials must have the same length")
+    if k.size < 2:
+        raise InsufficientDataError("shrinkage needs at least two groups")
+    if np.isnan(k).any() or np.isnan(n).any() or (k % 1 != 0).any() or (n % 1 != 0).any():
+        raise ValueError("successes and trials must be whole numbers")
+    if (n < 1).any():
+        raise InsufficientDataError("every group needs at least one trial")
+    if ((k < 0) | (k > n)).any():
+        raise ValueError("successes must lie between 0 and trials")
+    if labels is not None and len(labels) != k.size:
+        raise ValueError("labels must name every group")
+    names = [str(v) for v in labels] if labels is not None else [str(i + 1) for i in range(k.size)]
+
+    pooled = float(k.sum() / n.sum())
+    raw = k / n
+    degenerate = pooled in (0.0, 1.0)
+    if degenerate:
+        strength = PRIOR_STRENGTH_BOUNDS[1]
+        a, b = pooled * strength, (1 - pooled) * strength
+    else:
+        a, b = _fit_beta_prior(k, n)
+    shrunk = (k + a) / (n + a + b)
+    p_values = [
+        1.0 if degenerate else float(stats.binomtest(int(ki), int(ni), pooled).pvalue)
+        for ki, ni in zip(k, n, strict=True)
+    ]
+    fdr = bh_fdr(p_values, fdr_q)
+    low, high = wilson_bounds(k, n)
+    rank = lambda values, i: int((values > values[i] + 1e-12).sum()) + 1  # noqa: E731
+    rows = [
+        ShrunkRate(
+            label=names[i],
+            successes=int(k[i]),
+            trials=int(n[i]),
+            raw_pct=100 * float(raw[i]),
+            shrunk_pct=100 * float(shrunk[i]),
+            ci_low_pct=100 * float(low[i]),
+            ci_high_pct=100 * float(high[i]),
+            raw_rank=rank(raw, i),
+            shrunk_rank=rank(shrunk, i),
+            p_value=p_values[i],
+            q_value=fdr.q_values[i],
+            significant=fdr.rejected[i],
+        )
+        for i in range(k.size)
+    ]
+    top = rows[int(np.argmax(raw))]
+    homogeneous = a + b >= 0.99 * PRIOR_STRENGTH_BOUNDS[1]
+    headline = (
+        "No group is distinguishable from the average after multiple-testing correction"
+        if fdr.n_rejected == 0
+        else f"{fdr.n_rejected} of {k.size} groups differ from the average after correction"
+    )
+    interpretation = build_interpretation(
+        headline=headline,
+        takeaway=(
+            f"{top.label} tops the raw ranking at {top.raw_pct:.1f}% from {top.trials} trials. "
+            f"After shrinkage it is {top.shrunk_pct:.1f}%, rank {top.shrunk_rank} of {k.size} "
+            f"(pooled rate {100 * pooled:.1f}%)."
+        ),
+        action=(
+            "Do not move budget on the raw leaderboard; gather more data on small groups."
+            if fdr.n_rejected == 0
+            else "Act on the groups that survive correction, ranked by their shrunk rates."
+        ),
+        test="Beta-Binomial empirical Bayes shrinkage with exact binomial tests and BH-FDR",
+        statistics={
+            "pooled_rate_pct": 100 * pooled,
+            "prior_alpha": a,
+            "prior_beta": b,
+            "n_groups": int(k.size),
+            "n_significant": fdr.n_rejected,
+            "min_q_value": min(row.q_value for row in rows),
+            "fdr_q": fdr_q,
+        },
+        assumptions=[
+            assumption(
+                "Groups are exchangeable",
+                True,
+                "Assumed: every group's rate is drawn from one common Beta distribution.",
+            ),
+            assumption(
+                "Between-group variation detected",
+                not (homogeneous or degenerate),
+                "The data show no spread beyond binomial noise, so shrinkage is complete."
+                if homogeneous or degenerate
+                else f"Prior strength is equivalent to {a + b:,.0f} trials.",
+            ),
+            assumption(
+                "At least 10 groups to estimate the prior",
+                k.size >= 10,
+                f"{k.size} groups.",
+            ),
+        ],
+        notes="Funnel limits use the normal approximation, which is rough for very small n.",
+    )
+    return ShrinkageResult(
+        pooled_rate_pct=100 * pooled,
+        prior_alpha=a,
+        prior_beta=b,
+        rows=rows,
+        funnel=_funnel(pooled, n),
+        fdr_q=fdr_q,
+        n_significant=fdr.n_rejected,
+        interpretation=interpretation,
+    )
