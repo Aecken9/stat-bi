@@ -1,5 +1,5 @@
 # Brief: L-DATA — NovaCart star schema, views, deterministic generator
-**Wave:** W1 · **Provider/model:** Gemini / Pro · **Role card:** `roles/data-engineer.md` · **Branch:** `lane/L-DATA-novacart`
+**Wave:** W1 · **Provider/model:** Gemini 4 Neon (Antigravity) · **Role card:** `roles/data-engineer.md` · **Branch:** `lane/L-DATA-novacart`
 
 ## Goal
 The data that makes the whole demo work: realistic, deterministic, and carrying the 6 planted statistical stories.

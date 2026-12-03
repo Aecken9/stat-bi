@@ -1,5 +1,5 @@
 # Brief: L-FE-SHELL — executive dashboard on mocks
-**Wave:** W1 · **Provider/model:** Gemini / Flash · **Role card:** `roles/frontend-engineer.md` · **Branch:** `lane/L-FE-SHELL-dashboard`
+**Wave:** W1 · **Provider/model:** Gemini 4 Neon (Antigravity) · **Role card:** `roles/frontend-engineer.md` · **Branch:** `lane/L-FE-SHELL-dashboard`
 
 ## Goal
 The Traditional-BI dashboard (Workflow A, the default mode), fully interactive against mocks, with the Lens toggle wired to global state.
@@ -11,6 +11,13 @@ The Traditional-BI dashboard (Workflow A, the default mode), fully interactive a
 ## Inputs
 `docs/contracts/API.md`, `frontend/src/mocks/*.json`, `frontend/src/api/types.ts` (generated at the W0 gate; read only),
 `frontend/src/api/client.ts`, `frontend/src/theme.ts`, `frontend/src/charts/**` (read only).
+- You start from the W0 shell in `App.tsx`, which has placeholder cards and hard-coded numbers: replace them with
+  mock data through `client.ts`.
+- Take API types from `types.ts` (`components["schemas"][...]`) and drop the hand-written `LensMode` and
+  `HealthResponse` in `App.tsx`.
+- Chart `data` and `lens_overlay` are untyped in v1; their shapes are in API.md "Fixture shapes for the open types".
+  Declare local view types in your components. Percent values are already in percent (12.0 = 12%).
+- If you need a change in `theme.ts`, `charts/**` or another file you don't own, file a Contract Change Request.
 
 ## Deliverables
 1. `HeaderBar`: dataset switcher, filters (Date Range, Channel, Region, Device, Customer Tier), the `Traditional BI ↔ Statistical Lens` toggle.
