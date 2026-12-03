@@ -6,6 +6,17 @@
 Frontend lanes build against JSON fixtures in `frontend/src/mocks/` that match these shapes exactly,
 so they never wait on the backend.
 
+## Mock fixture file names
+`frontend/src/mocks/<name>.json`, one per endpoint. `<name>` is the path without `/api/`, with path
+parameters filled in, the query string dropped, and `/` replaced by `-`. Each file holds the response body.
+
+`health`, `datasets`, `datasets-upload`, `dashboard-filter-options`, `dashboard-kpis`,
+`dashboard-chart-trend`, `dashboard-chart-channel`, `dashboard-chart-campaigns`, `dashboard-chart-aov`,
+`dashboard-blindspots`, `statlab-hypothesis`, `statlab-regression`, `statlab-timeseries`,
+`statlab-distribution`
+
+There is no per-lens variant: fixtures include the statistical-lens fields (`lens`, `lens_overlay`).
+
 ## Shared types
 ```ts
 type Filters = {

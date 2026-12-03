@@ -10,7 +10,7 @@ the orchestrator may override it in the brief.
 ## Waves
 | Wave | Lanes running in parallel | Gate to the next wave |
 |---|---|---|
-| W0 Foundation | L-CONTRACT (C) · L-SCAFFOLD (G) | `schemas.py` + mocks + CI merged; `npm run build` and `pytest` green on master |
+| W0 Foundation | L-CONTRACT (C) · L-SCAFFOLD (G) | `schemas.py` + mocks + CI merged; `npm run build` and `pytest` green on master; orchestrator generates `frontend/src/api/types.ts` |
 | W1 Core | L-TRAPTEST (C, short) → L-DATA (G) · L-STATS (C) · L-FE-SHELL (G) | `test_traps.py` green; stats unit tests green; dashboard renders from mocks |
 | W2 Engine & Lens | L-API (C) · L-BIQ (G) · L-FE-LENS (G) · L-FE-LAB (G) | every endpoint live; UI switched from mocks to the real API |
 | W3 Experience | L-CSV (C) · L-TOUR (G) · L-DOCS (G) · L-E2E (C) | Playwright E2E green on the guided tour + CSV flow |
@@ -19,8 +19,8 @@ the orchestrator may override it in the brief.
 ## Lanes
 | ID | Wave | Prov / model | Owns (may edit) | Depends on | Brief | Status |
 |---|---|---|---|---|---|---|
-| L-CONTRACT | W0 | C / Sonnet (plan mode) | `backend/app/schemas.py`, `backend/pyproject.toml`, `frontend/src/mocks/**`, `docs/contracts/**`, `.github/**` | — | `briefs/W0-L-CONTRACT.md` | todo |
-| L-SCAFFOLD | W0 | G / Flash | `frontend/**` except `src/mocks`, `src/api/types.ts` | — | `briefs/W0-L-SCAFFOLD.md` | todo |
+| L-CONTRACT | W0 | C / Sonnet (plan mode) | `backend/pyproject.toml`, `backend/uv.lock`, `backend/app/{__init__,schemas,main}.py`, `backend/tests/test_schemas.py`, `frontend/src/mocks/**`, `docs/contracts/**`, `.github/**` | — | `briefs/W0-L-CONTRACT.md` | doing |
+| L-SCAFFOLD | W0 | G / Gemini 4 Hydrogen | `frontend/**` except `src/mocks`, `src/api/types.ts`; `docs/img/w0-shell.png` | — | `briefs/W0-L-SCAFFOLD.md` | doing |
 | L-TRAPTEST | W1 | C / Sonnet | `backend/tests/test_traps.py`, `backend/tests/conftest.py` | L-CONTRACT | `briefs/W1-L-TRAPTEST.md` | todo |
 | L-DATA | W1 | G / Pro | `sql/**`, `backend/app/db/**` | L-TRAPTEST | `briefs/W1-L-DATA.md` | todo |
 | L-STATS | W1 | C / Sonnet | `backend/app/services/{hypothesis,modeling,timeseries,distributions,interpret}.py`, `backend/tests/test_stats_*.py` | L-CONTRACT | `briefs/W1-L-STATS.md` | todo |
