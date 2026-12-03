@@ -567,7 +567,9 @@ def kitagawa_decomposition(
     both = present_a & present_b
     moves = (r_b - r_a)[both]
     tolerance = 1e-12
-    comparable = bool(both.all()) and moves.size >= 2  # "every segment" needs both periods
+    # "Every segment" needs the same segments in both periods; one empty in both is ignored.
+    same_segments = bool((present_a == present_b).all())
+    comparable = same_segments and moves.size >= 2
     all_up = comparable and bool((moves > tolerance).all())
     all_down = comparable and bool((moves < -tolerance).all())
     simpson = bool((all_up and change_pp < -1e-10) or (all_down and change_pp > 1e-10))
@@ -620,9 +622,9 @@ def kitagawa_decomposition(
         assumptions=[
             assumption(
                 "Same segments in both periods",
-                bool(both.all()),
-                "All segments are populated in both periods."
-                if both.all()
+                same_segments,
+                "Every populated segment appears in both periods."
+                if same_segments
                 else "A segment missing from one period is treated as pure mix effect.",
             )
         ],

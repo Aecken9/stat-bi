@@ -371,3 +371,11 @@ def test_equal_medians_are_not_described_as_a_higher_value():
     assert result.test == "mann_whitney_u" and result.diff == 0
     assert result.interpretation.executive.headline.startswith("promo tends to be higher")
     assert "bootstrap interval" not in result.interpretation.executive.takeaway  # degenerate
+
+
+def test_no_successes_anywhere_does_not_claim_a_zero_width_interval():
+    result = compare_two_groups(np.zeros(20), np.zeros(20))
+    wilson_high = wilson_ci(0, 20).ci_high_pct
+    assert (result.ci_low, result.ci_high) == pytest.approx((-wilson_high, wilson_high))
+    assert "Newcombe interval" in result.interpretation.executive.takeaway
+    assert "Fisher" in result.as_api_result()["reason"]

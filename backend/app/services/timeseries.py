@@ -7,6 +7,7 @@ is treated as a missing observation, so callers must fill in true zeros (e.g. da
 import math
 import warnings
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 import pandas as pd
@@ -25,6 +26,9 @@ RELIABLE_FORECAST_N = 30
 SEASONAL_ALPHA = 0.01
 MAX_AUTOCORRELATION = 0.5
 EDGE_ALPHA = 0.05  # a break too close to an end is only ever reported as "possible"
+TRIM_ALPHA = 0.2  # a pinned peak this unusual is cut off, so it cannot hide interior shifts
+# Per frequency: STL period, forecast season (1 = none), CUSUM block and minimum segment.
+FREQUENCIES = {"D": (7, 7, 7, 14), "W": (4, 1, 4, 6)}
 
 
 @dataclass(frozen=True)
@@ -77,6 +81,20 @@ class CusumResult:
     p_value: float
     cusum: list[float]
     noise_sd: float
+    interpretation: Interpretation
+
+
+@dataclass(frozen=True)
+class TimeseriesAnalysis:
+    """Everything behind POST /api/statlab/timeseries, under one interpretation.
+
+    `changepoints` or `forecast` is empty when the series is too short for that step; a failed
+    assumption says so.
+    """
+
+    stl: list[StlPoint]
+    changepoints: list[Changepoint]
+    forecast: list[ForecastPoint]
     interpretation: Interpretation
 
 
@@ -293,7 +311,9 @@ def cusum_changepoints(
     riding on a strong trend, a shift that later reverts and several evenly spaced steps can be
     missed; under strong autocorrelation (flagged in the assumptions) p-values are optimistic.
     `date` is the first period of the new level; `magnitude` is mean after minus mean before,
-    between neighbouring changepoints.
+    between neighbouring changepoints. A suspected break at either end of the series is cut off
+    and the rest searched again. Without `level`, residual input can locate a step
+    (`peak_date`) but cannot be used to accept or reject it; use `analyze_timeseries`.
     """
     if not 0 < alpha < 1:
         raise ValueError("alpha must be strictly between 0 and 1")
@@ -320,6 +340,8 @@ def cusum_changepoints(
     peak = 1 if flat else int(np.argmax(np.abs(path[:-1]))) + 1
     overall_p = 1.0
     rejected_because = "evidence"
+    low, high = 0, values.size  # the stretch left after cutting off edge breaks
+    edge_break: int | None = None
     found: dict[int, float] = {}
     queue = [(0, values.size)]
     while queue and not flat:
@@ -327,7 +349,7 @@ def cusum_changepoints(
         segment = values[start:stop]
         if segment.size < 2 * min_segment or np.ptp(segment) == 0:
             continue
-        split, _, pinned, p = _test_split(segment, min_segment, block_length, n_perm, rng)
+        split, free, pinned, p = _test_split(segment, min_segment, block_length, n_perm, rng)
         shift = segment[split:].mean() - segment[:split].mean()
         if pinned and p <= max(alpha, EDGE_ALPHA):
             reason = "edge"
@@ -344,8 +366,21 @@ def cusum_changepoints(
         if reason == "accepted" and len(found) < max_changepoints:
             found[start + split] = p
             queue += [(start, start + split), (start + split, stop)]
+        elif pinned and p <= TRIM_ALPHA:
+            # Cut a suspected break at either end of the whole series off, and search the rest.
+            at_start = start == low and free < min_segment
+            at_end = stop == high and free > segment.size - min_segment
+            if at_start or at_end:
+                if p <= max(alpha, EDGE_ALPHA) and edge_break is None:
+                    edge_break = start + free
+                if at_start:
+                    low = start + free
+                    queue.append((low, stop))
+                else:
+                    high = start + free
+                    queue.append((start, high))
 
-    edges = [0, *sorted(found), values.size]
+    edges = [low, *sorted(found), high]
     changepoints = []
     shifts_pct = []
     for i, at in enumerate(edges[1:-1], start=1):
@@ -359,9 +394,9 @@ def cusum_changepoints(
         shifts_pct.append(None if before == 0 else float(100 * (after - before) / abs(before)))
 
     leftover = values.copy()
-    bounds = [0, *sorted(found), values.size]
-    for first, last in zip(bounds[:-1], bounds[1:], strict=True):
+    for first, last in zip(edges[:-1], edges[1:], strict=True):
         leftover[first:last] -= values[first:last].mean()
+    leftover = leftover[low:high]
     scatter = float(np.sum(leftover**2))
     autocorrelation = 0.0 if flat or scatter == 0 else float(leftover[1:] @ leftover[:-1] / scatter)
     persistent = autocorrelation > MAX_AUTOCORRELATION
@@ -386,6 +421,11 @@ def cusum_changepoints(
         )
         if len(changepoints) > 1:
             takeaway += f" {len(changepoints)} shifts were detected in total."
+        if edge_break is not None:
+            takeaway += (
+                f" A possible further break around {data.index[edge_break].date().isoformat()} is "
+                "too close to the end of the series to date."
+            )
         action = "Review releases, pricing or tracking changes made around that date."
         statistics |= {"shift": main.magnitude, "shift_pct": pct, "shift_p_value": main.p_value}
     elif rejected_because == "edge":
@@ -416,6 +456,9 @@ def cusum_changepoints(
             "Temporary spikes and very recent changes may not register."
         )
         action = "Keep monitoring, and inspect the chart if you expect a change."
+        if level is None:
+            headline = "No level shift detected in the series supplied"
+            takeaway += " On model residuals this does not rule out a step absorbed by the trend."
     if persistent and changepoints:
         action += " The series is strongly autocorrelated, so treat the shift as tentative."
     interpretation = build_interpretation(
@@ -509,6 +552,14 @@ def forecast(series: pd.Series, horizon: int = 30, *, period: int = 7) -> Foreca
         lo80, hi80 = np.asarray(narrow["pi_lower"]), np.asarray(narrow["pi_upper"])
         resid = np.asarray(result.resid, dtype=float)
         aicc, resid_sd = float(result.aicc), float(np.std(resid, ddof=1))
+        converged = bool(result.mle_retvals.get("converged", False))
+        checks.append(
+            assumption(
+                "Optimizer converged",
+                converged,
+                "The model fit converged." if converged else "Treat the intervals with caution.",
+            )
+        )
         lags = max(1, min(2 * period, resid.size // 5))
         ljung = float(acorr_ljungbox(resid, lags=[lags])["lb_pvalue"].iloc[0])
         checks.append(
@@ -550,3 +601,87 @@ def forecast(series: pd.Series, horizon: int = 30, *, period: int = 7) -> Foreca
         notes="Intervals assume the fitted pattern continues; they cannot foresee new shocks.",
     )
     return ForecastResult(points, model, aicc, resid_sd, n_filled, interpretation)
+
+
+# --- Combined analysis ----------------------------------------------------------------------
+
+
+def analyze_timeseries(
+    series: pd.Series, freq: Literal["D", "W"] = "D", horizon: int = 30, *, seed: int = SEED
+) -> TimeseriesAnalysis:
+    """STL, changepoints on the deseasonalized series, and a forecast, with settings per `freq`.
+
+    Daily data use a 7-day cycle and 14-period minimum segments. Weekly data are decomposed with
+    a 4-week cycle, forecast without seasonality, and use 6-period minimum segments. Raises
+    InsufficientDataError only when the series is too short for STL (two cycles).
+    """
+    if freq not in FREQUENCIES:
+        raise ValueError("freq must be 'D' or 'W'")
+    period, season, block, min_segment = FREQUENCIES[freq]
+    data, step, _ = _regular(series)
+    expected = pd.Timedelta(days=1 if freq == "D" else 7)
+    if step != expected:
+        raise ValueError(f"freq {freq!r} expects dates {expected.days} day(s) apart")
+    stl = stl_decompose(series, period)
+    checks = list(stl.interpretation.details.assumptions)
+    statistics = dict(stl.interpretation.details.statistics)
+    tests = [stl.interpretation.details.test]
+    notes = []
+
+    changepoints: list[Changepoint] = []
+    if len(stl.points) >= 2 * min_segment:
+        shifts = cusum_changepoints(
+            stl.resid,
+            level=stl.deseasonalized,
+            block_length=block,
+            min_segment=min_segment,
+            seed=seed,
+        )
+        changepoints = shifts.changepoints
+        executive = shifts.interpretation.executive
+        headline, takeaway, action = executive.headline, executive.takeaway, executive.action
+        checks += shifts.interpretation.details.assumptions
+        statistics |= shifts.interpretation.details.statistics
+        tests.append(shifts.interpretation.details.test)
+        notes.append(shifts.interpretation.details.notes)
+    else:
+        headline = "Too short a series to look for level shifts"
+        takeaway = stl.interpretation.executive.takeaway
+        action = f"Widen the date range to at least {2 * min_segment} periods."
+        checks.append(
+            assumption(
+                "Long enough for changepoint detection",
+                False,
+                f"{len(stl.points)} periods; {2 * min_segment} are needed.",
+            )
+        )
+
+    points: list[ForecastPoint] = []
+    if len(stl.points) >= MIN_FORECAST_N:
+        ahead = forecast(series, horizon, period=season)
+        points = ahead.points
+        takeaway += f" {ahead.interpretation.executive.takeaway}"
+        checks += ahead.interpretation.details.assumptions
+        statistics |= ahead.interpretation.details.statistics
+        tests.append(ahead.interpretation.details.test)
+        notes.append(ahead.interpretation.details.notes)
+    else:
+        checks.append(
+            assumption(
+                "Long enough to forecast",
+                False,
+                f"{len(stl.points)} periods; {MIN_FORECAST_N} are needed.",
+            )
+        )
+    statistics["n"] = len(stl.points)
+    unique = {check.name: check for check in checks}
+    interpretation = build_interpretation(
+        headline=headline,
+        takeaway=takeaway,
+        action=action,
+        test="; ".join(tests),
+        statistics=statistics,
+        assumptions=unique.values(),
+        notes=" ".join(notes),
+    )
+    return TimeseriesAnalysis(stl.points, changepoints, points, interpretation)

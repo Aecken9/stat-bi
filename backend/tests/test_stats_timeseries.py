@@ -9,7 +9,12 @@ from statsmodels.tsa.seasonal import STL
 
 from app.schemas import TimeseriesResponse
 from app.services import InsufficientDataError
-from app.services.timeseries import cusum_changepoints, forecast, stl_decompose
+from app.services.timeseries import (
+    analyze_timeseries,
+    cusum_changepoints,
+    forecast,
+    stl_decompose,
+)
 
 WEEK = np.array([-20.0, -10, 0, 5, 10, 20, -5])
 STEP_AT = 254  # 2026-08-12 on a series starting 2025-12-01
@@ -100,6 +105,10 @@ def test_stl_residuals_locate_the_latency_step():
     stl = stl_decompose(series)
     result = cusum_changepoints(stl.resid)
     assert abs((result.peak_date - series.index[STEP_AT]).days) <= 7
+    # Residuals locate the step but cannot size or confirm it, and the wording says so.
+    assert result.changepoints == []
+    assert result.interpretation.executive.headline.endswith("in the series supplied")
+    assert "absorbed by the trend" in result.interpretation.executive.takeaway
 
 
 def test_level_series_gives_one_changepoint_in_metric_units():
@@ -249,7 +258,7 @@ def test_shift_inside_the_edge_margin_is_not_misdated():
 
 def test_quiet_series_wording():
     result = cusum_changepoints(daily(np.random.default_rng(5).normal(100, 5, 200)))
-    assert headline(result) == "No level shift detected"
+    assert headline(result) == "No level shift detected in the series supplied"
     assert checks(result)["Weak autocorrelation"] is True
 
 
@@ -279,3 +288,70 @@ def test_short_series_forecasts_are_flagged():
     assert checks(forecast(daily(values)))["At least 30 periods"] is False
     with pytest.raises(ValueError):
         cusum_changepoints(daily(values), min_segment=5, max_changepoints=0)
+
+
+@pytest.mark.parametrize(("days", "height"), [(10, 2500.0), (7, 3000.0)])
+def test_a_spike_at_the_edge_does_not_hide_an_interior_shift(days, height):
+    series = latency()
+    series.iloc[:days] += height
+    result = cusum_changepoints(series)
+    (change,) = result.changepoints
+    assert abs((change.date - series.index[STEP_AT].date()).days) <= 2
+    assert change.magnitude == pytest.approx(170, abs=15)
+
+
+def test_a_clear_edge_break_is_mentioned_beside_the_interior_shift():
+    series = latency()
+    series.iloc[:10] += 2500
+    assert "possible further break" in cusum_changepoints(series).interpretation.executive.takeaway
+
+
+# --- Combined analysis ----------------------------------------------------------------------
+
+
+def test_analyze_timeseries_builds_the_whole_response():
+    series = latency()
+    result = analyze_timeseries(series, "D", 30)
+    (change,) = result.changepoints
+    assert abs((change.date - series.index[STEP_AT].date()).days) <= 2
+    assert change.magnitude == pytest.approx(170, abs=10)
+    assert (len(result.stl), len(result.forecast)) == (365, 30)
+    assert change.date.isoformat() in result.interpretation.executive.headline
+    assert "forecast is" in result.interpretation.executive.takeaway
+    names = [a.name for a in result.interpretation.details.assumptions]
+    assert len(names) == len(set(names)) and "Optimizer converged" in names
+    TimeseriesResponse(
+        stl=result.stl,
+        changepoints=result.changepoints,
+        forecast=result.forecast,
+        interpretation=result.interpretation,
+        sql=[],
+    ).model_dump_json()
+
+
+def test_analyze_timeseries_degrades_on_short_series():
+    short = analyze_timeseries(daily(np.random.default_rng(7).normal(10, 1, 20)), horizon=5)
+    assert short.changepoints == [] and len(short.forecast) == 5
+    assert "Too short" in short.interpretation.executive.headline
+    weekly = analyze_timeseries(
+        daily(np.arange(9.0) + np.resize([0, 1, 0, -1], 9), start="2026-01-05", freq="7D"), "W"
+    )
+    assert weekly.forecast == [] and len(weekly.stl) == 9
+    with pytest.raises(InsufficientDataError):
+        analyze_timeseries(daily(np.arange(13.0)))
+
+
+def test_analyze_timeseries_weekly_settings():
+    rng = np.random.default_rng(8)
+    values = rng.normal(100, 3, 52)
+    values[30:] += 40
+    result = analyze_timeseries(daily(values, start="2025-12-01", freq="7D"), "W", 4)
+    (change,) = result.changepoints
+    assert change.date == date(2025, 12, 1) + timedelta(weeks=30)
+    assert "ETS(A,N,N)" in result.interpretation.details.test or "ETS(A,Ad,N)" in (
+        result.interpretation.details.test
+    )
+    with pytest.raises(ValueError, match="apart"):
+        analyze_timeseries(daily(values), "W")
+    with pytest.raises(ValueError, match="freq"):
+        analyze_timeseries(daily(values), "M")

@@ -388,3 +388,11 @@ def test_kitagawa_claims_no_paradox_when_a_segment_is_new():
 def test_kitagawa_unchanged_total():
     result = kitagawa_decomposition([0.1, 0.2], [1, 1], [0.1, 0.2], [1, 1])
     assert result.interpretation.executive.headline == "The overall rate did not change"
+
+
+def test_kitagawa_ignores_a_segment_empty_in_both_periods():
+    result = kitagawa_decomposition(
+        [0.05, 0.20, np.nan], [100, 900, 0], [0.06, 0.21, np.nan], [900, 100, 0]
+    )
+    assert result.simpson_detected
+    assert result.interpretation.details.assumptions[0].passed

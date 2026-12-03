@@ -65,9 +65,10 @@ class Histogram:
 class ComparisonResult:
     """Outcome of `compare_two_groups`.
 
-    `diff` and its bootstrap interval are in `diff_units`: percentage points for rates, metric
-    units otherwise (difference in means for Welch, in medians for Mann-Whitney). `mde` is the
-    smallest effect detectable with 80% power, in `mde_units`.
+    `diff` and its interval (percentile bootstrap; Newcombe if that would have zero width) are in
+    `diff_units`: percentage points for rates, metric units otherwise (difference in means for
+    Welch, in medians for Mann-Whitney). `mde` is the smallest effect detectable with 80% power,
+    in `mde_units`.
     """
 
     test: TestName
@@ -476,6 +477,20 @@ def _median_interval(group: np.ndarray, alpha: float) -> tuple[float | None, flo
     return float(ordered[rank - 1]), float(ordered[ordered.size - rank])
 
 
+def _newcombe_interval(
+    groups: tuple[GroupSummary, GroupSummary], diff: float
+) -> tuple[float, float]:
+    """Newcombe's (1998) interval for a difference of proportions from two Wilson intervals.
+
+    Used when every bootstrap draw is identical (no successes or no failures), where a
+    resampling interval of zero width would claim certainty.
+    """
+    a, b = groups
+    low = diff - math.hypot(b.rate_pct - b.ci_low, a.ci_high - a.rate_pct)
+    high = diff + math.hypot(b.ci_high - b.rate_pct, a.rate_pct - a.ci_low)
+    return low, high
+
+
 def _mean_interval(group: np.ndarray, alpha: float) -> tuple[float, float]:
     mean = float(group.mean())
     half = float(stats.t.isf(alpha / 2, group.size - 1) * group.std(ddof=1) / math.sqrt(group.size))
@@ -581,6 +596,7 @@ def _interpret_comparison(
     mde: float | None,
     mde_units: str,
     label: str,
+    interval_kind: str,
     statistics: dict[str, float | None],
     assumptions: list[Assumption],
 ) -> Interpretation:
@@ -589,7 +605,7 @@ def _interpret_comparison(
     interval = ""
     if ci[0] != ci[1]:
         interval = (
-            f"; {100 * (1 - alpha):g}% bootstrap interval for the difference "
+            f"; {100 * (1 - alpha):g}% {interval_kind} interval for the difference "
             f"{format_number(ci[0])} to {format_number(ci[1])}"
         )
     word = "above" if diff >= 0 else "below"
@@ -714,6 +730,8 @@ def compare_two_groups(
             p_value = float(stats.fisher_exact(np.array(table, dtype=int)).pvalue)
             extra["fisher_p_value"] = p_value
             label = "Fisher's exact test, two-sided (pooled z shown for reference)"
+            reason += " Expected counts are small, so the p-value is from Fisher's exact test."
+            checks[0] = assumption("Test selection", True, reason)
             power = mde = None
     else:
         mean_a, mean_b = float(values_a.mean()), float(values_b.mean())
@@ -771,6 +789,9 @@ def compare_two_groups(
         lift = _relative_lift(base, other)
 
     ci = tuple(float(v) for v in np.quantile(draws, [alpha / 2, 1 - alpha / 2]))
+    interval_kind = "bootstrap"
+    if test == "two_proportion_z" and ci[0] == ci[1]:
+        ci, interval_kind = _newcombe_interval(groups, diff), "Newcombe"
     counts, edges = np.histogram(draws, bins=30)
     significant = p_value is not None and p_value < alpha
     statistic_name = {"two_proportion_z": "z", "welch_t": "t", "mann_whitney_u": "u"}[test]
@@ -800,6 +821,7 @@ def compare_two_groups(
         mde=mde,
         mde_units=mde_units,
         label=label,
+        interval_kind=interval_kind,
         statistics=statistics,
         assumptions=checks,
     )
