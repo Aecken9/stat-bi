@@ -8,7 +8,7 @@
 flowchart LR
   H([You]) -->|approve plans, merge PRs| O
   subgraph T3["T3 Code (one project, many threads)"]
-    O["Orchestrator thread<br/>Claude · Sonnet<br/>(fallback: Gemini /dispatch)"]
+    O["Orchestrator thread<br/>Claude · Sonnet<br/>(fallback: Gemini statlens-dispatch)"]
     O -->|brief + worktree| C1["Claude lanes<br/>stats · tests · API · E2E"]
     O -->|brief + worktree| G1["Gemini lanes<br/>data · UI · SQL · docs"]
     C1 -->|PR| R1{{"Gemini cross-review"}}
@@ -34,7 +34,7 @@ Five principles make it work:
 
 ## 2. Who does what
 
-| | Claude Code (Pro) | Gemini CLI (Google AI Pro) |
+| | Claude Code (Pro) | Gemini via Antigravity (Google AI Pro) |
 |---|---|---|
 | Strength we lean on | Careful multi-step agentic coding, test discipline, statistical reasoning | Very large context, fast/cheap Flash tier, strong UI generation |
 | Lanes | Orchestrator, L-CONTRACT, L-TRAPTEST, L-STATS, L-API (blindspot auditor), L-CSV, L-E2E | L-SCAFFOLD, L-DATA, L-FE-SHELL, L-FE-LENS, L-FE-LAB, L-BIQ, L-TOUR, L-DOCS, L-POLISH |
@@ -61,7 +61,7 @@ Max concurrency: **1–2 Claude threads + 2–3 Gemini threads**. More than that
 
 1. **Morning (in the orchestrator thread, Claude):** run the `dispatch-lane` skill → it reads BOARD.md, writes or refreshes briefs, and starts child threads (or prints the messages for you to paste).
 2. **Lanes run.** You check in only when a thread asks for plan approval or reports `review`.
-3. **On each PR:** the other provider cross-reviews (`/review-pr <n>` in Gemini, or the `cross-reviewer` subagent in Claude). CI must be green.
+3. **On each PR:** the other provider cross-reviews (the `statlens-review-pr` skill in Gemini, or the `cross-reviewer` subagent in Claude). CI must be green.
 4. **You merge** (squash). The orchestrator updates the board.
 5. **Wave gate:** the orchestrator runs the gate checks on master and writes the next wave's briefs.
 
@@ -75,7 +75,7 @@ Max concurrency: **1–2 Claude threads + 2–3 Gemini threads**. More than that
 - `/clear` between unrelated tasks, `/compact` on long threads, `/usage` before starting a big lane. Keep CLAUDE.md/AGENTS.md short.
 - Avoid using claude.ai chat for this project during build days; it draws on the same limits.
 
-**Google AI Pro** gives Gemini CLI higher quotas than the free tier, but they are request-based and agent turns use several requests each.
+**Google AI Pro** reaches Gemini through Antigravity (T3's `antigravity-acp` provider). Gemini CLI no longer accepts AI Pro logins (since 2026-06-18). Quotas are usage-based and refresh on a rolling window; one agent turn uses several requests.
 - **Flash** for UI components, fixtures, styling, and docs; **Pro** for L-DATA, L-BIQ, and reviews.
 - Give it *whole-picture* tasks that exploit its 1M context: full-diff reviews, the README from the entire repo, integration audits.
 - If you hit the daily cap, the orchestrator re-assigns `ready` Gemini lanes to Claude (and the reverse). Briefs are provider-neutral.

@@ -1,6 +1,0 @@
-description = "Cross-review a Claude-authored PR (pass the PR number)"
-prompt = """
-You are the cross-reviewer. Follow docs/workflow/playbooks/cross-review.md for PR {{args}}.
-Read the entire diff plus the brief and the contracts in one pass; use your full context.
-Post the findings with `gh pr review {{args}} --comment --body-file -`.
-"""

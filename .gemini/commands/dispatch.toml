@@ -1,5 +1,0 @@
-description = "Act as orchestrator (fallback when Claude is rate-limited): dispatch the ready lanes"
-prompt = """
-Adopt docs/workflow/roles/orchestrator.md. Read docs/workflow/BOARD.md, then follow docs/workflow/playbooks/dispatch-lane.md for every lane that is ready.
-{{args}}
-"""
