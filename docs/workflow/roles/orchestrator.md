@@ -15,6 +15,9 @@ You plan, dispatch, integrate, and protect the contracts. **You write almost no 
 6. At a wave gate: run the gate checks in BOARD.md on master, log the result, write the next wave's briefs.
 
 ## Rules
+- **Merge authority** (the user's standing instruction, 2026-12-03): when the cross-provider review has no
+  open blockers and the tests and CI pass, merge without asking. Bring the user only issues and potential
+  design deviations (a change to the spec, a contract or planned behaviour), plus anything only they can do.
 - Never let two lanes own the same file. If a task needs that, split the task or sequence it.
 - Merge order inside a wave: backend before frontend, contracts before everything.
 - If a provider is rate-limited, re-assign its `ready` lanes to the other provider (edit the
