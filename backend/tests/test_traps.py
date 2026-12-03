@@ -4,7 +4,7 @@ Every statistic is computed here, from the semantic views, with scipy/statsmodel
 imported from `app.services`, and the generator's own measured values are ignored.
 
 DATA_SPEC names the views but not their columns. VIEW_COLUMNS is what these tests read from each
-(a view may have more); see the Contract Change Requests in docs/workflow/BOARD.md.
+(a view may have more); see Contract Change Request #2 in docs/workflow/BOARD.md.
 
 Run with `uv run pytest -q tests/test_traps.py -rA` to see the measured values.
 """
@@ -49,9 +49,11 @@ Q2 = ("2026-04", "2026-05", "2026-06")
 Q3 = ("2026-07", "2026-08", "2026-09")
 DAYS = pd.date_range("2025-12-01", "2026-11-30", freq="D")
 
-# T6: a segment must be this long to count as its own level, and a move of this size (relative to
-# the starting level) counts as a level shift. It is half the smallest planted step (+15%).
-MIN_SEGMENT_DAYS = 21
+# T6 step search: a step is looked for at least EDGE_DAYS from either end of the year and at least
+# GAP_DAYS (one weekly cycle) from a step already found. A further step of NOT_A_SHIFT or more,
+# relative to the starting level, counts as a level shift (half of the smallest planted +15%).
+EDGE_DAYS = 21
+GAP_DAYS = 7
 NOT_A_SHIFT = 0.075
 
 
@@ -72,7 +74,7 @@ def order_values(conn: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     )
     assert orders["order_id"].is_unique, "vw_order_values must have one row per order"
     assert (
-        orders[["customer_id", "gross_revenue", "net_margin", "is_wholesale"]]
+        orders[["customer_id", "order_ts", "gross_revenue", "net_margin", "is_wholesale"]]
         .notna()
         .all(axis=None)
     )
@@ -80,7 +82,7 @@ def order_values(conn: duckdb.DuckDBPyConnection) -> pd.DataFrame:
 
 
 def table_checksums(path: Path) -> dict[str, tuple[int, str]]:
-    """(row count, SHA-256 of the fully ordered rows) for every base table."""
+    """(row count, SHA-256 of the rows in stored order) for every base table."""
     conn = duckdb.connect(str(path), read_only=True)
     try:
         names = [
@@ -92,7 +94,7 @@ def table_checksums(path: Path) -> dict[str, tuple[int, str]]:
         ]
         checksums = {}
         for name in names:
-            cursor = conn.execute(f'SELECT * FROM "{name}" ORDER BY ALL')
+            cursor = conn.execute(f'SELECT * FROM "{name}" ORDER BY rowid')
             digest = hashlib.sha256(repr([column[0] for column in cursor.description]).encode())
             count = 0
             while batch := cursor.fetchmany(10_000):
@@ -226,15 +228,24 @@ def test_t2_simpsons_paradox(novacart):
 def fit_beta_binomial(successes: np.ndarray, trials: np.ndarray) -> tuple[float, float]:
     """Empirical-Bayes prior Beta(α, β): maximum likelihood on the beta-binomial marginal.
 
-    Searched over logit(μ) and log(κ), with μ = α/(α+β) and κ = α+β. κ is capped at 1e6 because
-    the likelihood is flat towards infinity when the campaigns are no more spread than binomial.
+    Searched over logit(μ) and log(κ), with μ = α/(α+β) and κ = α+β. Up to a constant, one
+    campaign's log likelihood is Σ_{i<k} log(μ + i/κ) + Σ_{i<n−k} log(1 − μ + i/κ)
+    − Σ_{i<n} log(1 + i/κ). Unlike a difference of log-beta functions, this form stays smooth at
+    large κ. κ is capped at 1e6 because the likelihood is flat towards infinity when the
+    campaigns are no more spread than binomial.
     """
+    i = np.arange(trials.max())
+    # How many campaigns contribute term i of each sum.
+    hits = (successes[:, None] > i).sum(axis=0)
+    misses = ((trials - successes)[:, None] > i).sum(axis=0)
+    all_trials = (trials[:, None] > i).sum(axis=0)
 
     def negative_log_likelihood(theta: np.ndarray) -> float:
-        mean, concentration = special.expit(theta[0]), np.exp(theta[1])
-        return -stats.betabinom.logpmf(
-            successes, trials, mean * concentration, (1 - mean) * concentration
-        ).sum()
+        mean, rest = special.expit(theta[0]), special.expit(-theta[0])
+        step = i * np.exp(-theta[1])
+        return -float(
+            hits @ np.log(mean + step) + misses @ np.log(rest + step) - all_trials @ np.log1p(step)
+        )
 
     pooled = successes.sum() / trials.sum()
     fits = [
@@ -243,12 +254,12 @@ def fit_beta_binomial(successes: np.ndarray, trials: np.ndarray) -> tuple[float,
             x0=[special.logit(pooled), np.log(start)],
             method="Nelder-Mead",
             bounds=[(-10, 10), (np.log(1e-2), np.log(1e6))],
-            options={"xatol": 1e-9, "fatol": 1e-11, "maxiter": 5_000},
+            options={"xatol": 1e-8, "fatol": 1e-9, "maxiter": 5_000},
         )
         for start in (10, 100, 1_000)
     ]
-    best = min(fits, key=lambda fit: fit.fun)
-    assert best.success, best.message
+    best = min((fit for fit in fits if fit.success), key=lambda fit: fit.fun, default=None)
+    assert best is not None and best.fun <= min(fit.fun for fit in fits) + 1e-6, "no converged fit"
     mean, concentration = special.expit(best.x[0]), np.exp(best.x[1])
     return mean * concentration, (1 - mean) * concentration
 
@@ -259,8 +270,8 @@ def test_t3_small_sample_mirage(novacart):
     13th; two-sided exact binomial test of each campaign vs. the pooled rate (conversions /
     sessions over the 18 campaigns), BH-FDR at q = 0.05 ⇒ **0 of 18** significant"
 
-    The prior is the maximum-likelihood beta-binomial fit over the 18 campaigns; the shrunk rate is
-    the posterior mean (α + k)/(α + β + n).
+    The prior is the maximum-likelihood beta-binomial fit over the 18 campaigns (CCR #3); the
+    shrunk rate is the posterior mean (α + k)/(α + β + n).
     """
     campaigns = query(
         novacart,
@@ -308,7 +319,7 @@ def test_t4_whale_skew(novacart):
     """DATA_SPEC T4 | Whale Skew | "Q3 vs Q2: mean AOV +15% to +21%; median AOV −2% to −6%;
     exactly 6 orders from `is_wholesale` customers in Q3; Q3 order-value skewness γ₁ > 3"
 
-    Order value is `gross_revenue`; γ₁ is the moment coefficient m3 / m2^1.5.
+    Order value is `gross_revenue` (CCR #4); γ₁ is the moment coefficient m3 / m2^1.5.
     """
     orders = order_values(novacart)
     month = months(orders["order_ts"])
@@ -343,7 +354,7 @@ def test_t5_confounded_promo(novacart):
     among VIP ≥ 3× among Standard; all VIFs < 5"
 
     A SAVE20 user is a customer with at least one SAVE20 order; both LTV groups are purchasers.
-    The regression and the promo shares are per order.
+    The regression and the promo shares are per order (CCR #4).
     """
     orders = order_values(novacart)
     customers = query(
@@ -405,21 +416,22 @@ def latency_series(conn: duckdb.DuckDBPyConnection, device: str) -> pd.Series:
 
 
 def best_level_shift(series: pd.Series, known: tuple[int, ...] = ()) -> tuple[int, float]:
-    """Least-squares search for one more step, on top of day-of-week effects and `known` steps.
+    """Least-squares search for one more step, on top of day-of-week effects, a linear trend and
+    the `known` steps.
 
-    Returns (index of the first day of the new level, signed step size). Each candidate split is at
-    least MIN_SEGMENT_DAYS from both ends and from every known step.
+    Returns (index of the first day of the new level, signed step size).
     """
     t = np.arange(len(series))
+    values = series.to_numpy()
     weekday = pd.get_dummies(series.index.day_of_week).to_numpy(dtype=float)
-    base = np.column_stack([weekday] + [(t >= split).astype(float) for split in known])
+    base = np.column_stack([weekday, t / len(t)] + [(t >= split).astype(float) for split in known])
     best: tuple[float, int, float] | None = None
-    for split in range(MIN_SEGMENT_DAYS, len(series) - MIN_SEGMENT_DAYS + 1):
-        if any(abs(split - other) < MIN_SEGMENT_DAYS for other in known):
+    for split in range(EDGE_DAYS, len(series) - EDGE_DAYS + 1):
+        if any(abs(split - other) < GAP_DAYS for other in known):
             continue
         design = np.column_stack([base, (t >= split).astype(float)])
-        coef = np.linalg.lstsq(design, series.to_numpy(), rcond=None)[0]
-        sse = float(((series.to_numpy() - design @ coef) ** 2).sum())
+        coef = np.linalg.lstsq(design, values, rcond=None)[0]
+        sse = float(((values - design @ coef) ** 2).sum())
         if best is None or sse < best[0]:
             best = (sse, split, float(coef[-1]))
     assert best is not None
@@ -431,9 +443,10 @@ def test_t6_mobile_latency_changepoint(novacart):
     shift of +15% to +30% on a date in 2026-08 (±7 days); desktop has none; CUSUM on the residuals
     of a **non-robust** STL (`period=7, robust=False`) finds it within ±7 days"
 
-    The reference date and size come from a least-squares step fit with day-of-week effects. CUSUM
-    is S_t = Σ_{i≤t} (e_i − ē); the new level starts the day after |S_t| peaks. "Single" and
-    "none" mean no (further) step of at least 7.5% that lasts 21 days or more.
+    The reference date and size come from a least-squares step fit with day-of-week effects and a
+    linear trend, so gradual drift is not counted as a shift. CUSUM is S_t = Σ_{i≤t} (e_i − ē); the
+    new level starts the day after |S_t| peaks. "Single" and "none" mean no (further) step of 7.5%
+    or more, searched as described at EDGE_DAYS and GAP_DAYS (CCR #4).
     """
     mobile = latency_series(novacart, "mobile")
     desktop = latency_series(novacart, "desktop")
