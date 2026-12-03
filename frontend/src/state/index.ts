@@ -10,6 +10,7 @@ export {
 } from './lens';
 export {
   DEFAULT_DATASET,
+  isValidIsoDate,
   parseStateFromSearch,
   serializeStateToSearch,
   syncStateToUrl,

@@ -6,10 +6,16 @@ import { useDashboardStore } from '../state/lens';
 import { theme } from '../theme';
 
 type ChartResponse = components['schemas']['ChartResponse'];
-type ChartId = ChartResponse['chart_id'];
+export type ChartId = ChartResponse['chart_id'];
 type Blindspot = components['schemas']['Blindspot'];
 type SqlTraceEntry = components['schemas']['SqlTraceEntry'];
 type StatLabPreset = components['schemas']['StatLabPreset'];
+
+export interface ChartSlotState {
+  data: ChartResponse | null;
+  loading: boolean;
+  error: string | null;
+}
 
 /* Local view types for untyped v1 ChartData shapes documented in docs/contracts/API.md */
 interface TrendPoint {
@@ -88,10 +94,8 @@ interface AovChartData {
 }
 
 export interface DashboardGridProps {
-  charts: Partial<Record<ChartId, ChartResponse>>;
+  charts: Record<ChartId, ChartSlotState>;
   blindspots?: Blindspot[];
-  loading?: boolean;
-  error?: string | null;
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
   onInvestigate?: (preset: StatLabPreset) => void;
   /** Slot for L-FE-LENS to replace or augment the per-card blindspot badge UI. */
@@ -102,23 +106,27 @@ export interface DashboardGridProps {
 
 function severityStyle(severity: Blindspot['severity']): {
   symbol: string;
+  srLabel: string;
   badgeClasses: string;
 } {
   switch (severity) {
     case 'critical':
       return {
         symbol: '●',
+        srLabel: 'Critical',
         badgeClasses: 'border-critical/25 bg-critical-subtle text-critical',
       };
     case 'warn':
       return {
         symbol: '▲',
+        srLabel: 'Warning',
         badgeClasses: 'border-warning/25 bg-warning-subtle text-warning',
       };
     case 'info':
     default:
       return {
         symbol: '○',
+        srLabel: 'Info',
         badgeClasses: 'border-accent/25 bg-accent-subtle text-accent-ink',
       };
   }
@@ -141,8 +149,9 @@ function BlindspotSlot({
 
   return (
     <div data-slot="blindspot-badge" data-chart-id={chartId} aria-live="polite">
-      {isStatistical && items.length > 0 && (
-        renderBlindspotSlot ? (
+      {isStatistical &&
+        items.length > 0 &&
+        (renderBlindspotSlot ? (
           renderBlindspotSlot(chartId, items)
         ) : (
           <div className="mt-2.5 space-y-2">
@@ -163,6 +172,7 @@ function BlindspotSlot({
                     <span aria-hidden="true" className="text-[9px]">
                       {style.symbol}
                     </span>
+                    <span className="sr-only">{style.srLabel}: </span>
                     <span className="truncate">{bs.title}</span>
                   </button>
                 );
@@ -189,8 +199,7 @@ function BlindspotSlot({
                 </div>
               ))}
           </div>
-        )
-      )}
+        ))}
     </div>
   );
 }
@@ -205,17 +214,18 @@ function buildTrendChart(data: TrendChartData): {
   const sessions = points.map((p) => p.sessions);
   const customdata = points.map((p) => [p.orders, p.revenue, p.aov]);
 
+  // Sessions bars sit on the base `y` axis (right) so the Conversion line on
+  // overlaying `y2` (left) renders cleanly in front of the bars.
   const traces: Data[] = [
     {
       type: 'bar',
       name: 'Sessions',
       x: periods,
       y: sessions,
-      yaxis: 'y2',
+      yaxis: 'y',
       opacity: 0.35,
       marker: { color: theme.colors.borderStrong },
-      hovertemplate:
-        '<b>%{x}</b><br>Sessions: %{y:,}<extra></extra>',
+      hovertemplate: '<b>%{x}</b><br>Sessions: %{y:,}<extra></extra>',
     },
     {
       type: 'scatter',
@@ -223,6 +233,7 @@ function buildTrendChart(data: TrendChartData): {
       name: 'Conversion Rate',
       x: periods,
       y: conversion,
+      yaxis: 'y2',
       customdata,
       line: { color: theme.colors.chartPalette[0], width: 2.5 },
       marker: { color: theme.colors.chartPalette[0], size: 6 },
@@ -233,16 +244,19 @@ function buildTrendChart(data: TrendChartData): {
 
   const layout: Partial<Layout> = {
     yaxis: {
-      title: { text: 'Conversion (%)' },
-      ticksuffix: '%',
-      rangemode: 'normal',
-    },
-    yaxis2: {
       title: { text: 'Sessions' },
-      overlaying: 'y',
       side: 'right',
       showgrid: false,
       rangemode: 'tozero',
+    },
+    yaxis2: {
+      title: { text: 'Conversion (%)' },
+      overlaying: 'y',
+      side: 'left',
+      showgrid: true,
+      griddash: 'dot',
+      ticksuffix: '%',
+      rangemode: 'normal',
     },
     margin: { l: 50, r: 50, t: 28, b: 36, pad: 4 },
     showlegend: true,
@@ -255,29 +269,34 @@ function buildChannelChart(data: ChannelChartData): {
   traces: Data[];
   layout: Partial<Layout>;
   overallNote: string | null;
+  periodLabel: string;
 } {
   const rows = data.rows ?? [];
-  const periodLabels = data.periods ?? ['Q2', 'Q3'];
-  const q2Label = periodLabels[0] ?? 'Q2';
-  const q3Label = periodLabels[1] ?? 'Q3';
+  const periodLabels = data.periods ?? [];
+  const firstPeriod = periodLabels[0] ?? 'Prior period';
+  const secondPeriod = periodLabels[1] ?? 'Current period';
+  const periodLabel =
+    periodLabels.length >= 2
+      ? `${firstPeriod} vs ${secondPeriod}`
+      : 'Period comparison';
 
   const categories = rows.map((r) => r.channel);
-  const q2Rates = rows.map((r) => r.q2.conversion_pct);
-  const q3Rates = rows.map((r) => r.q3.conversion_pct);
-  const q2Meta = rows.map((r) => [r.q2.orders, r.q2.sessions, r.q2.spend]);
-  const q3Meta = rows.map((r) => [r.q3.orders, r.q3.sessions, r.q3.spend]);
+  const firstRates = rows.map((r) => r.q2.conversion_pct);
+  const secondRates = rows.map((r) => r.q3.conversion_pct);
+  const firstMeta = rows.map((r) => [r.q2.orders, r.q2.sessions, r.q2.spend]);
+  const secondMeta = rows.map((r) => [r.q3.orders, r.q3.sessions, r.q3.spend]);
 
   let overallNote: string | null = null;
   if (data.overall) {
     categories.push('Overall');
-    q2Rates.push(data.overall.q2.conversion_pct);
-    q3Rates.push(data.overall.q3.conversion_pct);
-    q2Meta.push([
+    firstRates.push(data.overall.q2.conversion_pct);
+    secondRates.push(data.overall.q3.conversion_pct);
+    firstMeta.push([
       data.overall.q2.orders,
       data.overall.q2.sessions,
       data.overall.q2.spend,
     ]);
-    q3Meta.push([
+    secondMeta.push([
       data.overall.q3.orders,
       data.overall.q3.sessions,
       data.overall.q3.spend,
@@ -289,21 +308,21 @@ function buildChannelChart(data: ChannelChartData): {
   const traces: Data[] = [
     {
       type: 'bar',
-      name: q2Label,
+      name: firstPeriod,
       x: categories,
-      y: q2Rates,
-      customdata: q2Meta,
+      y: firstRates,
+      customdata: firstMeta,
       marker: { color: theme.colors.chartPalette[4] },
-      hovertemplate: `<b>%{x} (${q2Label})</b><br>Conversion: %{y:.2f}%<br>Orders / Sessions: %{customdata[0]:,} / %{customdata[1]:,}<br>Spend: $%{customdata[2]:,.0f}<extra></extra>`,
+      hovertemplate: `<b>%{x} (${firstPeriod})</b><br>Conversion: %{y:.2f}%<br>Orders / Sessions: %{customdata[0]:,} / %{customdata[1]:,}<br>Spend: $%{customdata[2]:,.0f}<extra></extra>`,
     },
     {
       type: 'bar',
-      name: q3Label,
+      name: secondPeriod,
       x: categories,
-      y: q3Rates,
-      customdata: q3Meta,
+      y: secondRates,
+      customdata: secondMeta,
       marker: { color: theme.colors.chartPalette[0] },
-      hovertemplate: `<b>%{x} (${q3Label})</b><br>Conversion: %{y:.2f}%<br>Orders / Sessions: %{customdata[0]:,} / %{customdata[1]:,}<br>Spend: $%{customdata[2]:,.0f}<extra></extra>`,
+      hovertemplate: `<b>%{x} (${secondPeriod})</b><br>Conversion: %{y:.2f}%<br>Orders / Sessions: %{customdata[0]:,} / %{customdata[1]:,}<br>Spend: $%{customdata[2]:,.0f}<extra></extra>`,
     },
   ];
 
@@ -321,7 +340,7 @@ function buildChannelChart(data: ChannelChartData): {
     showlegend: true,
   };
 
-  return { traces, layout, overallNote };
+  return { traces, layout, overallNote, periodLabel };
 }
 
 function buildCampaignsChart(
@@ -398,6 +417,7 @@ function buildAovChart(
   traces: Data[];
   layout: Partial<Layout>;
   summaryNote: string | null;
+  subtitle: string;
 } {
   if (view === 'promo') {
     const promo = data.promo ?? [];
@@ -427,6 +447,12 @@ function buildAovChart(
     ];
 
     const maxVal = ltv.length > 0 ? Math.max(...ltv) : 550;
+    const summaryNote =
+      promo.length > 0
+        ? `Margin: ${promo
+            .map((row) => `${row.group} $${row.mean_net_margin.toFixed(2)}`)
+            .join(' vs. ')}`
+        : null;
 
     return {
       traces,
@@ -439,10 +465,8 @@ function buildAovChart(
         margin: { l: 54, r: 18, t: 24, b: 36, pad: 4 },
         showlegend: false,
       },
-      summaryNote:
-        promo.length >= 2
-          ? `SAVE20 mean margin $${promo[0].mean_net_margin.toFixed(2)} vs. $${promo[1].mean_net_margin.toFixed(2)}`
-          : null,
+      summaryNote,
+      subtitle: 'Mean customer lifetime value by promo segment',
     };
   }
 
@@ -452,13 +476,22 @@ function buildAovChart(
   const customdata = quarters.map((q) => [q.orders, q.revenue]);
 
   let summaryNote: string | null = null;
-  if (quarters.length >= 2 && quarters[0].mean_order_value > 0) {
-    const pctChange =
-      ((quarters[1].mean_order_value - quarters[0].mean_order_value) /
-        quarters[0].mean_order_value) *
-      100;
-    summaryNote = `Mean AOV ${pctChange >= 0 ? '+' : ''}${pctChange.toFixed(1)}% QoQ`;
+  if (quarters.length >= 2) {
+    const first = quarters[0];
+    const last = quarters[quarters.length - 1];
+    if (first.mean_order_value > 0) {
+      const pctChange =
+        ((last.mean_order_value - first.mean_order_value) /
+          first.mean_order_value) *
+        100;
+      summaryNote = `Mean AOV ${pctChange >= 0 ? '+' : ''}${pctChange.toFixed(1)}%`;
+    }
   }
+
+  const subtitle =
+    periods.length >= 2
+      ? `Mean order value (${periods[0]} vs ${periods[periods.length - 1]})`
+      : 'Quarterly mean order value';
 
   const maxMean = means.length > 0 ? Math.max(...means) : 160;
 
@@ -491,6 +524,7 @@ function buildAovChart(
       showlegend: false,
     },
     summaryNote,
+    subtitle,
   };
 }
 
@@ -500,11 +534,9 @@ interface CardShellProps {
   subtitle: string;
   summaryNote?: string | null;
   headerControls?: ReactNode;
-  sql: SqlTraceEntry[];
+  slot: ChartSlotState;
   blindspots: Blindspot[];
   isStatistical: boolean;
-  response?: ChartResponse;
-  loading: boolean;
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
   onInvestigate?: (preset: StatLabPreset) => void;
   renderBlindspotSlot?: (chartId: ChartId, items: Blindspot[]) => ReactNode;
@@ -518,20 +550,24 @@ function ChartCardShell({
   subtitle,
   summaryNote,
   headerControls,
-  sql,
+  slot,
   blindspots,
   isStatistical,
-  response,
-  loading,
   onInspectSql,
   onInvestigate,
   renderBlindspotSlot,
   renderLensOverlay,
   children,
 }: CardShellProps) {
+  const response = slot.data;
+  const sql = response?.sql ?? [];
+  const isRefetching = slot.loading && response !== null;
+  const sqlDisabled = slot.loading || Boolean(slot.error) || sql.length === 0;
+
   return (
     <article
       data-chart-card={chartId}
+      aria-busy={slot.loading}
       className={`flex flex-col rounded-lg border bg-surface p-card shadow-card transition-colors ${
         isStatistical && blindspots.length > 0
           ? 'border-accent/30'
@@ -542,9 +578,14 @@ function ChartCardShell({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-semibold text-ink">{title}</h3>
-            {summaryNote && (
+            {summaryNote && !slot.error && response && (
               <span className="tabular-nums rounded-sm bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-secondary">
                 {summaryNote}
+              </span>
+            )}
+            {isRefetching && (
+              <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[11px] font-medium text-accent-ink">
+                Updating…
               </span>
             )}
           </div>
@@ -555,7 +596,7 @@ function ChartCardShell({
           {headerControls}
           <button
             type="button"
-            disabled={sql.length === 0}
+            disabled={sqlDisabled}
             onClick={() => onInspectSql(title, sql)}
             className="inline-flex items-center gap-1 rounded-sm border border-border bg-surface-subtle px-2.5 py-1 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
           >
@@ -567,7 +608,11 @@ function ChartCardShell({
               strokeWidth="1.6"
               aria-hidden="true"
             >
-              <path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5" strokeLinecap="round" strokeLinejoin="round" />
+              <path
+                d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
             </svg>
             View SQL
           </button>
@@ -584,19 +629,35 @@ function ChartCardShell({
       />
 
       {/* Lens Overlay Slot (L-FE-LENS mounts CI ribbons, Kitagawa, EB shrinkage, violin trim here) */}
-      {isStatistical && response && renderLensOverlay && (
+      {isStatistical && response && !slot.error && renderLensOverlay && (
         <div data-slot="lens-overlay" data-chart-id={chartId} className="mt-3">
           {renderLensOverlay(chartId, response)}
         </div>
       )}
 
       <div className="mt-3 flex-1">
-        {loading && !response ? (
+        {slot.error ? (
+          <div
+            role="alert"
+            className="flex h-[260px] flex-col items-center justify-center rounded-md border border-critical/25 bg-critical-subtle/60 px-4 text-center"
+          >
+            <p className="text-xs font-semibold text-critical">
+              Unable to load {title}
+            </p>
+            <p className="mt-1 text-xs text-ink-secondary">{slot.error}</p>
+          </div>
+        ) : slot.loading && !response ? (
           <div className="flex h-[260px] animate-pulse items-center justify-center rounded-md bg-surface-muted/60 text-xs text-ink-muted">
             Loading chart data…
           </div>
         ) : (
-          children
+          <div
+            className={`transition-opacity ${
+              isRefetching ? 'opacity-60' : 'opacity-100'
+            }`}
+          >
+            {children}
+          </div>
         )}
       </div>
     </article>
@@ -606,8 +667,6 @@ function ChartCardShell({
 export function DashboardGrid({
   charts,
   blindspots = [],
-  loading = false,
-  error = null,
   onInspectSql,
   onInvestigate,
   renderBlindspotSlot,
@@ -622,20 +681,25 @@ export function DashboardGrid({
   const blindspotsFor = (target: ChartId) =>
     blindspots.filter((b) => b.target === target);
 
-  const trendRes = charts.trend;
-  const channelRes = charts.channel;
-  const campaignsRes = charts.campaigns;
-  const aovRes = charts.aov;
+  const trendSlot = charts.trend;
+  const channelSlot = charts.channel;
+  const campaignsSlot = charts.campaigns;
+  const aovSlot = charts.aov;
 
-  const trendPlot = buildTrendChart((trendRes?.data ?? {}) as TrendChartData);
+  const trendPlot = buildTrendChart(
+    (trendSlot.data?.data ?? {}) as TrendChartData,
+  );
   const channelPlot = buildChannelChart(
-    (channelRes?.data ?? {}) as ChannelChartData,
+    (channelSlot.data?.data ?? {}) as ChannelChartData,
   );
   const campaignsPlot = buildCampaignsChart(
-    (campaignsRes?.data ?? {}) as CampaignsChartData,
+    (campaignsSlot.data?.data ?? {}) as CampaignsChartData,
     showAllCampaigns,
   );
-  const aovPlot = buildAovChart((aovRes?.data ?? {}) as AovChartData, aovView);
+  const aovPlot = buildAovChart(
+    (aovSlot.data?.data ?? {}) as AovChartData,
+    aovView,
+  );
 
   return (
     <section aria-label="Dashboard chart grid" className="space-y-3">
@@ -650,26 +714,15 @@ export function DashboardGrid({
         </span>
       </div>
 
-      {error && (
-        <div
-          role="alert"
-          className="rounded-lg border border-critical/25 bg-critical-subtle px-4 py-3 text-xs text-critical"
-        >
-          Unable to load dashboard charts: {error}
-        </div>
-      )}
-
       <div className="grid grid-cols-1 gap-grid-gap xl:grid-cols-2">
         {/* 1. Performance Trend */}
         <ChartCardShell
           chartId="trend"
           title="Monthly Performance Trend"
           subtitle="Conversion rate (%) overlaid on monthly session volume"
-          sql={trendRes?.sql ?? []}
+          slot={trendSlot}
           blindspots={blindspotsFor('trend')}
           isStatistical={isStatistical}
-          response={trendRes}
-          loading={loading}
           onInspectSql={onInspectSql}
           onInvestigate={onInvestigate}
           renderBlindspotSlot={renderBlindspotSlot}
@@ -686,13 +739,11 @@ export function DashboardGrid({
         <ChartCardShell
           chartId="channel"
           title="Channel Funnel & Mix"
-          subtitle="Acquisition channel conversion rate, Q2 vs Q3"
+          subtitle={`Acquisition channel conversion rate, ${channelPlot.periodLabel}`}
           summaryNote={channelPlot.overallNote}
-          sql={channelRes?.sql ?? []}
+          slot={channelSlot}
           blindspots={blindspotsFor('channel')}
           isStatistical={isStatistical}
-          response={channelRes}
-          loading={loading}
           onInspectSql={onInspectSql}
           onInvestigate={onInvestigate}
           renderBlindspotSlot={renderBlindspotSlot}
@@ -744,11 +795,9 @@ export function DashboardGrid({
               </div>
             ) : null
           }
-          sql={campaignsRes?.sql ?? []}
+          slot={campaignsSlot}
           blindspots={blindspotsFor('campaigns')}
           isStatistical={isStatistical}
-          response={campaignsRes}
-          loading={loading}
           onInspectSql={onInspectSql}
           onInvestigate={onInvestigate}
           renderBlindspotSlot={renderBlindspotSlot}
@@ -761,15 +810,11 @@ export function DashboardGrid({
           />
         </ChartCardShell>
 
-        {/* 4. Order Value & Promo Comparison */}
+        {/* 4. Order Value & Promo */}
         <ChartCardShell
           chartId="aov"
           title="Order Value & Promo"
-          subtitle={
-            aovView === 'quarters'
-              ? 'Quarterly mean order value (Q2 vs Q3)'
-              : 'Mean customer lifetime value by promo code usage'
-          }
+          subtitle={aovPlot.subtitle}
           summaryNote={aovPlot.summaryNote}
           headerControls={
             <div
@@ -803,11 +848,9 @@ export function DashboardGrid({
               </button>
             </div>
           }
-          sql={aovRes?.sql ?? []}
+          slot={aovSlot}
           blindspots={blindspotsFor('aov')}
           isStatistical={isStatistical}
-          response={aovRes}
-          loading={loading}
           onInspectSql={onInspectSql}
           onInvestigate={onInvestigate}
           renderBlindspotSlot={renderBlindspotSlot}

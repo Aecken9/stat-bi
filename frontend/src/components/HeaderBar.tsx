@@ -2,9 +2,10 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { components } from '../api/types';
 import {
   countActiveFilters,
+  isValidIsoDate,
   useDashboardStore,
   type MultiFilterKey,
-} from '../state/lens';
+} from '../state';
 
 type Dataset = components['schemas']['Dataset'];
 type FilterOptionsResponse = components['schemas']['FilterOptionsResponse'];
@@ -185,24 +186,64 @@ export function HeaderBar({
   const dateFromId = useId();
   const dateToId = useId();
 
-  const activeDataset = datasets.find((d) => d.id === filters.dataset);
-  const activeFilterCount = countActiveFilters(filters);
-
   const effectiveDateFrom = filters.date_from ?? filterOptions?.date_min ?? '';
   const effectiveDateTo = filters.date_to ?? filterOptions?.date_max ?? '';
 
-  const handleDateFromChange = (nextFrom: string) => {
+  const [draftFrom, setDraftFrom] = useState<string>(effectiveDateFrom);
+  const [draftTo, setDraftTo] = useState<string>(effectiveDateTo);
+  const [dateRangeError, setDateRangeError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDraftFrom(effectiveDateFrom);
+    setDraftTo(effectiveDateTo);
+    setDateRangeError(null);
+  }, [effectiveDateFrom, effectiveDateTo]);
+
+  const activeDataset = datasets.find((d) => d.id === filters.dataset);
+  const hasUnknownDataset =
+    datasets.length > 0 && !activeDataset && filters.dataset.length > 0;
+  const activeFilterCount = countActiveFilters(filters);
+
+  const commitDateRange = (nextFromDraft: string, nextToDraft: string) => {
+    const fromValid = nextFromDraft === '' || isValidIsoDate(nextFromDraft);
+    const toValid = nextToDraft === '' || isValidIsoDate(nextToDraft);
+
+    if (!fromValid || !toValid) {
+      // Partial year or incomplete typing: keep draft local without firing API calls.
+      setDateRangeError(null);
+      return;
+    }
+
+    const boundFrom = nextFromDraft || filterOptions?.date_min || '';
+    const boundTo = nextToDraft || filterOptions?.date_max || '';
+
+    if (boundFrom && boundTo && boundFrom > boundTo) {
+      setDateRangeError('Start date must be on or before end date');
+      return;
+    }
+
+    setDateRangeError(null);
+
     const normalizedFrom =
-      nextFrom && nextFrom !== filterOptions?.date_min ? nextFrom : undefined;
-    const currentTo = filters.date_to ?? undefined;
-    setDateRange(normalizedFrom, currentTo);
+      nextFromDraft && nextFromDraft !== filterOptions?.date_min
+        ? nextFromDraft
+        : undefined;
+    const normalizedTo =
+      nextToDraft && nextToDraft !== filterOptions?.date_max
+        ? nextToDraft
+        : undefined;
+
+    setDateRange(normalizedFrom, normalizedTo);
+  };
+
+  const handleDateFromChange = (nextFrom: string) => {
+    setDraftFrom(nextFrom);
+    commitDateRange(nextFrom, draftTo);
   };
 
   const handleDateToChange = (nextTo: string) => {
-    const currentFrom = filters.date_from ?? undefined;
-    const normalizedTo =
-      nextTo && nextTo !== filterOptions?.date_max ? nextTo : undefined;
-    setDateRange(currentFrom, normalizedTo);
+    setDraftTo(nextTo);
+    commitDateRange(draftFrom, nextTo);
   };
 
   const pageTitle =
@@ -261,14 +302,21 @@ export function HeaderBar({
             >
               {datasets.length === 0 ? (
                 <option value={filters.dataset}>
-                  {activeDataset?.name ?? 'NovaCart E-Commerce'}
+                  {activeDataset?.name ?? filters.dataset}
                 </option>
               ) : (
-                datasets.map((ds) => (
-                  <option key={ds.id} value={ds.id}>
-                    {ds.name} ({ds.source === 'builtin' ? 'Built-in' : 'CSV'})
-                  </option>
-                ))
+                <>
+                  {hasUnknownDataset && (
+                    <option value={filters.dataset}>
+                      {filters.dataset} (Unknown)
+                    </option>
+                  )}
+                  {datasets.map((ds) => (
+                    <option key={ds.id} value={ds.id}>
+                      {ds.name} ({ds.source === 'builtin' ? 'Built-in' : 'CSV'})
+                    </option>
+                  ))}
+                </>
               )}
             </select>
           </div>
@@ -343,7 +391,11 @@ export function HeaderBar({
         >
           <div className="flex flex-wrap items-center gap-2">
             {/* Date Range */}
-            <div className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-surface px-2.5 py-1 text-xs">
+            <div
+              className={`inline-flex items-center gap-1.5 rounded-sm border bg-surface px-2.5 py-1 text-xs ${
+                dateRangeError ? 'border-critical' : 'border-border'
+              }`}
+            >
               <span className="font-medium text-ink-muted">Date:</span>
               <label htmlFor={dateFromId} className="sr-only">
                 Start date
@@ -351,10 +403,11 @@ export function HeaderBar({
               <input
                 id={dateFromId}
                 type="date"
-                value={effectiveDateFrom}
+                value={draftFrom}
                 min={filterOptions?.date_min}
-                max={effectiveDateTo || filterOptions?.date_max}
+                max={filterOptions?.date_max}
                 disabled={isLoadingOptions}
+                aria-invalid={dateRangeError !== null}
                 onChange={(e) => handleDateFromChange(e.target.value)}
                 className="bg-transparent tabular-nums text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               />
@@ -367,14 +420,25 @@ export function HeaderBar({
               <input
                 id={dateToId}
                 type="date"
-                value={effectiveDateTo}
-                min={effectiveDateFrom || filterOptions?.date_min}
+                value={draftTo}
+                min={filterOptions?.date_min}
                 max={filterOptions?.date_max}
                 disabled={isLoadingOptions}
+                aria-invalid={dateRangeError !== null}
                 onChange={(e) => handleDateToChange(e.target.value)}
                 className="bg-transparent tabular-nums text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               />
             </div>
+
+            {dateRangeError && (
+              <span
+                role="status"
+                aria-live="polite"
+                className="text-xs font-medium text-critical"
+              >
+                {dateRangeError}
+              </span>
+            )}
 
             <FilterDropdown
               label="Channel"

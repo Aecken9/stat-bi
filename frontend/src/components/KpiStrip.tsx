@@ -12,6 +12,8 @@ export interface KpiStripProps {
   kpis: Kpi[];
   sql: SqlTraceEntry[];
   blindspots?: Blindspot[];
+  blindspotsLoading?: boolean;
+  blindspotsError?: string | null;
   loading?: boolean;
   error?: string | null;
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
@@ -25,7 +27,8 @@ function formatKpiValue(value: number, unit: Kpi['unit'], compact = false): stri
   }
   if (unit === 'usd') {
     if (compact && Math.abs(value) >= 1000) {
-      return `$${(value / 1000).toFixed(1)}k`;
+      const sign = value < 0 ? '-' : '';
+      return `${sign}$${(Math.abs(value) / 1000).toFixed(1)}k`;
     }
     const maxFractionDigits = Math.abs(value) >= 1000 ? 0 : 2;
     return new Intl.NumberFormat('en-US', {
@@ -36,7 +39,8 @@ function formatKpiValue(value: number, unit: Kpi['unit'], compact = false): stri
     }).format(value);
   }
   if (compact && Math.abs(value) >= 10000) {
-    return `${(value / 1000).toFixed(1)}k`;
+    const sign = value < 0 ? '-' : '';
+    return `${sign}${(Math.abs(value) / 1000).toFixed(1)}k`;
   }
   return new Intl.NumberFormat('en-US', {
     maximumFractionDigits: 0,
@@ -110,6 +114,8 @@ export function KpiStrip({
   kpis,
   sql,
   blindspots = [],
+  blindspotsLoading = false,
+  blindspotsError = null,
   loading = false,
   error = null,
   onInspectSql,
@@ -118,9 +124,15 @@ export function KpiStrip({
 }: KpiStripProps) {
   const lens = useDashboardStore((s) => s.lens);
   const isStatistical = lens === 'statistical';
+  const isRefetching = loading && kpis.length > 0;
+  const sqlDisabled = loading || Boolean(error) || sql.length === 0;
 
   return (
-    <section aria-label="KPI summary strip" className="space-y-3">
+    <section
+      aria-label="KPI summary strip"
+      aria-busy={loading}
+      className="space-y-3"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
           <h2 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
@@ -132,11 +144,16 @@ export function KpiStrip({
               {isStatistical ? 'Statistical Lens' : 'Traditional BI'}
             </span>
           </span>
+          {isRefetching && (
+            <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[11px] font-medium text-accent-ink">
+              Updating…
+            </span>
+          )}
         </div>
 
         <button
           type="button"
-          disabled={sql.length === 0}
+          disabled={sqlDisabled}
           onClick={() => onInspectSql('KPI Summary', sql)}
           className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-surface px-2.5 py-1 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
         >
@@ -148,15 +165,34 @@ export function KpiStrip({
             strokeWidth="1.6"
             aria-hidden="true"
           >
-            <path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5" strokeLinecap="round" strokeLinejoin="round" />
+            <path
+              d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
           </svg>
           View SQL
         </button>
       </div>
 
-      {/* Blindspot Badge Slot for KPI-targeted audits (L-FE-LENS hook) */}
+      {/* Blindspot Audit Status & KPI-targeted Blindspot Slot (L-FE-LENS hook) */}
       <div data-slot="kpi-blindspots" aria-live="polite">
-        {isStatistical &&
+        {isStatistical && blindspotsError ? (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center gap-2 rounded-md border border-warning/30 bg-warning-subtle px-3.5 py-2 text-xs text-warning"
+          >
+            <span className="rounded-sm bg-surface/80 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide">
+              Audit unavailable
+            </span>
+            <span className="text-ink-secondary">{blindspotsError}</span>
+          </div>
+        ) : isStatistical && blindspotsLoading && blindspots.length === 0 ? (
+          <div className="rounded-md border border-border bg-surface-subtle px-3.5 py-2 text-xs text-ink-muted">
+            Auditing active cohort for statistical blindspots…
+          </div>
+        ) : (
+          isStatistical &&
           blindspots.length > 0 &&
           (renderBlindspotSlot ? (
             renderBlindspotSlot(blindspots)
@@ -188,7 +224,8 @@ export function KpiStrip({
                 </div>
               ))}
             </div>
-          ))}
+          ))
+        )}
       </div>
 
       {error ? (
@@ -212,7 +249,11 @@ export function KpiStrip({
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-grid-gap sm:grid-cols-2 lg:grid-cols-5">
+        <div
+          className={`grid grid-cols-1 gap-grid-gap transition-opacity sm:grid-cols-2 lg:grid-cols-5 ${
+            isRefetching ? 'opacity-65' : 'opacity-100'
+          }`}
+        >
           {kpis.map((kpi) => {
             const isPositive = kpi.delta_pct > 0;
             const isNegative = kpi.delta_pct < 0;

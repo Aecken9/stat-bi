@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { get, isUsingMocks, post } from './api/client';
 import type { components } from './api/types';
-import { DashboardGrid } from './components/DashboardGrid';
+import {
+  DashboardGrid,
+  type ChartId,
+  type ChartSlotState,
+} from './components/DashboardGrid';
 import { HeaderBar } from './components/HeaderBar';
 import { KpiStrip } from './components/KpiStrip';
 import { SqlDrawer } from './components/SqlDrawer';
@@ -14,12 +18,20 @@ type KpisRequest = components['schemas']['KpisRequest'];
 type KpisResponse = components['schemas']['KpisResponse'];
 type ChartRequest = components['schemas']['ChartRequest'];
 type ChartResponse = components['schemas']['ChartResponse'];
-type ChartId = ChartResponse['chart_id'];
 type BlindspotsRequest = components['schemas']['BlindspotsRequest'];
 type BlindspotsResponse = components['schemas']['BlindspotsResponse'];
 type SqlTraceEntry = components['schemas']['SqlTraceEntry'];
 
 const CHART_IDS: readonly ChartId[] = ['trend', 'channel', 'campaigns', 'aov'];
+
+function createInitialChartsState(): Record<ChartId, ChartSlotState> {
+  return {
+    trend: { data: null, loading: true, error: null },
+    channel: { data: null, loading: true, error: null },
+    campaigns: { data: null, loading: true, error: null },
+    aov: { data: null, loading: true, error: null },
+  };
+}
 
 const NAV_ITEMS: { id: NavSection; label: string; description: string }[] = [
   { id: 'dashboard', label: 'Dashboard', description: 'Executive BI & Lens' },
@@ -31,12 +43,14 @@ const STATLAB_MODULES = [
   {
     id: 'hypothesis',
     title: 'Hypothesis & A/B Studio',
-    description: 'Auto-selected parametric/non-parametric tests, bootstrap CIs, power & BH-FDR',
+    description:
+      'Auto-selected parametric/non-parametric tests, bootstrap CIs, power & BH-FDR',
   },
   {
     id: 'regression',
     title: 'Driver & Confounding Modeler',
-    description: 'Naive vs. adjusted OLS/logit forest plots, VIF diagnostics & residuals',
+    description:
+      'Naive vs. adjusted OLS/logit forest plots, VIF diagnostics & residuals',
   },
   {
     id: 'timeseries',
@@ -46,7 +60,8 @@ const STATLAB_MODULES = [
   {
     id: 'distribution',
     title: 'Distribution & Outlier Sensitivity',
-    description: 'Histogram + KDE + Q-Q diagnostics and interactive trim sensitivity',
+    description:
+      'Histogram + KDE + Q-Q diagnostics and interactive trim sensitivity',
   },
 ] as const;
 
@@ -136,14 +151,14 @@ export default function App() {
   const [kpisLoading, setKpisLoading] = useState<boolean>(true);
   const [kpisError, setKpisError] = useState<string | null>(null);
 
-  const [chartsData, setChartsData] = useState<
-    Partial<Record<ChartId, ChartResponse>>
-  >({});
-  const [chartsLoading, setChartsLoading] = useState<boolean>(true);
-  const [chartsError, setChartsError] = useState<string | null>(null);
+  const [chartsState, setChartsState] = useState<Record<ChartId, ChartSlotState>>(
+    createInitialChartsState,
+  );
 
   const [blindspotsData, setBlindspotsData] =
     useState<BlindspotsResponse | null>(null);
+  const [blindspotsLoading, setBlindspotsLoading] = useState<boolean>(true);
+  const [blindspotsError, setBlindspotsError] = useState<string | null>(null);
 
   const [sqlDrawerState, setSqlDrawerState] = useState<{
     open: boolean;
@@ -155,7 +170,7 @@ export default function App() {
     traces: [],
   });
 
-  // Sync browser back/forward history changes into zustand store.
+  // Sync browser back/forward history changes (including Stat Lab presets) into zustand store.
   useEffect(() => {
     function handlePopState() {
       hydrateFromUrl(window.location.search);
@@ -213,19 +228,23 @@ export default function App() {
     return () => controller.abort();
   }, [filters.dataset]);
 
-  // Fetch KPIs, all 4 charts, and blindspots whenever filters or lens change.
+  // Fetch KPIs and each of the 4 charts independently whenever filters or lens change.
+  // Failed refetches clear stale card data and disable View SQL only on the failed card.
   useEffect(() => {
     const controller = new AbortController();
     const signal = controller.signal;
 
     setKpisLoading(true);
     setKpisError(null);
-    setChartsLoading(true);
-    setChartsError(null);
+    setChartsState((prev) => ({
+      trend: { ...prev.trend, loading: true, error: null },
+      channel: { ...prev.channel, loading: true, error: null },
+      campaigns: { ...prev.campaigns, loading: true, error: null },
+      aov: { ...prev.aov, loading: true, error: null },
+    }));
 
     const kpisBody: KpisRequest = { filters, lens };
     const chartBody: ChartRequest = { filters, lens };
-    const blindspotsBody: BlindspotsRequest = { filters };
 
     post<KpisResponse, KpisRequest>('/api/dashboard/kpis', kpisBody, { signal })
       .then((res) => {
@@ -234,48 +253,62 @@ export default function App() {
       })
       .catch((err: unknown) => {
         if (isAbortError(err)) return;
+        setKpisData(null);
         setKpisError(errorMessage(err));
         setKpisLoading(false);
       });
 
-    Promise.all(
-      CHART_IDS.map((chartId) =>
-        post<ChartResponse, ChartRequest>(
-          `/api/dashboard/chart/${chartId}`,
-          chartBody,
-          { signal },
-        ).then((res) => [chartId, res] as const),
-      ),
-    )
-      .then((entries) => {
-        const next: Partial<Record<ChartId, ChartResponse>> = {};
-        for (const [id, res] of entries) {
-          next[id] = res;
-        }
-        setChartsData(next);
-        setChartsLoading(false);
-      })
-      .catch((err: unknown) => {
-        if (isAbortError(err)) return;
-        setChartsError(errorMessage(err));
-        setChartsLoading(false);
-      });
+    for (const chartId of CHART_IDS) {
+      post<ChartResponse, ChartRequest>(
+        `/api/dashboard/chart/${chartId}`,
+        chartBody,
+        { signal },
+      )
+        .then((res) => {
+          setChartsState((prev) => ({
+            ...prev,
+            [chartId]: { data: res, loading: false, error: null },
+          }));
+        })
+        .catch((err: unknown) => {
+          if (isAbortError(err)) return;
+          setChartsState((prev) => ({
+            ...prev,
+            [chartId]: { data: null, loading: false, error: errorMessage(err) },
+          }));
+        });
+    }
+
+    return () => controller.abort();
+  }, [filters, lens]);
+
+  // Fetch blindspot audit only when filters change (lens toggle does not refetch).
+  useEffect(() => {
+    const controller = new AbortController();
+    const blindspotsBody: BlindspotsRequest = { filters };
+
+    setBlindspotsData(null);
+    setBlindspotsLoading(true);
+    setBlindspotsError(null);
 
     post<BlindspotsResponse, BlindspotsRequest>(
       '/api/dashboard/blindspots',
       blindspotsBody,
-      { signal },
+      { signal: controller.signal },
     )
       .then((res) => {
         setBlindspotsData(res);
+        setBlindspotsLoading(false);
       })
       .catch((err: unknown) => {
         if (isAbortError(err)) return;
         setBlindspotsData(null);
+        setBlindspotsError(errorMessage(err));
+        setBlindspotsLoading(false);
       });
 
     return () => controller.abort();
-  }, [filters, lens]);
+  }, [filters]);
 
   const handleInspectSql = useCallback(
     (title: string, traces: SqlTraceEntry[]) => {
@@ -290,6 +323,11 @@ export default function App() {
 
   const allBlindspots = blindspotsData?.blindspots ?? [];
   const kpiBlindspots = allBlindspots.filter((b) => b.target === 'kpi');
+  const auditSqlDisabled =
+    blindspotsLoading ||
+    Boolean(blindspotsError) ||
+    !blindspotsData ||
+    blindspotsData.sql.length === 0;
 
   return (
     <div className="flex min-h-screen bg-canvas text-ink">
@@ -352,17 +390,22 @@ export default function App() {
 
         {/* Audit SQL quick action & Data source status */}
         <div className="space-y-2.5 border-t border-border p-4">
-          {blindspotsData && blindspotsData.sql.length > 0 && (
+          {blindspotsError ? (
+            <div className="rounded-md border border-warning/30 bg-warning-subtle px-3 py-2 text-[11px] font-medium text-warning">
+              Audit unavailable
+            </div>
+          ) : (
             <button
               type="button"
+              disabled={auditSqlDisabled}
               onClick={() =>
-                handleInspectSql('Blindspot Auditor', blindspotsData.sql)
+                handleInspectSql('Blindspot Auditor', blindspotsData?.sql ?? [])
               }
-              className="flex w-full items-center justify-between rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="flex w-full items-center justify-between rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
             >
               <span>Inspect Audit SQL</span>
               <span className="tabular-nums rounded-sm bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
-                {blindspotsData.sql.length}
+                {blindspotsData?.sql.length ?? 0}
               </span>
             </button>
           )}
@@ -402,6 +445,8 @@ export default function App() {
                 kpis={kpisData?.kpis ?? []}
                 sql={kpisData?.sql ?? []}
                 blindspots={kpiBlindspots}
+                blindspotsLoading={blindspotsLoading}
+                blindspotsError={blindspotsError}
                 loading={kpisLoading}
                 error={kpisError}
                 onInspectSql={handleInspectSql}
@@ -409,10 +454,8 @@ export default function App() {
               />
 
               <DashboardGrid
-                charts={chartsData}
+                charts={chartsState}
                 blindspots={allBlindspots}
-                loading={chartsLoading}
-                error={chartsError}
                 onInspectSql={handleInspectSql}
                 onInvestigate={openStatLabWithPreset}
               />
