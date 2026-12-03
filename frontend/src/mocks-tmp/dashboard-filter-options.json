@@ -1,0 +1,8 @@
+{
+  "channels": ["Organic", "Paid Search", "Email", "Paid Social"],
+  "regions": ["Northeast", "West", "Midwest", "South", "Canada", "UK"],
+  "devices": ["Desktop", "Mobile", "Tablet"],
+  "tiers": ["New", "Returning", "VIP"],
+  "date_min": "2025-01-01",
+  "date_max": "2025-12-31"
+}

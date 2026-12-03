@@ -1,0 +1,12 @@
+{
+  "chart_id": "trend",
+  "data": { "series": [] },
+  "lens_overlay": { "ci_ribbon": true },
+  "sql": [
+    {
+      "label": "Daily trend (tmp mock)",
+      "sql": "SELECT date, conversion_rate FROM vw_daily_kpis ORDER BY date",
+      "params": []
+    }
+  ]
+}

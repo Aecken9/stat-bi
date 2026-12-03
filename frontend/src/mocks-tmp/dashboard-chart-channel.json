@@ -1,0 +1,12 @@
+{
+  "chart_id": "channel",
+  "data": { "series": [] },
+  "lens_overlay": { "simpson_decomposition": true },
+  "sql": [
+    {
+      "label": "Channel funnel (tmp mock)",
+      "sql": "SELECT channel, sessions, orders FROM vw_channel_funnel",
+      "params": []
+    }
+  ]
+}

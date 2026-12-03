@@ -1,0 +1,19 @@
+{
+  "stl": [],
+  "changepoints": [],
+  "forecast": [],
+  "interpretation": {
+    "executive": {
+      "headline": "Placeholder time-series result",
+      "takeaway": "Mock fixture pending L-CONTRACT merge.",
+      "action": "Inspect changepoints."
+    },
+    "details": {
+      "test": "STL + CUSUM",
+      "statistics": {},
+      "assumptions": [],
+      "notes": "Temporary W0 mock"
+    }
+  },
+  "sql": []
+}

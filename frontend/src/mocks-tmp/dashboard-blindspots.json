@@ -1,0 +1,10 @@
+{
+  "blindspots": [],
+  "sql": [
+    {
+      "label": "Blindspot audit (tmp mock)",
+      "sql": "SELECT 1",
+      "params": []
+    }
+  ]
+}

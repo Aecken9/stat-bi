@@ -20,7 +20,7 @@ the orchestrator may override it in the brief.
 | ID | Wave | Prov / model | Owns (may edit) | Depends on | Brief | Status |
 |---|---|---|---|---|---|---|
 | L-CONTRACT | W0 | C / Sonnet (plan mode) | `backend/pyproject.toml`, `backend/uv.lock`, `backend/app/{__init__,schemas,main}.py`, `backend/tests/test_schemas.py`, `frontend/src/mocks/**`, `docs/contracts/**`, `.github/**` | — | `briefs/W0-L-CONTRACT.md` | done |
-| L-SCAFFOLD | W0 | G / Gemini 4 Hydrogen | `frontend/**` except `src/mocks`, `src/api/types.ts`; `docs/img/w0-shell.png` | — | `briefs/W0-L-SCAFFOLD.md` | doing |
+| L-SCAFFOLD | W0 | G / Gemini 4 Hydrogen | `frontend/**` except `src/mocks`, `src/api/types.ts`; `docs/img/w0-shell.png` | — | `briefs/W0-L-SCAFFOLD.md` | review |
 | L-TRAPTEST | W1 | C / Sonnet | `backend/tests/test_traps.py`, `backend/tests/conftest.py` | L-CONTRACT | `briefs/W1-L-TRAPTEST.md` | ready |
 | L-DATA | W1 | G / Pro | `sql/**`, `backend/app/db/**` | L-TRAPTEST | `briefs/W1-L-DATA.md` | todo |
 | L-STATS | W1 | C / Sonnet | `backend/app/services/{__init__,hypothesis,modeling,timeseries,distributions,interpret}.py`, `backend/tests/test_stats_*.py` | L-CONTRACT | `briefs/W1-L-STATS.md` | ready |
@@ -67,3 +67,10 @@ the orchestrator may override it in the brief.
   - L-TRAPTEST / L-STATS: on the mock latency series, robust STL bends the trend around the step, and CUSUM on its residuals misses 2026-08-12 by more than 7 days. Non-robust STL, or CUSUM on observed − seasonal, finds it.
   - L-API: unknown routes and wrong methods still return FastAPI's `{detail}` body; API.md has no error code for them.
   - L-TRAPTEST's PR will be red until L-DATA lands. Later API tests may need a seed step in CI.
+
+### L-SCAFFOLD — 2026-12-03 — Gemini 4 Hydrogen (Antigravity)
+- Delivered: Vite + React 18 + TypeScript (strict) + Tailwind + ESLint + Plotly scaffold (`frontend/package.json`, `frontend/package-lock.json`, `frontend/vite.config.ts`, `frontend/tsconfig*.json`, `frontend/tailwind.config.ts`, `frontend/eslint.config.js`), single-source theme tokens emitting RGB channels (`frontend/src/theme.ts`), generic typed API client with `VITE_USE_MOCKS=1` switch (`frontend/src/api/client.ts`), shared Plotly layout/lazy wrapper (`frontend/src/charts/layout.ts`, `frontend/src/charts/PlotlyChart.tsx`, `frontend/src/charts/PlotlyChartInner.tsx`), executive SaaS app frame (`frontend/src/App.tsx`, `frontend/src/main.tsx`, `frontend/src/index.css`, `frontend/index.html`, `frontend/src/vite-env.d.ts`), and shell screenshot (`docs/img/w0-shell.png`).
+- Verified: `cd frontend && npm ci && npm run lint && npm run build` green; `VITE_USE_MOCKS=1 npm run build` green; live dev server verified with 0 console/network errors and `docs/img/w0-shell.png` captured via T3 `preview_snapshot`.
+- Measured: Sticky header computed `backgroundColor` = `rgba(255, 255, 255, 0.95)`, sidebar computed `width` = `232px`, 5 KPI placeholders and 4 Plotly chart cards rendered at 1440×960 with `displayModeBar: false`.
+- Deviations from brief / new deps: Added devDependencies `vite@^7`, `@types/node@^22`, `openapi-typescript`, `@types/plotly.js`, and `@types/react-plotly.js`. Captured `docs/img/w0-shell.png` via T3 `preview_snapshot` after `npx -y playwright screenshot` reported missing local Playwright browser executable.
+- Open questions / follow-ups: Generate `frontend/src/api/types.ts` via `npm run gen:types` at the W0 gate and switch `Lens`/`Badge` in `src/App.tsx` to generated types.

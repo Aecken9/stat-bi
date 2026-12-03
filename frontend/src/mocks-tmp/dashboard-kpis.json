@@ -1,0 +1,56 @@
+{
+  "kpis": [
+    {
+      "id": "sessions",
+      "label": "Sessions",
+      "value": 60000,
+      "unit": "count",
+      "previous": 58590,
+      "delta_pct": 2.4,
+      "lens": { "ci_low": 59100, "ci_high": 60900, "p_value": 0.004, "badge": "signal" }
+    },
+    {
+      "id": "conversion",
+      "label": "Conversion Rate",
+      "value": 12.4,
+      "unit": "pct",
+      "previous": 13.19,
+      "delta_pct": -6.0,
+      "lens": { "ci_low": 11.9, "ci_high": 12.9, "p_value": 0.31, "badge": "noise" }
+    },
+    {
+      "id": "revenue",
+      "label": "Gross Revenue",
+      "value": 892410,
+      "unit": "usd",
+      "previous": 851536,
+      "delta_pct": 4.8,
+      "lens": { "ci_low": 868000, "ci_high": 917000, "p_value": 0.02, "badge": "signal" }
+    },
+    {
+      "id": "aov",
+      "label": "Average Order Value",
+      "value": 119.95,
+      "unit": "usd",
+      "previous": 101.4,
+      "delta_pct": 18.3,
+      "lens": { "ci_low": 109.2, "ci_high": 130.7, "median": 84.2, "p_value": 0.14, "badge": "warning" }
+    },
+    {
+      "id": "net_margin",
+      "label": "Net Margin",
+      "value": 34.2,
+      "unit": "pct",
+      "previous": 35.4,
+      "delta_pct": -1.2,
+      "lens": { "ci_low": 33.4, "ci_high": 35.0, "p_value": 0.03, "badge": "warning" }
+    }
+  ],
+  "sql": [
+    {
+      "label": "KPI summary (tmp mock)",
+      "sql": "SELECT COUNT(*) AS sessions FROM vw_daily_kpis WHERE date BETWEEN ? AND ?",
+      "params": ["2025-01-01", "2025-12-31"]
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "naive": [],
+  "adjusted": [],
+  "fit": { "r2": 0.42, "n": 7500 },
+  "vif": [],
+  "interpretation": {
+    "executive": {
+      "headline": "Placeholder regression result",
+      "takeaway": "Mock fixture pending L-CONTRACT merge.",
+      "action": "Control for customer tenure and tier."
+    },
+    "details": {
+      "test": "OLS regression",
+      "statistics": { "r2": 0.42 },
+      "assumptions": [],
+      "notes": "Temporary W0 mock"
+    }
+  },
+  "charts": {},
+  "sql": []
+}

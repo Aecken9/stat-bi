@@ -1,0 +1,49 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --sl-bg-canvas: #f8fafc;
+  --sl-bg-surface: #ffffff;
+  --sl-bg-surface-muted: #f1f5f9;
+  --sl-bg-surface-subtle: #f8fafc;
+  --sl-border: #e2e8f0;
+  --sl-border-strong: #cbd5e1;
+  --sl-text-primary: #0f172a;
+  --sl-text-secondary: #475569;
+  --sl-text-muted: #64748b;
+  --sl-accent: #4f46e5;
+  --sl-accent-hover: #4338ca;
+  --sl-accent-subtle: #eef2ff;
+  --sl-accent-text: #3730a3;
+  --sl-signal: #059669;
+  --sl-signal-subtle: #ecfdf5;
+  --sl-noise: #64748b;
+  --sl-noise-subtle: #f1f5f9;
+  --sl-warning: #d97706;
+  --sl-warning-subtle: #fffbeb;
+  --sl-critical: #e11d48;
+  --sl-critical-subtle: #fff1f2;
+  --sl-font-sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --sl-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  --sl-shadow-card: 0 1px 2px 0 rgba(15, 23, 42, 0.04);
+  --sl-shadow-elevated: 0 8px 24px -4px rgba(15, 23, 42, 0.08), 0 2px 6px -1px rgba(15, 23, 42, 0.04);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+  }
+
+  body {
+    font-family: var(--sl-font-sans);
+    background-color: var(--sl-bg-canvas);
+    color: var(--sl-text-primary);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

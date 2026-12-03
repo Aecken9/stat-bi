@@ -1,0 +1,12 @@
+{
+  "chart_id": "campaigns",
+  "data": { "series": [] },
+  "lens_overlay": { "eb_shrinkage": true },
+  "sql": [
+    {
+      "label": "Campaign leaderboard (tmp mock)",
+      "sql": "SELECT campaign_id, n_sessions, conversion_rate FROM vw_campaign_perf",
+      "params": []
+    }
+  ]
+}

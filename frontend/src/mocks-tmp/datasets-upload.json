@@ -1,0 +1,10 @@
+{
+  "dataset_id": "upload_tmp",
+  "table": "csv_upload_tmp",
+  "columns": [
+    { "name": "id", "dtype": "VARCHAR", "role": "id", "n_missing": 0, "n_unique": 100 },
+    { "name": "date", "dtype": "DATE", "role": "date", "n_missing": 0, "n_unique": 30 },
+    { "name": "channel", "dtype": "VARCHAR", "role": "categorical", "n_missing": 0, "n_unique": 4 },
+    { "name": "revenue", "dtype": "DOUBLE", "role": "numeric", "n_missing": 0, "n_unique": 98 }
+  ]
+}
