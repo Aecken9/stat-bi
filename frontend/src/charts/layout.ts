@@ -1,4 +1,4 @@
-import type { Config, Layout } from 'plotly.js';
+import type { Config, Layout, LayoutAxis } from 'plotly.js';
 import { theme } from '../theme';
 
 export const defaultPlotlyConfig: Partial<Config> = {
@@ -7,13 +7,48 @@ export const defaultPlotlyConfig: Partial<Config> = {
   displaylogo: false,
 };
 
+function mergeAxis(
+  baseAxis: Partial<LayoutAxis>,
+  overrideAxis?: Partial<LayoutAxis>,
+): Partial<LayoutAxis> {
+  if (!overrideAxis) return baseAxis;
+
+  const baseTitle =
+    typeof baseAxis.title === 'string'
+      ? { text: baseAxis.title }
+      : (baseAxis.title ?? {});
+  const overrideTitle =
+    typeof overrideAxis.title === 'string'
+      ? { text: overrideAxis.title }
+      : overrideAxis.title;
+
+  return {
+    ...baseAxis,
+    ...overrideAxis,
+    tickfont: {
+      ...(baseAxis.tickfont ?? {}),
+      ...(overrideAxis.tickfont ?? {}),
+    },
+    title: overrideTitle
+      ? {
+          ...baseTitle,
+          ...overrideTitle,
+          font: {
+            ...(baseTitle.font ?? {}),
+            ...(overrideTitle.font ?? {}),
+          },
+        }
+      : baseTitle,
+  };
+}
+
 /**
  * Shared Plotly layout builder anchored to StatLens theme tokens.
  */
 export function createPlotlyLayout(overrides: Partial<Layout> = {}): Partial<Layout> {
   const { colors, typography } = theme;
 
-  const baseAxis = {
+  const baseAxis: Partial<LayoutAxis> = {
     gridcolor: colors.gridLine,
     zerolinecolor: colors.borderStrong,
     zerolinewidth: 1,
@@ -34,8 +69,8 @@ export function createPlotlyLayout(overrides: Partial<Layout> = {}): Partial<Lay
 
   return {
     autosize: true,
-    paper_bgcolor: 'rgba(0,0,0,0)',
-    plot_bgcolor: 'rgba(0,0,0,0)',
+    paper_bgcolor: colors.transparent,
+    plot_bgcolor: colors.transparent,
     colorway: [...colors.chartPalette],
     font: {
       family: typography.fontSans,
@@ -72,17 +107,21 @@ export function createPlotlyLayout(overrides: Partial<Layout> = {}): Partial<Lay
       },
     },
     ...overrides,
-    xaxis: {
-      ...baseAxis,
-      showgrid: false,
-      linecolor: colors.border,
-      ...(overrides.xaxis ?? {}),
-    },
-    yaxis: {
-      ...baseAxis,
-      showgrid: true,
-      griddash: 'dot',
-      ...(overrides.yaxis ?? {}),
-    },
+    xaxis: mergeAxis(
+      { ...baseAxis, showgrid: false, linecolor: colors.border },
+      overrides.xaxis,
+    ),
+    yaxis: mergeAxis(
+      { ...baseAxis, showgrid: true, griddash: 'dot' },
+      overrides.yaxis,
+    ),
+    ...(overrides.yaxis2
+      ? {
+          yaxis2: mergeAxis(
+            { ...baseAxis, showgrid: false, overlaying: 'y', side: 'right' },
+            overrides.yaxis2,
+          ),
+        }
+      : {}),
   };
 }

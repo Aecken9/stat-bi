@@ -33,7 +33,15 @@ export function isUsingMocks(): boolean {
   return import.meta.env.VITE_USE_MOCKS === '1';
 }
 
-async function resolveMock<T>(path: string): Promise<T> {
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new DOMException('The operation was aborted.', 'AbortError');
+  }
+}
+
+async function resolveMock<T>(path: string, signal?: AbortSignal): Promise<T> {
+  throwIfAborted(signal);
+
   const name = mockNameFromPath(path);
   const canonicalKey = `../mocks/${name}.json`;
   const tmpKey = `../mocks-tmp/${name}.json`;
@@ -48,8 +56,10 @@ async function resolveMock<T>(path: string): Promise<T> {
   }
 
   const mod = await loader();
-  const payload = (mod && typeof mod === 'object' && 'default' in mod ? mod.default : mod) as T;
-  return payload;
+  throwIfAborted(signal);
+
+  const payload = mod && typeof mod === 'object' && 'default' in mod ? mod.default : mod;
+  return structuredClone(payload) as T;
 }
 
 function buildUrl(
@@ -77,10 +87,23 @@ async function parseErrorResponse(res: Response): Promise<ApiError> {
   try {
     const data = (await res.json()) as {
       error?: { code?: string; message?: string };
-      detail?: string;
+      detail?: unknown;
     };
     const code = data.error?.code ?? `http_${res.status}`;
-    const message = data.error?.message ?? data.detail ?? res.statusText;
+    const detailMessage =
+      typeof data.detail === 'string'
+        ? data.detail
+        : Array.isArray(data.detail)
+          ? data.detail
+              .map((entry) =>
+                entry && typeof entry === 'object' && 'msg' in entry && typeof entry.msg === 'string'
+                  ? entry.msg
+                  : null,
+              )
+              .filter((msg): msg is string => msg !== null)
+              .join('; ') || undefined
+          : undefined;
+    const message = data.error?.message ?? detailMessage ?? res.statusText;
     return new ApiError(res.status, code, message);
   } catch {
     return new ApiError(res.status, `http_${res.status}`, res.statusText || 'Request failed');
@@ -89,7 +112,7 @@ async function parseErrorResponse(res: Response): Promise<ApiError> {
 
 export async function get<T>(path: string, options: RequestOptions = {}): Promise<T> {
   if (isUsingMocks()) {
-    return resolveMock<T>(path);
+    return resolveMock<T>(path, options.signal);
   }
 
   const res = await fetch(buildUrl(path, options.params), {
@@ -114,7 +137,7 @@ export async function post<T, B = unknown>(
   options: RequestOptions = {},
 ): Promise<T> {
   if (isUsingMocks()) {
-    return resolveMock<T>(path);
+    return resolveMock<T>(path, options.signal);
   }
 
   const res = await fetch(buildUrl(path, options.params), {
@@ -141,7 +164,7 @@ export async function postForm<T>(
   options: RequestOptions = {},
 ): Promise<T> {
   if (isUsingMocks()) {
-    return resolveMock<T>(path);
+    return resolveMock<T>(path, options.signal);
   }
 
   const res = await fetch(buildUrl(path, options.params), {

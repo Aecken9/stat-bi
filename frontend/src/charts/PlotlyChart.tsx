@@ -1,13 +1,7 @@
-import type { ComponentType } from 'react';
-import createPlotlyComponent from 'react-plotly.js/factory';
-import Plotly from 'plotly.js-dist-min';
+import { Suspense, lazy } from 'react';
 import type { PlotParams } from 'react-plotly.js';
-import { createPlotlyLayout, defaultPlotlyConfig } from './layout';
 
-// Normalize ESM/CJS interop when Vite bundles plotly.js-dist-min.
-const plotlyRuntime =
-  (Plotly as unknown as { default?: typeof Plotly }).default ?? Plotly;
-const Plot: ComponentType<PlotParams> = createPlotlyComponent(plotlyRuntime);
+const LazyPlotlyChartInner = lazy(() => import('./PlotlyChartInner'));
 
 export interface PlotlyChartProps extends Omit<PlotParams, 'layout' | 'config'> {
   layout?: PlotParams['layout'];
@@ -15,24 +9,19 @@ export interface PlotlyChartProps extends Omit<PlotParams, 'layout' | 'config'> 
   heightPx?: number;
 }
 
-export function PlotlyChart({
-  data,
-  layout,
-  config,
-  heightPx = 220,
-  className = '',
-  style,
-  ...rest
-}: PlotlyChartProps) {
+export function PlotlyChart({ heightPx = 220, ...props }: PlotlyChartProps) {
   return (
-    <Plot
-      data={data}
-      layout={createPlotlyLayout(layout)}
-      config={{ ...defaultPlotlyConfig, ...config }}
-      useResizeHandler
-      className={`w-full ${className}`}
-      style={{ width: '100%', height: `${heightPx}px`, ...style }}
-      {...rest}
-    />
+    <Suspense
+      fallback={
+        <div
+          className="flex w-full items-center justify-center rounded bg-surface-muted/50 text-xs text-ink-muted"
+          style={{ height: `${heightPx}px` }}
+        >
+          Loading chart…
+        </div>
+      }
+    >
+      <LazyPlotlyChartInner heightPx={heightPx} {...props} />
+    </Suspense>
   );
 }

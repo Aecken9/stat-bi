@@ -1,11 +1,16 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Data } from 'plotly.js';
-import { isUsingMocks } from './api/client';
+import { get, isUsingMocks } from './api/client';
 import { PlotlyChart } from './charts/PlotlyChart';
 import { theme } from './theme';
 
 type NavSection = 'dashboard' | 'statlab' | 'data';
 type LensMode = 'traditional' | 'statistical';
+
+interface HealthResponse {
+  status: string;
+  dataset_version: string;
+}
 
 interface KpiPlaceholder {
   id: string;
@@ -199,17 +204,31 @@ function badgeClasses(tone: KpiPlaceholder['badgeTone']): string {
 export default function App() {
   const [activeNav, setActiveNav] = useState<NavSection>('dashboard');
   const [lens, setLens] = useState<LensMode>('traditional');
+  const [healthLabel, setHealthLabel] = useState<string>('Checking connection…');
   const mocksEnabled = isUsingMocks();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    get<HealthResponse>('/api/health', { signal: controller.signal })
+      .then((res) => {
+        setHealthLabel(`${res.status.toUpperCase()} · ${res.dataset_version}`);
+      })
+      .catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setHealthLabel(mocksEnabled ? 'Mock fixture missing' : 'API offline (dev shell)');
+      });
+    return () => controller.abort();
+  }, [mocksEnabled]);
 
   return (
     <div className="flex min-h-screen bg-canvas text-ink">
       {/* Left Navigation Rail */}
       <aside
         aria-label="Primary navigation"
-        className="flex w-60 shrink-0 flex-col border-r border-border bg-surface"
+        className="flex w-sidebar shrink-0 flex-col border-r border-border bg-surface"
       >
-        <div className="flex h-16 items-center gap-3 border-b border-border px-5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent text-sm font-semibold text-surface shadow-card">
+        <div className="flex h-header items-center gap-3 border-b border-border px-5">
+          <div className="flex h-8 w-8 items-center justify-center rounded-md bg-accent text-sm font-semibold text-surface shadow-card">
             SL
           </div>
           <div className="min-w-0">
@@ -231,7 +250,7 @@ export default function App() {
                 type="button"
                 onClick={() => setActiveNav(item.id)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                className={`flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                   isActive
                     ? 'bg-accent-subtle text-accent-ink'
                     : 'text-ink-secondary hover:bg-surface-muted hover:text-ink'
@@ -248,15 +267,18 @@ export default function App() {
         </nav>
 
         <div className="border-t border-border p-4">
-          <div className="rounded-lg border border-border bg-surface-subtle p-3">
+          <div className="rounded-md border border-border bg-surface-subtle p-3">
             <div className="flex items-center justify-between text-xs font-medium text-ink-secondary">
               <span>Data Source</span>
-              <span className="rounded bg-accent-subtle px-1.5 py-0.5 font-mono text-[11px] text-accent-ink">
+              <span className="rounded-sm bg-accent-subtle px-1.5 py-0.5 font-mono text-[11px] text-accent-ink">
                 {mocksEnabled ? 'MOCK' : 'API'}
               </span>
             </div>
-            <p className="mt-1 text-xs text-ink-muted">
-              W0 scaffold shell · NovaCart schema ready for W1 wiring
+            <p className="mt-1 truncate font-mono text-[11px] text-ink-secondary">
+              {healthLabel}
+            </p>
+            <p className="mt-0.5 text-xs text-ink-muted">
+              W0 scaffold shell · NovaCart schema ready
             </p>
           </div>
         </div>
@@ -265,7 +287,7 @@ export default function App() {
       {/* Main Content Column */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Header Slot */}
-        <header className="sticky top-0 z-10 flex min-h-16 flex-wrap items-center justify-between gap-4 border-b border-border bg-surface/95 px-6 py-3 backdrop-blur">
+        <header className="sticky top-0 z-10 flex min-h-header flex-wrap items-center justify-between gap-4 border-b border-border bg-surface/95 px-6 py-3 backdrop-blur">
           <div className="flex flex-wrap items-center gap-3">
             <div>
               <h1 className="text-base font-semibold tracking-tight text-ink">
@@ -274,7 +296,7 @@ export default function App() {
                 {activeNav === 'data' && 'Datasets & CSV Ingestion'}
               </h1>
               <p className="text-xs text-ink-muted">
-                Header slot · Dataset switcher & global filter bar attach here
+                Header slot · Dataset switcher &amp; global filter bar attach here
               </p>
             </div>
 
@@ -284,7 +306,7 @@ export default function App() {
                 (chip) => (
                   <span
                     key={chip}
-                    className="rounded-md border border-dashed border-border-strong bg-surface-subtle px-2.5 py-1 text-xs text-ink-secondary"
+                    className="rounded-sm border border-dashed border-border-strong bg-surface-subtle px-2.5 py-1 text-xs text-ink-secondary"
                   >
                     {chip}
                   </span>
@@ -297,13 +319,13 @@ export default function App() {
           <div
             role="group"
             aria-label="Analysis lens mode"
-            className="inline-flex items-center rounded-lg border border-border bg-surface-muted p-0.5"
+            className="inline-flex items-center rounded-md border border-border bg-surface-muted p-0.5"
           >
             <button
               type="button"
               onClick={() => setLens('traditional')}
               aria-pressed={lens === 'traditional'}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+              className={`rounded-sm px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                 lens === 'traditional'
                   ? 'bg-surface text-ink shadow-card'
                   : 'text-ink-secondary hover:text-ink'
@@ -315,7 +337,7 @@ export default function App() {
               type="button"
               onClick={() => setLens('statistical')}
               aria-pressed={lens === 'statistical'}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+              className={`rounded-sm px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                 lens === 'statistical'
                   ? 'bg-accent text-surface shadow-card'
                   : 'text-ink-secondary hover:text-ink'
@@ -344,23 +366,23 @@ export default function App() {
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+                <div className="grid grid-cols-1 gap-grid-gap sm:grid-cols-2 lg:grid-cols-5">
                   {KPI_PLACEHOLDERS.map((kpi) => (
                     <article
                       key={kpi.id}
-                      className="rounded-xl border border-border bg-surface p-4 shadow-card"
+                      className="rounded-lg border border-border bg-surface p-4 shadow-card"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <span className="text-xs font-medium text-ink-secondary">
                           {kpi.label}
                         </span>
-                        <span className="rounded border border-dashed border-border-strong px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-ink-muted">
+                        <span className="rounded-sm border border-dashed border-border-strong px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-ink-muted">
                           W0 Slot
                         </span>
                       </div>
 
                       <div className="mt-2 flex items-baseline justify-between gap-2">
-                        <span className="tabular-nums text-2xl font-semibold tracking-tight text-ink">
+                        <span className="tabular-nums text-kpi font-semibold tracking-tight text-ink">
                           {kpi.value}
                         </span>
                         <span className="tabular-nums text-xs font-medium text-ink-secondary">
@@ -402,11 +424,11 @@ export default function App() {
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+                <div className="grid grid-cols-1 gap-grid-gap xl:grid-cols-2">
                   {CHART_PLACEHOLDERS.map((card) => (
                     <article
                       key={card.id}
-                      className="flex flex-col rounded-xl border border-border bg-surface p-5 shadow-card"
+                      className="flex flex-col rounded-lg border border-border bg-surface p-card shadow-card"
                     >
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div>
@@ -425,13 +447,13 @@ export default function App() {
                           type="button"
                           disabled
                           title="SQL Inspector wired in L-FE-SHELL"
-                          className="rounded-md border border-border bg-surface-subtle px-2.5 py-1 text-xs font-medium text-ink-secondary opacity-75"
+                          className="rounded-sm border border-border bg-surface-subtle px-2.5 py-1 text-xs font-medium text-ink-secondary opacity-75"
                         >
                           View SQL
                         </button>
                       </div>
 
-                      <div className="mt-3 flex-1 rounded-lg border border-dashed border-border bg-surface-subtle/60 p-2">
+                      <div className="mt-3 flex-1 rounded-md border border-dashed border-border bg-surface-subtle/60 p-2">
                         <PlotlyChart
                           data={card.traces}
                           heightPx={220}
@@ -450,7 +472,7 @@ export default function App() {
 
           {activeNav === 'statlab' && (
             <div className="mx-auto max-w-[1440px] space-y-4">
-              <div className="rounded-xl border border-border bg-surface p-6 shadow-card">
+              <div className="rounded-lg border border-border bg-surface p-6 shadow-card">
                 <h2 className="text-sm font-semibold text-ink">
                   Stat Lab Workbench Slot (L-FE-LAB)
                 </h2>
@@ -462,7 +484,7 @@ export default function App() {
                   {STATLAB_MODULES.map((mod) => (
                     <div
                       key={mod}
-                      className="rounded-lg border border-dashed border-border-strong bg-surface-subtle p-4"
+                      className="rounded-md border border-dashed border-border-strong bg-surface-subtle p-4"
                     >
                       <div className="text-sm font-medium text-ink">{mod}</div>
                       <div className="mt-1 text-xs text-ink-muted">Placeholder slot</div>
@@ -475,20 +497,20 @@ export default function App() {
 
           {activeNav === 'data' && (
             <div className="mx-auto max-w-[1440px] space-y-4">
-              <div className="rounded-xl border border-border bg-surface p-6 shadow-card">
+              <div className="rounded-lg border border-border bg-surface p-6 shadow-card">
                 <h2 className="text-sm font-semibold text-ink">
                   Dataset Manager &amp; BYO CSV Slot (L-CSV)
                 </h2>
                 <p className="mt-1 text-xs text-ink-muted">
                   Built-in NovaCart star schema and drag-and-drop CSV profiler will mount here.
                 </p>
-                <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
-                  <div className="rounded-lg border border-border bg-surface-subtle p-4">
+                <div className="mt-4 grid grid-cols-1 gap-grid-gap md:grid-cols-2">
+                  <div className="rounded-md border border-border bg-surface-subtle p-4">
                     <div className="flex items-center justify-between">
                       <span className="text-sm font-medium text-ink">
                         NovaCart E-Commerce (Built-in)
                       </span>
-                      <span className="rounded bg-signal-subtle px-2 py-0.5 text-xs font-medium text-signal">
+                      <span className="rounded-sm bg-signal-subtle px-2 py-0.5 text-xs font-medium text-signal">
                         Flagship
                       </span>
                     </div>
@@ -496,7 +518,7 @@ export default function App() {
                       ~60,000 sessions · ~7,500 orders · 5 planted statistical traps
                     </p>
                   </div>
-                  <div className="rounded-lg border border-dashed border-border-strong bg-surface-subtle p-4">
+                  <div className="rounded-md border border-dashed border-border-strong bg-surface-subtle p-4">
                     <div className="text-sm font-medium text-ink">BYO CSV Upload Slot</div>
                     <p className="mt-1 text-xs text-ink-muted">
                       Drop CSV ≤ 50 MB for automatic DuckDB profiling &amp; Stat Lab unlock

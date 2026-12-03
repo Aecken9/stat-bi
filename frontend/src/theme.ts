@@ -22,6 +22,7 @@ export interface ThemeColors {
   criticalSubtle: string;
   gridLine: string;
   ciRibbonFill: string;
+  transparent: string;
   chartPalette: readonly string[];
 }
 
@@ -87,6 +88,7 @@ export const lightTheme: ThemeTokens = {
     criticalSubtle: '#fff1f2',
     gridLine: '#e2e8f0',
     ciRibbonFill: 'rgba(79, 70, 229, 0.14)',
+    transparent: 'rgba(0, 0, 0, 0)',
     chartPalette: [
       '#4f46e5',
       '#0284c7',
@@ -128,39 +130,52 @@ export const lightTheme: ThemeTokens = {
 export const theme: ThemeTokens = lightTheme;
 
 /**
+ * Convert a 6-digit hex color (e.g. "#ffffff") to space-separated RGB channels
+ * ("255 255 255") so Tailwind opacity modifiers (`rgb(var(--x) / <alpha-value>)`) work.
+ */
+export function hexToRgbChannels(hex: string): string {
+  const normalized = hex.trim().replace(/^#/, '');
+  if (normalized.length !== 6) {
+    throw new Error(`Expected 6-digit hex color, got "${hex}"`);
+  }
+  const r = Number.parseInt(normalized.slice(0, 2), 16);
+  const g = Number.parseInt(normalized.slice(2, 4), 16);
+  const b = Number.parseInt(normalized.slice(4, 6), 16);
+  return `${r} ${g} ${b}`;
+}
+
+/**
  * Sync JS theme tokens into CSS custom properties consumed by Tailwind and components.
  */
 export function applyThemeCssVars(tokens: ThemeTokens = theme): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
-  const { colors, typography, shadows } = tokens;
+  const { colors, typography } = tokens;
 
   const vars: Record<string, string> = {
-    '--sl-bg-canvas': colors.canvas,
-    '--sl-bg-surface': colors.surface,
-    '--sl-bg-surface-muted': colors.surfaceMuted,
-    '--sl-bg-surface-subtle': colors.surfaceSubtle,
-    '--sl-border': colors.border,
-    '--sl-border-strong': colors.borderStrong,
-    '--sl-text-primary': colors.textPrimary,
-    '--sl-text-secondary': colors.textSecondary,
-    '--sl-text-muted': colors.textMuted,
-    '--sl-accent': colors.accent,
-    '--sl-accent-hover': colors.accentHover,
-    '--sl-accent-subtle': colors.accentSubtle,
-    '--sl-accent-text': colors.accentText,
-    '--sl-signal': colors.signal,
-    '--sl-signal-subtle': colors.signalSubtle,
-    '--sl-noise': colors.noise,
-    '--sl-noise-subtle': colors.noiseSubtle,
-    '--sl-warning': colors.warning,
-    '--sl-warning-subtle': colors.warningSubtle,
-    '--sl-critical': colors.critical,
-    '--sl-critical-subtle': colors.criticalSubtle,
+    '--sl-bg-canvas': hexToRgbChannels(colors.canvas),
+    '--sl-bg-surface': hexToRgbChannels(colors.surface),
+    '--sl-bg-surface-muted': hexToRgbChannels(colors.surfaceMuted),
+    '--sl-bg-surface-subtle': hexToRgbChannels(colors.surfaceSubtle),
+    '--sl-border': hexToRgbChannels(colors.border),
+    '--sl-border-strong': hexToRgbChannels(colors.borderStrong),
+    '--sl-text-primary': hexToRgbChannels(colors.textPrimary),
+    '--sl-text-secondary': hexToRgbChannels(colors.textSecondary),
+    '--sl-text-muted': hexToRgbChannels(colors.textMuted),
+    '--sl-accent': hexToRgbChannels(colors.accent),
+    '--sl-accent-hover': hexToRgbChannels(colors.accentHover),
+    '--sl-accent-subtle': hexToRgbChannels(colors.accentSubtle),
+    '--sl-accent-text': hexToRgbChannels(colors.accentText),
+    '--sl-signal': hexToRgbChannels(colors.signal),
+    '--sl-signal-subtle': hexToRgbChannels(colors.signalSubtle),
+    '--sl-noise': hexToRgbChannels(colors.noise),
+    '--sl-noise-subtle': hexToRgbChannels(colors.noiseSubtle),
+    '--sl-warning': hexToRgbChannels(colors.warning),
+    '--sl-warning-subtle': hexToRgbChannels(colors.warningSubtle),
+    '--sl-critical': hexToRgbChannels(colors.critical),
+    '--sl-critical-subtle': hexToRgbChannels(colors.criticalSubtle),
     '--sl-font-sans': typography.fontSans,
     '--sl-font-mono': typography.fontMono,
-    '--sl-shadow-card': shadows.card,
-    '--sl-shadow-elevated': shadows.elevated,
   };
 
   for (const [key, value] of Object.entries(vars)) {
