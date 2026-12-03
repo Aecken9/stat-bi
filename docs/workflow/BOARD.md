@@ -4,7 +4,7 @@ The orchestrator owns this file. Lane agents may only (a) flip their own row's *
 (b) append to *Contract Change Requests* and *Handoff Log*. Status values: `todo` · `ready` (deps met)
 · `doing` · `review` (PR open) · `done` (merged) · `blocked`.
 
-Provider key: **C** = Claude Code (Pro) · **G** = Gemini CLI (Google AI Pro). Model is a default;
+Provider key: **C** = Claude Code (Pro) · **G** = Gemini via Antigravity (Google AI Pro). Model is a default;
 the orchestrator may override it in the brief.
 
 ## Waves

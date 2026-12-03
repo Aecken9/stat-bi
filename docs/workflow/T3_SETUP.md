@@ -14,9 +14,9 @@ Skip Steps 2 and 3.1, and skip `gh auth login` in Step 0. Then:
 | Check | How | Expected |
 |---|---|---|
 | Claude bills the subscription, not the API | Claude thread: `/status` | Login method is your Claude account (Pro); no API key |
-| Gemini uses AI Pro, not an API key | Gemini thread: `/stats` or `/about` | Auth is Google login; `GEMINI_API_KEY` is not set in your environment |
+| Gemini runs through Antigravity on AI Pro | T3 provider settings | The Google provider is **Antigravity** (`antigravity-acp`), signed in with your paid AI Pro account; its model list includes Pro models, not only Flash |
 | Both read the shared rules | Ask each: "What lanes are in BOARD.md, and which files does L-STATS own?" | They answer correctly without being told where to look |
-| Gemini's project settings load | Gemini thread: `/memory show`, `/mcp` | AGENTS.md is listed; context7 + playwright are listed |
+| Antigravity sees the workspace skills | Ask a Gemini thread: "List the skills you have in this workspace." | The 4 `statlens-*` skills from `.agents/skills/` |
 | Claude's project config loads | Claude thread: `/agents`, `/mcp` | 4 project agents; approve context7 + playwright |
 | Delegation works | Orchestrator thread: "Spawn a Gemini Flash child in a worktree that replies with `git branch --show-current`, then stop." | The child runs on Gemini in a new worktree |
 
@@ -47,23 +47,20 @@ claude          # choose "Claude account with subscription" and sign in with you
 ```
 Inside it, run `/status` to confirm it says Pro (not API billing). Then `/exit`.
 
-**Gemini CLI**
-```powershell
-npm install -g @google/gemini-cli
-gemini          # choose "Login with Google" and use the account that has Google AI Pro
-```
-Don't set `GEMINI_API_KEY`; with a key the CLI bills the API instead of using your AI Pro quota. Run `/stats`, then `/quit`.
+**Gemini (through Antigravity, not Gemini CLI)**
+Since 2026-06-18, Gemini CLI rejects Google AI Pro logins ("This client is no longer supported for Gemini Code Assist
+for individuals"). AI Pro subscribers use Google's **Antigravity** agent instead. In T3 you don't install anything by
+hand: you add the **Antigravity** agent from the ACP registry in Step 3 and sign in there. If you installed Gemini CLI
+anyway, remove it: `npm uninstall -g @google/gemini-cli`.
 
-**Sanity check in the repo:** run `claude` in `C:\dev\stat-bi` and ask "what are the lanes in BOARD.md?" Then run `gemini` and ask the same. Both should answer from AGENTS.md
-without being told where to look. In Gemini, `/memory show` should list AGENTS.md.
+Make sure your AI Pro plan is a direct paid subscription. Trial or bundled plans get a reduced model list in Antigravity.
 
 ## Step 3: T3 Code
 1. Install the desktop app from **t3.codes** and open it.
 2. **Settings → Providers** *(check label)*:
    - **Claude Code:** enable it. It should detect the CLI from Step 2. Default model: Sonnet.
-   - **Gemini CLI:** add it from the **ACP agent registry** list *(check label)*. T3 reaches Gemini CLI through the
-     Agent Client Protocol. Default model: Flash. (If your build lacks it, update to a current nightly; Gemini via ACP
-     landed with Orchestrator V2.)
+   - **Google:** add **Antigravity** (`antigravity-acp`) from the **ACP agent registry** list *(check label)* and
+     complete its Google sign-in. Default model: a Flash model; use Pro models for the lanes marked Pro on the board.
 3. **Add project:** open `C:\dev\stat-bi`.
 4. **Settings → Storage:** turn on automatic **worktree cleanup** *(check label)*. Each lane creates a worktree with its own `node_modules`/`.venv`, so disk usage climbs fast.
 5. **Orchestration / delegation:** make sure child-agent delegation (Orchestrator V2) is enabled, with **both** providers allowed for children.
@@ -71,11 +68,12 @@ without being told where to look. In Gemini, `/memory show` should list AGENTS.m
 
 ## Step 4: MCP servers, skills, and plugins
 Already committed in the repo; you just approve them:
-- `.mcp.json` (Claude) and `.gemini/settings.json` (Gemini) both register **context7** (live library docs) and
-  **playwright** (browser screenshots/QA). Claude asks you to approve project MCP servers the first time it runs in the repo.
+- `.mcp.json` registers **context7** (live library docs) and **playwright** (browser screenshots/QA) for Claude, which asks
+  you to approve them the first time it runs in the repo. Antigravity keeps MCP servers in its own global
+  `mcp_config.json`; add context7 there through Antigravity's MCP settings if you want it on the Gemini side too (optional).
 - `.claude/agents/`: `stats-verifier`, `cross-reviewer`, `test-runner` (Haiku), `ui-qa`.
 - `.claude/skills/`: `dispatch-lane`, `verify-traps`, `lane-handoff`.
-- `.gemini/commands/`: `/dispatch`, `/handoff`, `/verify-traps`, `/review-pr`.
+- `.agents/skills/` (Antigravity workspace skills): `statlens-dispatch`, `statlens-handoff`, `statlens-verify-traps`, `statlens-review-pr`.
 
 Recommended Claude Code plugins (in `claude`, run `/plugin` and browse the official marketplace):
 - **frontend-design** (Anthropic): makes the dashboard look like a real SaaS product, not a generic AI-styled one. Useful when Claude touches UI.
@@ -83,7 +81,7 @@ Recommended Claude Code plugins (in `claude`, run `/plugin` and browse the offic
 - **Data** (Anthropic): `statistical-analysis`, `sql-queries`, and `validate-data` skills. Useful for L-STATS and L-TRAPTEST.
 - **playwright** (Microsoft): only if you'd rather manage it as a plugin than through `.mcp.json`.
 
-Recommended Gemini CLI extensions: none required. context7 and playwright are already configured as MCP servers.
+Antigravity: nothing extra required.
 
 GitHub side:
 - Install the **Gemini Code Assist** GitHub App on `stat-bi` for free automatic PR reviews.

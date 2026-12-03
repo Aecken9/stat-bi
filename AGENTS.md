@@ -1,6 +1,6 @@
 # AGENTS.md — rules for every agent on StatLens BI
 
-Claude Code reads this through `CLAUDE.md`; Gemini CLI reads it through `.gemini/settings.json`.
+Claude Code reads this through `CLAUDE.md`; the Google agent (Antigravity) reads it directly and through `GEMINI.md`.
 Keep it short: it is loaded into every turn of every agent and costs tokens each time.
 
 ## What we're building

@@ -1,5 +1,0 @@
-description = "Rebuild NovaCart and check planted traps T1-T6"
-prompt = """
-Follow docs/workflow/playbooks/verify-traps.md. Report a table: trap | target | measured | pass/fail | suggested knob.
-{{args}}
-"""
