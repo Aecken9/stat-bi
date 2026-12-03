@@ -1,151 +1,37 @@
-import { useEffect, useState } from 'react';
-import type { Data } from 'plotly.js';
-import { get, isUsingMocks } from './api/client';
-import { PlotlyChart } from './charts/PlotlyChart';
-import { theme } from './theme';
+import { useCallback, useEffect, useState } from 'react';
+import { get, isUsingMocks, post } from './api/client';
+import type { components } from './api/types';
+import {
+  DashboardGrid,
+  type ChartId,
+  type ChartSlotState,
+} from './components/DashboardGrid';
+import { HeaderBar } from './components/HeaderBar';
+import { KpiStrip } from './components/KpiStrip';
+import { SqlDrawer } from './components/SqlDrawer';
+import { useDashboardStore, type NavSection } from './state/lens';
 
-type NavSection = 'dashboard' | 'statlab' | 'data';
-type LensMode = 'traditional' | 'statistical';
+type HealthResponse = components['schemas']['HealthResponse'];
+type Dataset = components['schemas']['Dataset'];
+type FilterOptionsResponse = components['schemas']['FilterOptionsResponse'];
+type KpisRequest = components['schemas']['KpisRequest'];
+type KpisResponse = components['schemas']['KpisResponse'];
+type ChartRequest = components['schemas']['ChartRequest'];
+type ChartResponse = components['schemas']['ChartResponse'];
+type BlindspotsRequest = components['schemas']['BlindspotsRequest'];
+type BlindspotsResponse = components['schemas']['BlindspotsResponse'];
+type SqlTraceEntry = components['schemas']['SqlTraceEntry'];
 
-interface HealthResponse {
-  status: string;
-  dataset_version: string;
+const CHART_IDS: readonly ChartId[] = ['trend', 'channel', 'campaigns', 'aov'];
+
+function createInitialChartsState(): Record<ChartId, ChartSlotState> {
+  return {
+    trend: { data: null, loading: true, error: null },
+    channel: { data: null, loading: true, error: null },
+    campaigns: { data: null, loading: true, error: null },
+    aov: { data: null, loading: true, error: null },
+  };
 }
-
-interface KpiPlaceholder {
-  id: string;
-  label: string;
-  value: string;
-  delta: string;
-  lensNote: string;
-  badgeLabel: string;
-  badgeTone: 'signal' | 'noise' | 'warning';
-}
-
-interface ChartPlaceholder {
-  id: string;
-  title: string;
-  subtitle: string;
-  badgeText: string;
-  traces: Data[];
-  yAxisTitle: string;
-}
-
-const KPI_PLACEHOLDERS: KpiPlaceholder[] = [
-  {
-    id: 'sessions',
-    label: 'Sessions',
-    value: '60,000',
-    delta: '+2.4% MoM',
-    lensNote: '95% CI [59.1k, 60.9k]',
-    badgeLabel: 'Signal · p < 0.01',
-    badgeTone: 'signal',
-  },
-  {
-    id: 'conversion',
-    label: 'Conversion Rate',
-    value: '12.40%',
-    delta: '-6.0% MoM',
-    lensNote: '95% Wilson CI [11.9%, 12.9%]',
-    badgeLabel: 'Noise · p = 0.31',
-    badgeTone: 'noise',
-  },
-  {
-    id: 'revenue',
-    label: 'Gross Revenue',
-    value: '$892,410',
-    delta: '+4.8% MoM',
-    lensNote: '95% CI [$868k, $917k]',
-    badgeLabel: 'Signal · p = 0.02',
-    badgeTone: 'signal',
-  },
-  {
-    id: 'aov',
-    label: 'Average Order Value',
-    value: '$119.95',
-    delta: '+18.3% QoQ',
-    lensNote: 'Median $84.20 (-4.1%)',
-    badgeLabel: 'Skew Warning · γ₁ > 3',
-    badgeTone: 'warning',
-  },
-  {
-    id: 'net_margin',
-    label: 'Net Margin',
-    value: '34.2%',
-    delta: '-1.2 pp',
-    lensNote: 'Controlled β = -4.8 pp',
-    badgeLabel: 'Confounded',
-    badgeTone: 'warning',
-  },
-];
-
-const CHART_PLACEHOLDERS: ChartPlaceholder[] = [
-  {
-    id: 'trend',
-    title: 'Daily Performance Trend',
-    subtitle: 'Conversion rate & session volume over time',
-    badgeText: 'Trend + CI Ribbon Slot',
-    yAxisTitle: 'Rate (%)',
-    traces: [
-      {
-        type: 'scatter',
-        mode: 'lines',
-        name: 'Placeholder series',
-        x: ['Jan', 'Mar', 'May', 'Jul', 'Sep', 'Nov'],
-        y: [12.6, 12.9, 12.5, 12.8, 12.2, 12.4],
-        line: { color: theme.colors.chartPalette[0], width: 2, dash: 'dot' },
-      },
-    ],
-  },
-  {
-    id: 'channel',
-    title: 'Channel Funnel & Mix',
-    subtitle: 'Acquisition channel conversion & volume composition',
-    badgeText: 'Simpson Mix-Shift Slot',
-    yAxisTitle: 'Conversion (%)',
-    traces: [
-      {
-        type: 'bar',
-        name: 'Placeholder channels',
-        x: ['Organic', 'Paid Search', 'Email', 'Paid Social'],
-        y: [15.4, 13.8, 18.2, 7.6],
-        marker: { color: theme.colors.borderStrong },
-      },
-    ],
-  },
-  {
-    id: 'campaigns',
-    title: 'Campaign Leaderboard',
-    subtitle: 'Campaign conversion vs. sample size shrinkage',
-    badgeText: 'Funnel / EB Shrinkage Slot',
-    yAxisTitle: 'Lift (%)',
-    traces: [
-      {
-        type: 'bar',
-        name: 'Placeholder campaigns',
-        x: ['Camp A', 'Camp B', 'Camp C', 'Camp D', 'Camp E'],
-        y: [19.5, 14.2, 13.1, 11.9, 9.8],
-        marker: { color: theme.colors.borderStrong },
-      },
-    ],
-  },
-  {
-    id: 'aov',
-    title: 'Order Value & Promo Distribution',
-    subtitle: 'Mean vs. median AOV & outlier sensitivity',
-    badgeText: 'Skew & Trim Slot',
-    yAxisTitle: 'Order Value ($)',
-    traces: [
-      {
-        type: 'bar',
-        name: 'Placeholder segments',
-        x: ['No Promo', '10% Promo', '20% Promo'],
-        y: [92, 108, 134],
-        marker: { color: theme.colors.borderStrong },
-      },
-    ],
-  },
-];
 
 const NAV_ITEMS: { id: NavSection; label: string; description: string }[] = [
   { id: 'dashboard', label: 'Dashboard', description: 'Executive BI & Lens' },
@@ -154,16 +40,42 @@ const NAV_ITEMS: { id: NavSection; label: string; description: string }[] = [
 ];
 
 const STATLAB_MODULES = [
-  'Hypothesis & A/B Studio',
-  'Driver & Confounding Modeler',
-  'Time-Series Intelligence',
-  'Distribution & Outlier Sensitivity',
-];
+  {
+    id: 'hypothesis',
+    title: 'Hypothesis & A/B Studio',
+    description:
+      'Auto-selected parametric/non-parametric tests, bootstrap CIs, power & BH-FDR',
+  },
+  {
+    id: 'regression',
+    title: 'Driver & Confounding Modeler',
+    description:
+      'Naive vs. adjusted OLS/logit forest plots, VIF diagnostics & residuals',
+  },
+  {
+    id: 'timeseries',
+    title: 'Time-Series Intelligence',
+    description: 'STL decomposition, CUSUM changepoints & prediction intervals',
+  },
+  {
+    id: 'distribution',
+    title: 'Distribution & Outlier Sensitivity',
+    description:
+      'Histogram + KDE + Q-Q diagnostics and interactive trim sensitivity',
+  },
+] as const;
 
 function NavIcon({ id }: { id: NavSection }) {
   if (id === 'dashboard') {
     return (
-      <svg className="h-4 w-4 shrink-0" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+      <svg
+        className="h-4 w-4 shrink-0"
+        viewBox="0 0 20 20"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        aria-hidden="true"
+      >
         <rect x="2.5" y="2.5" width="6" height="6" rx="1.25" />
         <rect x="11.5" y="2.5" width="6" height="6" rx="1.25" />
         <rect x="2.5" y="11.5" width="6" height="6" rx="1.25" />
@@ -173,15 +85,33 @@ function NavIcon({ id }: { id: NavSection }) {
   }
   if (id === 'statlab') {
     return (
-      <svg className="h-4 w-4 shrink-0" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+      <svg
+        className="h-4 w-4 shrink-0"
+        viewBox="0 0 20 20"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        aria-hidden="true"
+      >
         <path d="M3 15.5h14" strokeLinecap="round" />
-        <path d="M5 13c1.5-5 3-7 5-7s3.5 2 5 7" strokeLinecap="round" strokeLinejoin="round" />
+        <path
+          d="M5 13c1.5-5 3-7 5-7s3.5 2 5 7"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
         <circle cx="10" cy="6" r="1.25" fill="currentColor" />
       </svg>
     );
   }
   return (
-    <svg className="h-4 w-4 shrink-0" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+    <svg
+      className="h-4 w-4 shrink-0"
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      aria-hidden="true"
+    >
       <ellipse cx="10" cy="5" rx="6.5" ry="2.25" />
       <path d="M3.5 5v5c0 1.24 2.91 2.25 6.5 2.25s6.5-1.01 6.5-2.25V5" />
       <path d="M3.5 10v5c0 1.24 2.91 2.25 6.5 2.25s6.5-1.01 6.5-2.25v-5" />
@@ -189,36 +119,215 @@ function NavIcon({ id }: { id: NavSection }) {
   );
 }
 
-function badgeClasses(tone: KpiPlaceholder['badgeTone']): string {
-  switch (tone) {
-    case 'signal':
-      return 'bg-signal-subtle text-signal border-signal/20';
-    case 'warning':
-      return 'bg-warning-subtle text-warning border-warning/20';
-    case 'noise':
-    default:
-      return 'bg-noise-subtle text-noise border-border';
-  }
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError';
+}
+
+function errorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  return 'Unexpected error';
 }
 
 export default function App() {
-  const [activeNav, setActiveNav] = useState<NavSection>('dashboard');
-  const [lens, setLens] = useState<LensMode>('traditional');
-  const [healthLabel, setHealthLabel] = useState<string>('Checking connection…');
+  const activeNav = useDashboardStore((s) => s.activeNav);
+  const lens = useDashboardStore((s) => s.lens);
+  const filters = useDashboardStore((s) => s.filters);
+  const statLabPreset = useDashboardStore((s) => s.statLabPreset);
+  const setActiveNav = useDashboardStore((s) => s.setActiveNav);
+  const setDataset = useDashboardStore((s) => s.setDataset);
+  const openStatLabWithPreset = useDashboardStore((s) => s.openStatLabWithPreset);
+  const clearStatLabPreset = useDashboardStore((s) => s.clearStatLabPreset);
+  const hydrateFromUrl = useDashboardStore((s) => s.hydrateFromUrl);
+
   const mocksEnabled = isUsingMocks();
 
+  const [healthLabel, setHealthLabel] = useState<string>('Checking connection…');
+  const [datasets, setDatasets] = useState<Dataset[]>([]);
+  const [filterOptions, setFilterOptions] =
+    useState<FilterOptionsResponse | null>(null);
+  const [loadingOptions, setLoadingOptions] = useState<boolean>(true);
+
+  const [kpisData, setKpisData] = useState<KpisResponse | null>(null);
+  const [kpisLoading, setKpisLoading] = useState<boolean>(true);
+  const [kpisError, setKpisError] = useState<string | null>(null);
+
+  const [chartsState, setChartsState] = useState<Record<ChartId, ChartSlotState>>(
+    createInitialChartsState,
+  );
+
+  const [blindspotsData, setBlindspotsData] =
+    useState<BlindspotsResponse | null>(null);
+  const [blindspotsLoading, setBlindspotsLoading] = useState<boolean>(true);
+  const [blindspotsError, setBlindspotsError] = useState<string | null>(null);
+
+  const [sqlDrawerState, setSqlDrawerState] = useState<{
+    open: boolean;
+    title: string;
+    traces: SqlTraceEntry[];
+  }>({
+    open: false,
+    title: '',
+    traces: [],
+  });
+
+  // Sync browser back/forward history changes (including Stat Lab presets) into zustand store.
+  useEffect(() => {
+    function handlePopState() {
+      hydrateFromUrl(window.location.search);
+    }
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [hydrateFromUrl]);
+
+  // Fetch API health and dataset list once on mount.
   useEffect(() => {
     const controller = new AbortController();
+
     get<HealthResponse>('/api/health', { signal: controller.signal })
       .then((res) => {
         setHealthLabel(`${res.status.toUpperCase()} · ${res.dataset_version}`);
       })
       .catch((err: unknown) => {
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-        setHealthLabel(mocksEnabled ? 'Mock fixture missing' : 'API offline (dev shell)');
+        if (isAbortError(err)) return;
+        setHealthLabel(
+          mocksEnabled ? 'Mock fixture missing' : 'API offline (dev mode)',
+        );
       });
+
+    get<Dataset[]>('/api/datasets', { signal: controller.signal })
+      .then((res) => {
+        setDatasets(res);
+      })
+      .catch((err: unknown) => {
+        if (isAbortError(err)) return;
+        setDatasets([]);
+      });
+
     return () => controller.abort();
   }, [mocksEnabled]);
+
+  // Fetch filter options whenever active dataset changes.
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoadingOptions(true);
+
+    get<FilterOptionsResponse>('/api/dashboard/filter-options', {
+      params: { dataset: filters.dataset },
+      signal: controller.signal,
+    })
+      .then((res) => {
+        setFilterOptions(res);
+        setLoadingOptions(false);
+      })
+      .catch((err: unknown) => {
+        if (isAbortError(err)) return;
+        setFilterOptions(null);
+        setLoadingOptions(false);
+      });
+
+    return () => controller.abort();
+  }, [filters.dataset]);
+
+  // Fetch KPIs and each of the 4 charts independently whenever filters or lens change.
+  // Failed refetches clear stale card data and disable View SQL only on the failed card.
+  useEffect(() => {
+    const controller = new AbortController();
+    const signal = controller.signal;
+
+    setKpisLoading(true);
+    setKpisError(null);
+    setChartsState((prev) => ({
+      trend: { ...prev.trend, loading: true, error: null },
+      channel: { ...prev.channel, loading: true, error: null },
+      campaigns: { ...prev.campaigns, loading: true, error: null },
+      aov: { ...prev.aov, loading: true, error: null },
+    }));
+
+    const kpisBody: KpisRequest = { filters, lens };
+    const chartBody: ChartRequest = { filters, lens };
+
+    post<KpisResponse, KpisRequest>('/api/dashboard/kpis', kpisBody, { signal })
+      .then((res) => {
+        setKpisData(res);
+        setKpisLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (isAbortError(err)) return;
+        setKpisData(null);
+        setKpisError(errorMessage(err));
+        setKpisLoading(false);
+      });
+
+    for (const chartId of CHART_IDS) {
+      post<ChartResponse, ChartRequest>(
+        `/api/dashboard/chart/${chartId}`,
+        chartBody,
+        { signal },
+      )
+        .then((res) => {
+          setChartsState((prev) => ({
+            ...prev,
+            [chartId]: { data: res, loading: false, error: null },
+          }));
+        })
+        .catch((err: unknown) => {
+          if (isAbortError(err)) return;
+          setChartsState((prev) => ({
+            ...prev,
+            [chartId]: { data: null, loading: false, error: errorMessage(err) },
+          }));
+        });
+    }
+
+    return () => controller.abort();
+  }, [filters, lens]);
+
+  // Fetch blindspot audit only when filters change (lens toggle does not refetch).
+  useEffect(() => {
+    const controller = new AbortController();
+    const blindspotsBody: BlindspotsRequest = { filters };
+
+    setBlindspotsData(null);
+    setBlindspotsLoading(true);
+    setBlindspotsError(null);
+
+    post<BlindspotsResponse, BlindspotsRequest>(
+      '/api/dashboard/blindspots',
+      blindspotsBody,
+      { signal: controller.signal },
+    )
+      .then((res) => {
+        setBlindspotsData(res);
+        setBlindspotsLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (isAbortError(err)) return;
+        setBlindspotsData(null);
+        setBlindspotsError(errorMessage(err));
+        setBlindspotsLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [filters]);
+
+  const handleInspectSql = useCallback(
+    (title: string, traces: SqlTraceEntry[]) => {
+      setSqlDrawerState({ open: true, title, traces });
+    },
+    [],
+  );
+
+  const handleCloseSql = useCallback(() => {
+    setSqlDrawerState((prev) => ({ ...prev, open: false }));
+  }, []);
+
+  const allBlindspots = blindspotsData?.blindspots ?? [];
+  const kpiBlindspots = allBlindspots.filter((b) => b.target === 'kpi');
+  const auditSqlDisabled =
+    blindspotsLoading ||
+    Boolean(blindspotsError) ||
+    !blindspotsData ||
+    blindspotsData.sql.length === 0;
 
   return (
     <div className="flex min-h-screen bg-canvas text-ink">
@@ -236,7 +345,7 @@ export default function App() {
               StatLens BI
             </div>
             <div className="truncate text-xs text-ink-muted">
-              Statistical BI Shell
+              Statistical Intelligence
             </div>
           </div>
         </div>
@@ -257,16 +366,50 @@ export default function App() {
                 }`}
               >
                 <NavIcon id={item.id} />
-                <div className="min-w-0">
-                  <div className="text-sm font-medium leading-tight">{item.label}</div>
-                  <div className="truncate text-xs text-ink-muted">{item.description}</div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-medium leading-tight">
+                      {item.label}
+                    </span>
+                    {item.id === 'dashboard' &&
+                      lens === 'statistical' &&
+                      allBlindspots.length > 0 && (
+                        <span className="tabular-nums rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-semibold leading-none text-surface">
+                          {allBlindspots.length}
+                        </span>
+                      )}
+                  </div>
+                  <div className="truncate text-xs text-ink-muted">
+                    {item.description}
+                  </div>
                 </div>
               </button>
             );
           })}
         </nav>
 
-        <div className="border-t border-border p-4">
+        {/* Audit SQL quick action & Data source status */}
+        <div className="space-y-2.5 border-t border-border p-4">
+          {blindspotsError ? (
+            <div className="rounded-md border border-warning/30 bg-warning-subtle px-3 py-2 text-[11px] font-medium text-warning">
+              Audit unavailable
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={auditSqlDisabled}
+              onClick={() =>
+                handleInspectSql('Blindspot Auditor', blindspotsData?.sql ?? [])
+              }
+              className="flex w-full items-center justify-between rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <span>Inspect Audit SQL</span>
+              <span className="tabular-nums rounded-sm bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+                {blindspotsData?.sql.length ?? 0}
+              </span>
+            </button>
+          )}
+
           <div className="rounded-md border border-border bg-surface-subtle p-3">
             <div className="flex items-center justify-between text-xs font-medium text-ink-secondary">
               <span>Data Source</span>
@@ -277,8 +420,8 @@ export default function App() {
             <p className="mt-1 truncate font-mono text-[11px] text-ink-secondary">
               {healthLabel}
             </p>
-            <p className="mt-0.5 text-xs text-ink-muted">
-              W0 scaffold shell · NovaCart schema ready
+            <p className="mt-0.5 text-[11px] text-ink-muted">
+              DuckDB semantic layer
             </p>
           </div>
         </div>
@@ -286,210 +429,93 @@ export default function App() {
 
       {/* Main Content Column */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top Header Slot */}
-        <header className="sticky top-0 z-10 flex min-h-header flex-wrap items-center justify-between gap-4 border-b border-border bg-surface/95 px-6 py-3 backdrop-blur">
-          <div className="flex flex-wrap items-center gap-3">
-            <div>
-              <h1 className="text-base font-semibold tracking-tight text-ink">
-                {activeNav === 'dashboard' && 'Executive BI Dashboard'}
-                {activeNav === 'statlab' && 'Integrated Stat Lab'}
-                {activeNav === 'data' && 'Datasets & CSV Ingestion'}
-              </h1>
-              <p className="text-xs text-ink-muted">
-                Header slot · Dataset switcher &amp; global filter bar attach here
-              </p>
-            </div>
+        <HeaderBar
+          datasets={datasets}
+          filterOptions={filterOptions}
+          isLoadingOptions={loadingOptions}
+        />
 
-            {/* Filter Placeholder Pills */}
-            <div className="hidden items-center gap-2 border-l border-border pl-4 md:flex">
-              {['Dataset: NovaCart', 'Date: 12M', 'Channel: All', 'Region: All'].map(
-                (chip) => (
-                  <span
-                    key={chip}
-                    className="rounded-sm border border-dashed border-border-strong bg-surface-subtle px-2.5 py-1 text-xs text-ink-secondary"
-                  >
-                    {chip}
-                  </span>
-                ),
-              )}
-            </div>
-          </div>
+        {/* Guided Tour Banner Slot (L-TOUR) */}
+        <div data-slot="guided-tour" />
 
-          {/* Lens Toggle Slot */}
-          <div
-            role="group"
-            aria-label="Analysis lens mode"
-            className="inline-flex items-center rounded-md border border-border bg-surface-muted p-0.5"
-          >
-            <button
-              type="button"
-              onClick={() => setLens('traditional')}
-              aria-pressed={lens === 'traditional'}
-              className={`rounded-sm px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                lens === 'traditional'
-                  ? 'bg-surface text-ink shadow-card'
-                  : 'text-ink-secondary hover:text-ink'
-              }`}
-            >
-              Traditional BI
-            </button>
-            <button
-              type="button"
-              onClick={() => setLens('statistical')}
-              aria-pressed={lens === 'statistical'}
-              className={`rounded-sm px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                lens === 'statistical'
-                  ? 'bg-accent text-surface shadow-card'
-                  : 'text-ink-secondary hover:text-ink'
-              }`}
-            >
-              Statistical Lens
-            </button>
-          </div>
-        </header>
-
-        {/* Main Grid Slot */}
         <main className="flex-1 p-6">
           {activeNav === 'dashboard' && (
             <div className="mx-auto max-w-[1440px] space-y-6">
-              {/* 5 KPI Placeholders */}
-              <section aria-label="KPI summary strip">
-                <div className="mb-3 flex items-center justify-between">
-                  <h2 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-                    Key Performance Indicators (Placeholder Strip)
-                  </h2>
-                  <span className="text-xs text-ink-muted">
-                    Mode:{' '}
-                    <span className="font-medium text-ink-secondary">
-                      {lens === 'traditional' ? 'Traditional BI' : 'Statistical Lens'}
-                    </span>
-                  </span>
-                </div>
+              <KpiStrip
+                kpis={kpisData?.kpis ?? []}
+                sql={kpisData?.sql ?? []}
+                blindspots={kpiBlindspots}
+                blindspotsLoading={blindspotsLoading}
+                blindspotsError={blindspotsError}
+                loading={kpisLoading}
+                error={kpisError}
+                onInspectSql={handleInspectSql}
+                onInvestigate={openStatLabWithPreset}
+              />
 
-                <div className="grid grid-cols-1 gap-grid-gap sm:grid-cols-2 lg:grid-cols-5">
-                  {KPI_PLACEHOLDERS.map((kpi) => (
-                    <article
-                      key={kpi.id}
-                      className="rounded-lg border border-border bg-surface p-4 shadow-card"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="text-xs font-medium text-ink-secondary">
-                          {kpi.label}
-                        </span>
-                        <span className="rounded-sm border border-dashed border-border-strong px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-ink-muted">
-                          W0 Slot
-                        </span>
-                      </div>
-
-                      <div className="mt-2 flex items-baseline justify-between gap-2">
-                        <span className="tabular-nums text-kpi font-semibold tracking-tight text-ink">
-                          {kpi.value}
-                        </span>
-                        <span className="tabular-nums text-xs font-medium text-ink-secondary">
-                          {kpi.delta}
-                        </span>
-                      </div>
-
-                      {lens === 'statistical' ? (
-                        <div className="mt-3 space-y-1.5 border-t border-border pt-2.5">
-                          <div className="tabular-nums text-xs text-ink-secondary">
-                            {kpi.lensNote}
-                          </div>
-                          <span
-                            className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${badgeClasses(
-                              kpi.badgeTone,
-                            )}`}
-                          >
-                            {kpi.badgeLabel}
-                          </span>
-                        </div>
-                      ) : (
-                        <div className="mt-3 border-t border-border pt-2.5 text-xs text-ink-muted">
-                          Toggle Statistical Lens for CI &amp; p-value
-                        </div>
-                      )}
-                    </article>
-                  ))}
-                </div>
-              </section>
-
-              {/* 4 Placeholder Chart Cards */}
-              <section aria-label="Dashboard chart grid">
-                <div className="mb-3 flex items-center justify-between">
-                  <h2 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-                    Analytical Views (4 Chart Card Slots)
-                  </h2>
-                  <span className="text-xs text-ink-muted">
-                    Plotly layout helper · displayModeBar disabled
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 gap-grid-gap xl:grid-cols-2">
-                  {CHART_PLACEHOLDERS.map((card) => (
-                    <article
-                      key={card.id}
-                      className="flex flex-col rounded-lg border border-border bg-surface p-card shadow-card"
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <h3 className="text-sm font-semibold text-ink">{card.title}</h3>
-                            {lens === 'statistical' && (
-                              <span className="rounded-full border border-accent/25 bg-accent-subtle px-2 py-0.5 text-[11px] font-medium text-accent-ink">
-                                {card.badgeText}
-                              </span>
-                            )}
-                          </div>
-                          <p className="mt-0.5 text-xs text-ink-muted">{card.subtitle}</p>
-                        </div>
-
-                        <button
-                          type="button"
-                          disabled
-                          title="SQL Inspector wired in L-FE-SHELL"
-                          className="rounded-sm border border-border bg-surface-subtle px-2.5 py-1 text-xs font-medium text-ink-secondary opacity-75"
-                        >
-                          View SQL
-                        </button>
-                      </div>
-
-                      <div className="mt-3 flex-1 rounded-md border border-dashed border-border bg-surface-subtle/60 p-2">
-                        <PlotlyChart
-                          data={card.traces}
-                          heightPx={220}
-                          layout={{
-                            yaxis: { title: { text: card.yAxisTitle } },
-                            showlegend: false,
-                          }}
-                        />
-                      </div>
-                    </article>
-                  ))}
-                </div>
-              </section>
+              <DashboardGrid
+                charts={chartsState}
+                blindspots={allBlindspots}
+                onInspectSql={handleInspectSql}
+                onInvestigate={openStatLabWithPreset}
+              />
             </div>
           )}
 
           {activeNav === 'statlab' && (
-            <div className="mx-auto max-w-[1440px] space-y-4">
+            <div
+              data-slot="statlab-workbench"
+              className="mx-auto max-w-[1440px] space-y-4"
+            >
+              {statLabPreset && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-accent/25 bg-accent-subtle px-4 py-3 text-xs">
+                  <div className="min-w-0">
+                    <span className="font-semibold text-accent-ink">
+                      Handoff preset received ({statLabPreset.module}):
+                    </span>{' '}
+                    <span className="font-mono text-ink-secondary">
+                      {JSON.stringify(statLabPreset.params)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={clearStatLabPreset}
+                    className="rounded-sm border border-accent/25 bg-surface px-2 py-1 font-medium text-accent-ink hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    Clear preset
+                  </button>
+                </div>
+              )}
+
               <div className="rounded-lg border border-border bg-surface p-6 shadow-card">
                 <h2 className="text-sm font-semibold text-ink">
                   Stat Lab Workbench Slot (L-FE-LAB)
                 </h2>
                 <p className="mt-1 text-xs text-ink-muted">
                   Four statistical studios will mount here with Executive Summary and
-                  Statistical Details tabs.
+                  Statistical Details tabs wired to the active filter store.
                 </p>
                 <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                  {STATLAB_MODULES.map((mod) => (
-                    <div
-                      key={mod}
-                      className="rounded-md border border-dashed border-border-strong bg-surface-subtle p-4"
-                    >
-                      <div className="text-sm font-medium text-ink">{mod}</div>
-                      <div className="mt-1 text-xs text-ink-muted">Placeholder slot</div>
-                    </div>
-                  ))}
+                  {STATLAB_MODULES.map((mod) => {
+                    const isTargeted = statLabPreset?.module === mod.id;
+                    return (
+                      <div
+                        key={mod.id}
+                        className={`rounded-md border p-4 ${
+                          isTargeted
+                            ? 'border-accent bg-accent-subtle/60'
+                            : 'border-dashed border-border-strong bg-surface-subtle'
+                        }`}
+                      >
+                        <div className="text-sm font-medium text-ink">
+                          {mod.title}
+                        </div>
+                        <p className="mt-1 text-xs text-ink-muted">
+                          {mod.description}
+                        </p>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             </div>
@@ -499,29 +525,78 @@ export default function App() {
             <div className="mx-auto max-w-[1440px] space-y-4">
               <div className="rounded-lg border border-border bg-surface p-6 shadow-card">
                 <h2 className="text-sm font-semibold text-ink">
-                  Dataset Manager &amp; BYO CSV Slot (L-CSV)
+                  Registered Datasets
                 </h2>
                 <p className="mt-1 text-xs text-ink-muted">
-                  Built-in NovaCart star schema and drag-and-drop CSV profiler will mount here.
+                  Switch active dataset or upload a custom CSV in the BYO CSV slot.
                 </p>
+
                 <div className="mt-4 grid grid-cols-1 gap-grid-gap md:grid-cols-2">
-                  <div className="rounded-md border border-border bg-surface-subtle p-4">
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-medium text-ink">
-                        NovaCart E-Commerce (Built-in)
-                      </span>
-                      <span className="rounded-sm bg-signal-subtle px-2 py-0.5 text-xs font-medium text-signal">
-                        Flagship
-                      </span>
+                  {datasets.map((ds) => {
+                    const isSelected = filters.dataset === ds.id;
+                    return (
+                      <div
+                        key={ds.id}
+                        className={`flex flex-col justify-between rounded-md border p-4 ${
+                          isSelected
+                            ? 'border-accent bg-accent-subtle/40'
+                            : 'border-border bg-surface-subtle'
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-sm font-medium text-ink">
+                              {ds.name}
+                            </span>
+                            <span
+                              className={`rounded-sm px-2 py-0.5 text-[11px] font-medium ${
+                                ds.source === 'builtin'
+                                  ? 'bg-signal-subtle text-signal'
+                                  : 'bg-accent-subtle text-accent-ink'
+                              }`}
+                            >
+                              {ds.source === 'builtin' ? 'Built-in' : 'Upload'}
+                            </span>
+                          </div>
+                          <div className="mt-2 flex flex-wrap gap-1.5">
+                            {Object.entries(ds.row_counts).map(([table, count]) => (
+                              <span
+                                key={table}
+                                className="tabular-nums rounded-sm border border-border bg-surface px-2 py-0.5 font-mono text-[11px] text-ink-secondary"
+                              >
+                                {table}: {count.toLocaleString()}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="mt-3">
+                          <button
+                            type="button"
+                            disabled={isSelected}
+                            onClick={() => {
+                              setDataset(ds.id);
+                              setActiveNav('dashboard');
+                            }}
+                            className="rounded-sm border border-border bg-surface px-2.5 py-1 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink disabled:cursor-default disabled:border-accent/30 disabled:bg-accent-subtle disabled:text-accent-ink"
+                          >
+                            {isSelected ? 'Active dataset' : 'Open in Dashboard'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  <div
+                    data-slot="csv-upload"
+                    className="rounded-md border border-dashed border-border-strong bg-surface-subtle p-4"
+                  >
+                    <div className="text-sm font-medium text-ink">
+                      BYO CSV Upload Slot (L-CSV)
                     </div>
                     <p className="mt-1 text-xs text-ink-muted">
-                      ~60,000 sessions · ~7,500 orders · 5 planted statistical traps
-                    </p>
-                  </div>
-                  <div className="rounded-md border border-dashed border-border-strong bg-surface-subtle p-4">
-                    <div className="text-sm font-medium text-ink">BYO CSV Upload Slot</div>
-                    <p className="mt-1 text-xs text-ink-muted">
-                      Drop CSV ≤ 50 MB for automatic DuckDB profiling &amp; Stat Lab unlock
+                      Drag-and-drop CSV ingestion (≤ 50 MB) with automatic DuckDB
+                      profiling &amp; Stat Lab unlock will mount here.
                     </p>
                   </div>
                 </div>
@@ -530,6 +605,13 @@ export default function App() {
           )}
         </main>
       </div>
+
+      <SqlDrawer
+        open={sqlDrawerState.open}
+        title={sqlDrawerState.title}
+        traces={sqlDrawerState.traces}
+        onClose={handleCloseSql}
+      />
     </div>
   );
 }
