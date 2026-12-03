@@ -1,0 +1,21 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+  }
+
+  body {
+    font-family: var(--sl-font-sans);
+    background-color: rgb(var(--sl-bg-canvas));
+    color: rgb(var(--sl-text-primary));
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
