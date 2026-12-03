@@ -26,7 +26,9 @@ INTERCEPT = "Intercept"
 VIF_LIMIT = 5.0
 MAX_LEVELS = 50
 RESIDUAL_SAMPLE = 500
-PRIOR_STRENGTH_BOUNDS = (1e-2, 1e8)  # bounds on alpha + beta
+PRIOR_STRENGTH_BOUNDS = (1e-2, 1e6)  # bounds on kappa = alpha + beta (DATA_SPEC, T3)
+STIRLING_FROM = 16.0
+LEVERAGE_ONE = 1 - 1e-8
 
 
 @dataclass(frozen=True)
@@ -239,7 +241,7 @@ def _interpret_models(
     adjusted: Coef,
     others: list[Coef],
     alpha: float,
-    robust: bool,
+    covariance: str | None,
     statistics: dict[str, float | None],
     assumptions: list[Assumption],
     formula: str,
@@ -253,8 +255,10 @@ def _interpret_models(
         headline = f"No usable controls: the {term} effect on {outcome} is unadjusted"
         action = "Add controls for likely confounders before acting."
     elif significant and flipped:
-        verb = "lowers" if adjusted.estimate < 0 else "raises"
-        headline = f"The {term} effect reverses: it {verb} {outcome} once {held} are held equal"
+        side = "lower" if adjusted.estimate < 0 else "higher"
+        headline = (
+            f"The {term} effect reverses: it goes with {side} {outcome} once {held} are held equal"
+        )
         action = (
             "Do not decide from the raw comparison. Use the adjusted estimate, and confirm it "
             "with a randomized test before a large change."
@@ -302,9 +306,29 @@ def _interpret_models(
             f"Observational estimate: it adjusts only for the listed controls, not every driver "
             f"of {', '.join(predictors)}."
             + (" Coefficients are log-odds." if family == "logit" else "")
-            + (" Intervals and p-values use HC3 robust standard errors." if robust else "")
+            + (
+                f" Intervals and p-values use {covariance} robust standard errors."
+                if covariance
+                else ""
+            )
         ),
     )
+
+
+def _single_row_terms(design: pd.DataFrame) -> list[str] | None:
+    """Terms that depend on a row with leverage 1, or None when no row has leverage 1.
+
+    Such a row (a level seen only once) is fitted exactly: HC3 divides by 1 - h = 0, which in
+    floating point yields finite nonsense, and any robust error ignores that row's own noise.
+    """
+    matrix = design.to_numpy(dtype=float)
+    leverage = (np.linalg.qr(matrix)[0] ** 2).sum(axis=1)
+    exact = leverage > LEVERAGE_ONE
+    if not exact.any():
+        return None
+    weights = np.linalg.pinv(matrix)  # beta = weights @ y
+    share = np.abs(weights[:, exact]).max(axis=1) / np.linalg.norm(weights, axis=1)
+    return [term for term, used in zip(design.columns, share > 1e-6, strict=True) if used]
 
 
 def naive_vs_adjusted(
@@ -320,7 +344,9 @@ def naive_vs_adjusted(
     """Fit `outcome ~ treatment` and `outcome ~ treatment + controls` on complete rows.
 
     OLS reports R-squared; logit reports AUC. If Breusch-Pagan rejects constant variance on the
-    adjusted OLS model (p < 0.05), both coefficient tables use HC3 robust standard errors.
+    adjusted OLS model (p < 0.05), both coefficient tables use HC3 robust standard errors. When a
+    row has leverage 1, HC3 is undefined: HC1 is used instead, or classical errors if a predictor
+    term depends on that row.
     VIF_j = 1 / (1 - R2_j) is computed on the adjusted design. Constant controls (for example
     after filtering to one tier) are dropped and reported; a constant or perfectly collinear term
     raises InsufficientDataError.
@@ -380,14 +406,34 @@ def naive_vs_adjusted(
     naive_result = _fit(y, naive_design, family)
     result = _fit(y, design, family)
     matrix = design.to_numpy()
-    bp_p, robust_errors, hc3 = math.nan, False, None
+    bp_p, covariance, hc3, single_row = math.nan, None, None, None
+    errors_note = "Classical standard errors are used."
     tables = (naive_result, result)
     if family == "ols":
         bp_p = float(het_breuschpagan(np.asarray(result.resid), matrix)[1])
-        hc3 = tuple(r.get_robustcov_results(cov_type="HC3") for r in tables)
-        # HC3 is undefined when a row has leverage 1 (e.g. a level seen only once).
-        if bp_p < 0.05 and all(np.isfinite(r.bse).all() for r in hc3):
-            robust_errors, tables = True, hc3
+        single_row = _single_row_terms(design)
+        if single_row is None:
+            hc3 = tuple(r.get_robustcov_results(cov_type="HC3") for r in tables)
+            if bp_p < 0.05:
+                covariance, tables = "HC3", hc3
+                errors_note = "Intervals and p-values use HC3 robust standard errors."
+        elif bp_p < 0.05:
+            treated = {c for block in treatment_blocks for c in block.columns}
+            exposed = [term for term in single_row if term in treated]
+            why = "HC3 is undefined because a row has leverage 1 (for example a level seen once)."
+            if exposed:
+                errors_note = (
+                    f"{why} {', '.join(exposed)} depends on that row, so robust errors would "
+                    "understate its uncertainty; classical standard errors are used and are "
+                    "not reliable here."
+                )
+            else:
+                covariance = "HC1"
+                tables = tuple(r.get_robustcov_results(cov_type="HC1") for r in tables)
+                errors_note = (
+                    f"{why} HC1 robust standard errors are used instead. The errors for "
+                    f"{', '.join(single_row)} rest on that single row and are not reliable."
+                )
     naive = _coefficients(tables[0], list(naive_design.columns), alpha)
     adjusted = _coefficients(tables[1], list(design.columns), alpha)
     naive_fit = _model_fit(naive_result, y, family)
@@ -426,12 +472,7 @@ def naive_vs_adjusted(
             assumption(
                 "Homoscedastic residuals",
                 math.isfinite(bp_p) and bp_p >= 0.05,
-                f"Breusch-Pagan {format_p(bp_p)}. "
-                + (
-                    "Intervals and p-values use HC3 robust standard errors."
-                    if robust_errors
-                    else "Classical standard errors are used."
-                ),
+                f"Breusch-Pagan {format_p(bp_p)}. {errors_note}",
             )
         )
         checks.append(
@@ -446,7 +487,7 @@ def naive_vs_adjusted(
             "naive_r2": naive_fit.r2,
             "breusch_pagan_p": bp_p,
             "classical_p_value": float(np.asarray(result.pvalues)[at]),
-            "hc3_p_value": float(np.asarray(hc3[1].pvalues)[at]),
+            "hc3_p_value": None if hc3 is None else float(np.asarray(hc3[1].pvalues)[at]),
         }
     else:
         fitted = np.asarray(result.predict(), dtype=float)
@@ -493,7 +534,7 @@ def naive_vs_adjusted(
             if c.term != primary and any(c.term in b.columns for b in treatment_blocks)
         ],
         alpha=alpha,
-        robust=robust_errors,
+        covariance=covariance,
         statistics=statistics,
         assumptions=checks,
         formula=f"{outcome} ~ {' + '.join([*predictors, *used])}",
@@ -510,7 +551,7 @@ def naive_vs_adjusted(
         residuals=ResidualSample(fitted[sample].tolist(), residuals[sample].tolist()),
         n_dropped=n_dropped,
         dropped_controls=dropped,
-        robust_errors=robust_errors,
+        robust_errors=covariance is not None,
         interpretation=interpretation,
     )
 
@@ -645,20 +686,49 @@ def kitagawa_decomposition(
 # --- Empirical Bayes shrinkage --------------------------------------------------------------
 
 
-def _fit_beta_prior(k: np.ndarray, n: np.ndarray) -> tuple[float, float]:
-    """Maximize the Beta-Binomial marginal likelihood over mean mu and strength M = a + b.
+def _stirling_tail(z):
+    """ln Gamma(z) - (z - 1/2) ln z + z - ln(2 pi) / 2, accurate to 1e-13 for z >= 16."""
+    w = 1 / (z * z)
+    return (1 / 12 - w * (1 / 360 - w * (1 / 1260 - w / 1680))) / z
 
-    log L = sum [ln B(k + a, n - k + b) - ln B(a, b)] + constant.
+
+def _log_rising_excess(x: float, m: np.ndarray) -> np.ndarray:
+    """sum_{i<m} ln(1 + i/x) = ln Gamma(x + m) - ln Gamma(x) - m ln x, for each count in m.
+
+    For large x the two log-gamma values agree in almost every digit, so their difference is taken
+    analytically with Stirling's series instead. Memory does not grow with the counts.
     """
+    if x < STIRLING_FROM:
+        return special.gammaln(x + m) - special.gammaln(x) - m * math.log(x)
+    return (x + m - 0.5) * np.log1p(m / x) - m + _stirling_tail(x + m) - _stirling_tail(x)
+
+
+def _fit_beta_prior(k: np.ndarray, n: np.ndarray) -> tuple[float, float]:
+    """Maximize the Beta-Binomial marginal likelihood over mean mu and strength kappa = a + b.
+
+    With g(x, m) = sum_{i<m} ln(1 + i/x), one group's log-likelihood is, up to a constant,
+    k ln mu + (n - k) ln(1 - mu) + g(a, k) + g(b, n - k) - g(kappa, n). The ln kappa terms cancel
+    exactly, so nothing large is subtracted when kappa is large.
+    """
+    successes, failures = k.sum(), (n - k).sum()
+    pooled = successes / n.sum()
 
     def negative_log_likelihood(theta: np.ndarray) -> float:
-        mu, strength = special.expit(theta[0]), math.exp(theta[1])
-        a, b = mu * strength, (1 - mu) * strength
-        return -float(np.sum(special.betaln(k + a, n - k + b) - special.betaln(a, b)))
+        mu, rest = special.expit(theta[0]), special.expit(-theta[0])
+        strength = math.exp(theta[1])
+        spread = (
+            _log_rising_excess(mu * strength, k)
+            + _log_rising_excess(rest * strength, n - k)
+            - _log_rising_excess(strength, n)
+        )
+        # Measured from the pooled binomial fit, so the objective stays small and precise.
+        centre = successes * (special.log_expit(theta[0]) - math.log(pooled)) + failures * (
+            special.log_expit(-theta[0]) - math.log1p(-pooled)
+        )
+        return -float(centre + np.sum(spread))
 
-    pooled = k.sum() / n.sum()
     bounds = [(-20.0, 20.0), tuple(math.log(v) for v in PRIOR_STRENGTH_BOUNDS)]
-    # The likelihood can be flat in M, so start from several strengths and keep the best.
+    # The likelihood can be flat in kappa, so start from several strengths and keep the best.
     fits = [
         optimize.minimize(
             negative_log_likelihood,
@@ -667,7 +737,7 @@ def _fit_beta_prior(k: np.ndarray, n: np.ndarray) -> tuple[float, float]:
             bounds=bounds,
             options={"xatol": 1e-9, "fatol": 1e-11, "maxiter": 4000},
         )
-        for start in (2.0, 50.0, 2000.0, 1e6)
+        for start in (2.0, 50.0, 2000.0, 1e5)
     ]
     best = min(fits, key=lambda f: f.fun)
     mu, strength = special.expit(best.x[0]), math.exp(best.x[1])
@@ -695,10 +765,11 @@ def eb_beta_binomial_shrink(
 ) -> ShrinkageResult:
     """Shrink group rates toward the pooled rate with an empirical Bayes Beta-Binomial model.
 
-    With a Beta(a, b) prior fitted by marginal maximum likelihood, the posterior mean is
-    (k + a) / (n + a + b). Each group is also tested against the pooled rate (sum k / sum n) with
-    a two-sided exact binomial test, adjusted by Benjamini-Hochberg at `fdr_q`. Funnel limits are
-    the normal approximation around the pooled rate.
+    With a Beta(a, b) prior fitted by marginal maximum likelihood, a + b bounded to
+    `PRIOR_STRENGTH_BOUNDS`, the posterior mean is (k + a) / (n + a + b). Each group is also
+    tested against the pooled rate (sum k / sum n) with a two-sided exact binomial test, adjusted
+    by Benjamini-Hochberg at `fdr_q`. Funnel limits are the normal approximation around the
+    pooled rate.
     """
     k, n = to_float_array(successes, "successes"), to_float_array(trials, "trials")
     if k.size != n.size:
@@ -759,6 +830,10 @@ def eb_beta_binomial_shrink(
         if fdr.n_rejected == 0
         else f"{fdr.n_rejected} of {k.size} groups differ from the average after correction"
     )
+    capped = a + b >= 0.999 * PRIOR_STRENGTH_BOUNDS[1]
+    strength_note = f"Prior strength is equivalent to {a + b:,.0f} trials" + (
+        ", the upper limit of the fit." if capped else "."
+    )
     interpretation = build_interpretation(
         headline=headline,
         takeaway=(
@@ -791,8 +866,7 @@ def eb_beta_binomial_shrink(
             assumption(
                 "Between-group variation detected",
                 homogeneity_p < 0.05,
-                f"Chi-square test of one common rate, {format_p(homogeneity_p)}. "
-                f"Prior strength is equivalent to {a + b:,.0f} trials.",
+                f"Chi-square test of one common rate, {format_p(homogeneity_p)}. {strength_note}",
             ),
             assumption(
                 "At least 10 groups to estimate the prior",

@@ -206,3 +206,22 @@ def test_qq_verdict_sees_beyond_the_plotted_quantiles():
 def test_outlier_headline_names_the_fence_checked():
     result = iqr_outliers([-1000, 10, 11, 12, 13, 14, 15])
     assert headline(result) == "No observations lie beyond the upper fence"
+
+
+def test_a_zero_mean_that_trimming_moves_is_not_called_stable():
+    result = trim_sensitivity([-1.0] * 99 + [99.0])
+    assert result.points[0].mean == 0 and result.points[-1].mean == -1
+    assert result.max_change_pct is None
+    assert "depends heavily" in result.interpretation.executive.headline
+    assert "0.10 standard deviations" in result.interpretation.executive.takeaway
+    symmetric = trim_sensitivity(np.arange(-50.0, 51.0))
+    assert symmetric.max_change_pct is None
+    assert "stable" in symmetric.interpretation.executive.headline
+
+
+def test_skew_with_equal_mean_and_median_claims_no_direction():
+    result = describe([-1.0] * 20 + [0.0] * 50 + [20.0])
+    assert result.summary.mean == result.summary.median == 0 and result.summary.skew > 5
+    headline = result.interpretation.executive.headline
+    assert "strongly skewed" in headline
+    assert "understates" not in headline and "overstates" not in headline

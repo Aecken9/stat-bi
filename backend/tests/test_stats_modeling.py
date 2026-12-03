@@ -10,7 +10,12 @@ from scipy import optimize, stats
 
 from app.schemas import RegressionResponse
 from app.services import InsufficientDataError
-from app.services.modeling import eb_beta_binomial_shrink, kitagawa_decomposition, naive_vs_adjusted
+from app.services.modeling import (
+    _log_rising_excess,
+    eb_beta_binomial_shrink,
+    kitagawa_decomposition,
+    naive_vs_adjusted,
+)
 
 
 def promo_frame(n: int = 4000, seed: int = 11) -> pd.DataFrame:
@@ -54,7 +59,8 @@ def test_ols_reveals_the_confounded_promo():
     )
     assert all(v.vif < 5 for v in result.vif) and len(result.vif) == 4
     assert result.primary_term == "promo"
-    assert "reverses" in result.interpretation.executive.headline
+    headline = result.interpretation.executive.headline
+    assert "reverses: it goes with lower net_margin" in headline
     assert len(result.residuals.fitted) == len(result.residuals.resid) == 500
     stats_ = result.interpretation.details.statistics
     assert stats_["hc3_p_value"] < 0.001 and 0 <= stats_["breusch_pagan_p"] <= 1
@@ -358,13 +364,18 @@ def test_object_columns_holding_integers_stay_numeric():
     assert [c.term for c in result.adjusted] == ["Intercept", "promo", "tenure_days"]
 
 
-def test_eb_detects_small_spread_in_very_large_groups():
+@pytest.mark.parametrize(
+    ("half_width", "low", "high"),
+    [(165e-5, 5e4, 2e5), (25e-5, 0.999e6, 1.000001e6)],  # inside the bounds; beyond the cap
+)
+def test_eb_detects_small_spread_in_very_large_groups(half_width, low, high):
     trials = np.full(20, 10_000_000)
-    successes = np.random.default_rng(1).binomial(trials, 0.1 + np.linspace(-25e-5, 25e-5, 20))
+    rates = 0.1 + np.linspace(-half_width, half_width, 20)
+    successes = np.random.default_rng(1).binomial(trials, rates)
     result = eb_beta_binomial_shrink(successes, trials)
     checks = {a.name: a.passed for a in result.interpretation.details.assumptions}
     assert result.n_significant > 0 and checks["Between-group variation detected"]
-    assert 1e6 < result.prior_alpha + result.prior_beta < 1e7
+    assert low < result.prior_alpha + result.prior_beta < high
 
 
 def test_eb_noise_only_groups_report_no_variation():
@@ -396,3 +407,100 @@ def test_kitagawa_ignores_a_segment_empty_in_both_periods():
     )
     assert result.simpson_detected
     assert result.interpretation.details.assumptions[0].passed
+
+
+# --- Beta-binomial fit: bounded strength, cancellation-safe likelihood (DATA_SPEC T3) -------
+
+
+@pytest.mark.parametrize("x", [2e-11, 0.003, 5.0, 15.99, 16.0, 1e3, 1.3e5, 1e6])
+def test_log_rising_excess_matches_exact_summation(x):
+    counts = np.array([0, 1, 2, 50, 5000])
+    exact = [math.fsum(math.log1p(i / x) for i in range(m)) for m in counts]
+    assert _log_rising_excess(x, counts) == pytest.approx(exact, rel=1e-11, abs=2e-11)
+
+
+def test_eb_underdispersed_campaigns_hit_the_cap_with_a_stable_rank():
+    n = np.array(N)
+    k = np.round(0.13 * n).astype(int)
+    k[[2, 4, 7, 9, 11, 14]] += 2  # six large campaigns slightly above, far inside binomial noise
+    k[0] = 3  # 3/18: the highest raw rate
+    result = eb_beta_binomial_shrink(k, n)
+    checks = {a.name: a for a in result.interpretation.details.assumptions}
+    assert not checks["Between-group variation detected"].passed
+    assert result.interpretation.details.statistics["homogeneity_p_value"] > 0.99
+    strength = result.prior_alpha + result.prior_beta
+    assert strength == pytest.approx(1e6, rel=1e-4) and strength <= 1e6 * (1 + 1e-9)
+    assert "upper limit" in checks["Between-group variation detected"].note
+
+    # Independent reference: the likelihood as exact sums of logs, with kappa fixed at the cap.
+    def nll(mu):
+        return -math.fsum(
+            term
+            for ki, ni in zip(k.tolist(), n.tolist(), strict=True)
+            for term in (
+                *(math.log(mu + i / 1e6) for i in range(ki)),
+                *(math.log(1 - mu + i / 1e6) for i in range(ni - ki)),
+                *(-math.log1p(i / 1e6) for i in range(ni)),
+            )
+        )
+
+    mu = optimize.minimize_scalar(
+        nll, bounds=(0.1, 0.17), method="bounded", options={"xatol": 1e-12}
+    ).x
+    expected = (mu * 1e6 + k) / (1e6 + n)
+    expected_rank = 1 + int((expected > expected[0]).sum())
+    top = result.rows[0]
+    assert top.raw_rank == 1 and top.shrunk_rank == expected_rank == 7
+    assert [r.shrunk_pct for r in result.rows] == pytest.approx(100 * expected, abs=1e-5)
+
+    order = np.random.default_rng(4).permutation(len(n))
+    shuffled = eb_beta_binomial_shrink(k[order], n[order])
+    assert [r.shrunk_rank for r in shuffled.rows] == [result.rows[i].shrunk_rank for i in order]
+
+
+# --- Rows with leverage 1 -------------------------------------------------------------------
+
+
+def leverage_frame() -> pd.DataFrame:
+    """Heteroskedastic outcome, and a control level `once` that a single row holds."""
+    rng = np.random.default_rng(3)
+    x = np.r_[np.zeros(300), np.ones(60)]
+    y = np.r_[rng.normal(0, 1, 300), rng.normal(0, 8, 60)]
+    c = np.array(["a", "b"] * 180, dtype=object)
+    c[7], y[7] = "once", 1e6
+    return pd.DataFrame({"y": y, "x": x, "c": c})
+
+
+def test_leverage_one_control_row_uses_hc1_not_a_garbage_hc3():
+    df = leverage_frame()
+    result = naive_vs_adjusted(df, "y", "x", ["c"])
+    reference = smf.ols("y ~ x + c", data=df).fit(cov_type="HC1", use_t=True)
+    adjusted = {c.term: c for c in result.adjusted}
+    assert result.robust_errors
+    for term, name in (("x", "x"), ("c[b]", "c[T.b]")):
+        assert (adjusted[term].ci_low, adjusted[term].ci_high) == pytest.approx(
+            tuple(reference.conf_int().loc[name])
+        )
+    # The float64 HC3 interval for the single-row level was millions of times too wide.
+    assert adjusted["c[once]"].ci_high - adjusted["c[once]"].ci_low < 10
+    details = result.interpretation.details
+    note = next(a.note for a in details.assumptions if a.name == "Homoscedastic residuals")
+    assert "leverage 1" in note and "HC1" in note and "c[once]" in note
+    assert "HC1" in details.notes and "HC3" not in details.notes
+    assert "hc3_p_value" not in details.statistics
+
+
+def test_leverage_one_predictor_row_keeps_classical_errors():
+    df = leverage_frame()
+    df["treated"] = 0.0
+    df.loc[11, "treated"] = 1.0
+    result = naive_vs_adjusted(df.drop(index=7), "y", "treated", ["x"])
+    reference = smf.ols("y ~ treated + x", data=df.drop(index=7)).fit()
+    assert not result.robust_errors
+    assert result.adjusted[1].p_value == pytest.approx(reference.pvalues["treated"])
+    note = next(
+        a.note
+        for a in result.interpretation.details.assumptions
+        if a.name == "Homoscedastic residuals"
+    )
+    assert "treated depends on that row" in note and "classical" in note

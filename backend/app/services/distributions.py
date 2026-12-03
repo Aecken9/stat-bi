@@ -3,6 +3,7 @@
 Missing values are dropped. Trimmed means cut the given percent from *each* tail (API.md).
 """
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -17,6 +18,7 @@ from app.services.interpret import assumption, build_interpretation, format_numb
 MIN_N = 3
 MIN_SHAPE_N = 30  # below this, a calm skewness value says little about the shape
 SKEWED = 1.0  # |skewness| above this: report the median next to the mean
+ZERO_MEAN_SHIFT_SD = 0.05  # with a zero mean, a trimming shift above this many SDs is material
 
 
 @dataclass(frozen=True)
@@ -113,8 +115,11 @@ def describe(x: Sequence[float], trim_pct: float = 5.0) -> Description:
         headline = "Every observation has the same value"
         action = "Check the metric and filters; there is no spread to analyse."
     elif skewed:
-        side = "overstates" if summary.mean > summary.median else "understates"
-        headline = f"The mean {side} a typical value"
+        if math.isclose(summary.mean, summary.median, rel_tol=1e-9, abs_tol=1e-9 * sd):
+            headline = "The distribution is strongly skewed, though mean and median agree"
+        else:
+            side = "overstates" if summary.mean > summary.median else "understates"
+            headline = f"The mean {side} a typical value"
         action = "Report the median or a trimmed mean next to the mean, and inspect the tail."
     elif values.size < MIN_SHAPE_N:
         headline = "Too few observations to judge the shape of the distribution"
@@ -170,9 +175,15 @@ def trim_sensitivity(
         for p in trim_pcts
     ]
     base = float(values.mean())
+    sd = float(values.std(ddof=1))
     heaviest = max(points, key=lambda point: point.trim_pct)
-    change = None if base == 0 else 100 * (heaviest.mean - base) / abs(base)
-    sensitive = change is not None and abs(change) > 10
+    # A mean that is zero up to rounding has no meaningful percent change.
+    zero_mean = abs(base) <= 1e-12 * float(np.abs(values).max())
+    change = None if zero_mean else 100 * (heaviest.mean - base) / abs(base)
+    if change is None:
+        sensitive = abs(heaviest.mean - base) > ZERO_MEAN_SHIFT_SD * sd
+    else:
+        sensitive = abs(change) > 10
     untested = heaviest.trim_pct > 0 and int(heaviest.trim_pct / 100 * values.size) == 0
     if untested:
         headline = "Too few observations for trimming to remove any value"
@@ -188,7 +199,12 @@ def trim_sensitivity(
         takeaway=(
             f"The mean is {format_number(base)}; trimming {heaviest.trim_pct:g}% from each tail "
             f"gives {format_number(heaviest.mean)}"
-            + ("." if change is None else f" ({change:+.1f}%).")
+            + (
+                f" (no percent change from a zero mean; the shift is "
+                f"{0.0 if sd == 0 else abs(heaviest.mean - base) / sd:.2f} standard deviations)."
+                if change is None
+                else f" ({change:+.1f}%)."
+            )
         ),
         action=action,
         test="Trimmed-mean sensitivity",

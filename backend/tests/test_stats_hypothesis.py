@@ -379,3 +379,33 @@ def test_no_successes_anywhere_does_not_claim_a_zero_width_interval():
     assert (result.ci_low, result.ci_high) == pytest.approx((-wilson_high, wilson_high))
     assert "Newcombe interval" in result.interpretation.executive.takeaway
     assert "Fisher" in result.as_api_result()["reason"]
+
+
+def test_notes_name_the_interval_that_was_used():
+    fallback = compare_two_groups([0] * 40, [0] * 50).interpretation.details.notes
+    assert "Newcombe" in fallback and "bootstrap interval" not in fallback
+    assert "percentile bootstrap" not in fallback
+    usual = compare_two_groups(binary(50, 500), binary(70, 500)).interpretation.details.notes
+    assert usual.startswith("The interval for the difference is a seeded percentile bootstrap and")
+
+
+@pytest.mark.parametrize("alpha", [0.8, 0.9])
+@pytest.mark.parametrize("kind", ["two_proportion", "mannwhitney", "welch"])
+def test_no_detectable_effect_when_alpha_reaches_the_target_power(kind, alpha):
+    if kind == "two_proportion":
+        a, b = binary(200, 1000), binary(230, 1000)
+    else:
+        a, b = standardized(60, 1), standardized(60, 2) + 0.2
+    result = compare_two_groups(a, b, kind, alpha=alpha, n_boot=200)
+    assert result.mde is None and result.power is not None
+    assert "could reliably detect" not in result.interpretation.executive.action
+
+
+@pytest.mark.parametrize("bad", [math.inf, -math.inf])
+def test_infinities_are_rejected_not_treated_as_missing(bad):
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        bh_fdr([0.01, bad])
+    with pytest.raises(ValueError, match="whole numbers"):
+        wilson_ci(1, bad)
+    with pytest.raises(ValueError, match="whole numbers"):
+        wilson_ci(bad, 10)

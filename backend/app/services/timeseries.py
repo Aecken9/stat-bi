@@ -328,6 +328,8 @@ def cusum_changepoints(
     data = data.dropna()
     if len(data) < 2 * min_segment:
         raise InsufficientDataError(f"changepoint detection needs {2 * min_segment} periods")
+    if block_length >= len(data):
+        raise ValueError("block_length must be shorter than the series, or nothing is permuted")
     values = data.to_numpy()
     differences = np.diff(values)
     noise_sd = float(
@@ -347,8 +349,15 @@ def cusum_changepoints(
     while queue and not flat:
         start, stop = queue.pop(0)
         segment = values[start:stop]
-        if segment.size < 2 * min_segment or np.ptp(segment) == 0:
+        if segment.size < 2 * min_segment or segment.size <= block_length or np.ptp(segment) == 0:
             continue
+        if len(found) >= max_changepoints:
+            # Only cutting a break off an end can still change the result: skip other segments.
+            free = 1 + int(np.argmax(np.abs(_cusum(segment))[:-1]))
+            ends_low = start == low and free < min_segment
+            ends_high = stop == high and free > segment.size - min_segment
+            if not (ends_low or ends_high):
+                continue
         split, free, pinned, p = _test_split(segment, min_segment, block_length, n_perm, rng)
         shift = segment[split:].mean() - segment[:split].mean()
         if pinned and p <= max(alpha, EDGE_ALPHA):
@@ -617,6 +626,8 @@ def analyze_timeseries(
     """
     if freq not in FREQUENCIES:
         raise ValueError("freq must be 'D' or 'W'")
+    if horizon < 1:  # checked here because short series never reach `forecast`
+        raise ValueError("horizon must be at least 1")
     period, season, block, min_segment = FREQUENCIES[freq]
     data, step, _ = _regular(series)
     expected = pd.Timedelta(days=1 if freq == "D" else 7)
@@ -662,7 +673,10 @@ def analyze_timeseries(
         points = ahead.points
         takeaway += f" {ahead.interpretation.executive.takeaway}"
         checks += ahead.interpretation.details.assumptions
-        statistics |= ahead.interpretation.details.statistics
+        ahead_statistics = dict(ahead.interpretation.details.statistics)
+        if "resid_sd" in ahead_statistics:  # `resid_sd` stays the STL residual spread
+            ahead_statistics["forecast_resid_sd"] = ahead_statistics.pop("resid_sd")
+        statistics |= ahead_statistics
         tests.append(ahead.interpretation.details.test)
         notes.append(ahead.interpretation.details.notes)
     else:

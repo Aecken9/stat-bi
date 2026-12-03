@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 import numpy as np
+import pandas as pd
 from scipy import optimize, stats
 from statsmodels.stats.power import NormalIndPower
 
@@ -186,7 +187,8 @@ def _check_alpha(alpha: float, name: str = "alpha") -> None:
 def wilson_ci(successes: int, trials: int, alpha: float = 0.05) -> WilsonInterval:
     """Wilson score confidence interval for a proportion (formula in `wilson_bounds`)."""
     _check_alpha(alpha)
-    if trials != int(trials) or successes != int(successes):
+    finite = math.isfinite(trials) and math.isfinite(successes)
+    if not finite or trials != int(trials) or successes != int(successes):
         raise ValueError("successes and trials must be whole numbers")
     if trials < 1:
         raise InsufficientDataError("a proportion needs at least one trial")
@@ -227,6 +229,8 @@ def bh_fdr(p_values: Sequence[float], q: float = 0.05) -> FdrResult:
     rejected when its q-value is at most `q`.
     """
     _check_alpha(q, "q")
+    if pd.Series(p_values).isin([np.inf, -np.inf]).any():
+        raise ValueError("p-values must lie between 0 and 1")
     p = to_float_array(p_values, "p_values")
     present = ~np.isnan(p)
     if not present.any():
@@ -378,7 +382,11 @@ def _noncentral_power(shift: float, alpha: float) -> float:
 
 
 def _detectable_shift(alpha: float) -> float:
-    """z_(1-alpha/2) + z_power: the standardized mean shift detectable with TARGET_POWER."""
+    """z_(1-alpha/2) + z_power: the standardized mean shift detectable with TARGET_POWER.
+
+    Meaningless when alpha >= TARGET_POWER, where a test with no effect already reaches the
+    target; callers report no MDE then.
+    """
     return float(stats.norm.isf(alpha / 2) + stats.norm.ppf(TARGET_POWER))
 
 
@@ -392,7 +400,7 @@ def _proportion_power(
     h_mde = _detectable_shift(alpha) / math.sqrt(n_a * n_b / (n_a + n_b))
     direction = 1 if h >= 0 else -1
     mde = None
-    for sign in (direction, -direction):
+    for sign in (direction, -direction) if alpha < TARGET_POWER else ():
         target = phi_a + sign * h_mde
         if 0 <= target <= math.pi:
             mde = 100 * abs(math.sin(target / 2) ** 2 - p_a)
@@ -462,7 +470,8 @@ def _rank_power(
         return None, None
     scale = math.sqrt(12 * a.size * b.size / spread)
     needed = 2 * _detectable_shift(alpha) / scale
-    return _noncentral_power((effect / 2) * scale, alpha), needed if needed <= 1 else None
+    reachable = alpha < TARGET_POWER and needed <= 1
+    return _noncentral_power((effect / 2) * scale, alpha), needed if reachable else None
 
 
 def _median_interval(group: np.ndarray, alpha: float) -> tuple[float | None, float | None]:
@@ -659,9 +668,14 @@ def _interpret_comparison(
         statistics=statistics,
         assumptions=assumptions,
         notes=(
-            "The interval for the difference is a seeded percentile bootstrap and can disagree "
-            "slightly with the p-value near the threshold. Observed power restates the p-value; "
-            "use the minimum detectable effect (80% power) for planning."
+            (
+                "The interval for the difference is a seeded percentile bootstrap and"
+                if interval_kind == "bootstrap"
+                else "Every bootstrap draw was identical, so the interval for the difference is "
+                "Newcombe's, built from Wilson intervals. It"
+            )
+            + " can disagree slightly with the p-value near the threshold. Observed power "
+            "restates the p-value; use the minimum detectable effect (80% power) for planning."
             + (
                 " Mann-Whitney tests whether one group tends to be larger; power and the minimum "
                 "detectable effect use Noether's approximation."

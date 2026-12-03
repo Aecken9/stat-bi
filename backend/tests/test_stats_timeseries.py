@@ -8,7 +8,7 @@ import pytest
 from statsmodels.tsa.seasonal import STL
 
 from app.schemas import TimeseriesResponse
-from app.services import InsufficientDataError
+from app.services import InsufficientDataError, timeseries
 from app.services.timeseries import (
     analyze_timeseries,
     cusum_changepoints,
@@ -355,3 +355,59 @@ def test_analyze_timeseries_weekly_settings():
         analyze_timeseries(daily(values), "W")
     with pytest.raises(ValueError, match="freq"):
         analyze_timeseries(daily(values), "M")
+
+
+def test_horizon_is_validated_even_when_too_short_to_forecast():
+    series = daily(np.arange(9.0), freq="7D")
+    assert analyze_timeseries(series, "W").forecast == []
+    with pytest.raises(ValueError, match="horizon"):
+        analyze_timeseries(series, "W", horizon=0)
+
+
+def test_forecast_spread_does_not_overwrite_the_stl_residual_spread():
+    series = latency()
+    statistics = analyze_timeseries(series).interpretation.details.statistics
+    stl = stl_decompose(series).interpretation.details.statistics
+    ahead = forecast(series).resid_sd
+    assert statistics["resid_sd"] == pytest.approx(stl["resid_sd"])
+    assert statistics["forecast_resid_sd"] == pytest.approx(ahead)
+    assert statistics["resid_sd"] != pytest.approx(ahead, rel=1e-3)
+
+
+def test_changepoint_search_stops_splitting_at_the_limit(monkeypatch):
+    calls = []
+    original = timeseries._test_split
+
+    def counted(values, *args):
+        calls.append(values.size)
+        return original(values, *args)
+
+    monkeypatch.setattr(timeseries, "_test_split", counted)
+    rng = np.random.default_rng(9)
+    steps = np.repeat([0.0, 100.0, 300.0], [60, 60, 120]) + rng.normal(0, 5, 240)
+    result = cusum_changepoints(daily(steps), max_changepoints=1, n_perm=199)
+    assert len(result.changepoints) == 1
+    assert calls == [240]
+
+
+def test_a_block_as_long_as_the_series_is_rejected():
+    with pytest.raises(ValueError, match="block_length"):
+        cusum_changepoints(daily(np.arange(40.0)), block_length=40)
+
+
+@pytest.mark.parametrize(("step", "seed"), [(170.0, 2), (123.0, 5), (250.0, 8), (0.0, 13)])
+def test_stl_and_cusum_dating_follow_the_data_spec_reading_of_t6(step, seed):
+    """DATA_SPEC T6: STL(period=7, robust=False), seasonal window 7; CUSUM on its residuals dates
+    the new level from the day after |S_t| peaks."""
+    series = latency(step, seed)
+    reference = STL(series.to_numpy(), period=7, seasonal=7, robust=False).fit()
+    path = np.cumsum(reference.resid - reference.resid.mean())
+    expected = series.index[int(np.argmax(np.abs(path))) + 1]
+    stl = stl_decompose(series)
+    assert (stl.period, stl.seasonal_window, stl.robust) == (7, 7, False)
+    assert stl.resid.to_numpy() == pytest.approx(reference.resid, abs=1e-9)
+    assert cusum_changepoints(stl.resid).peak_date == expected
+    if step:
+        assert abs((expected - series.index[STEP_AT]).days) <= 7
+        (shift,) = analyze_timeseries(series).changepoints
+        assert shift.date == expected.date()
