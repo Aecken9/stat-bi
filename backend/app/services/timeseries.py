@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 from statsmodels.stats.diagnostic import acorr_ljungbox
 from statsmodels.tsa.exponential_smoothing.ets import ETSModel
 from statsmodels.tsa.seasonal import STL
@@ -20,6 +21,10 @@ from app.services.interpret import assumption, build_interpretation, format_numb
 
 MAX_MISSING_SHARE = 0.2
 MIN_FORECAST_N = 10
+RELIABLE_FORECAST_N = 30
+SEASONAL_ALPHA = 0.01
+MAX_AUTOCORRELATION = 0.5
+EDGE_ALPHA = 0.05  # a break too close to an end is only ever reported as "possible"
 
 
 @dataclass(frozen=True)
@@ -120,6 +125,24 @@ def _strength(component: np.ndarray, resid: np.ndarray) -> float:
     return 0.0 if total <= 1e-20 else float(max(0.0, 1 - np.var(resid) / total))
 
 
+def _seasonality_p(values: np.ndarray, period: int) -> float | None:
+    """Kruskal-Wallis test of the position-in-cycle effect after a centred moving average.
+
+    STL's own seasonal component absorbs noise, so its strength alone cannot show that a pattern
+    exists. None with fewer than four cycles.
+    """
+    if values.size < 4 * period:
+        return None
+    weights = np.ones(period) if period % 2 else np.r_[0.5, np.ones(period - 1), 0.5]
+    offset = weights.size // 2
+    average = np.convolve(values, weights / period, mode="valid")
+    detrended = values[offset : offset + average.size] - average
+    if np.ptp(detrended) <= 1e-9 * max(float(np.abs(values).max()), 1.0):
+        return 1.0
+    phase = (np.arange(average.size) + offset) % period
+    return float(stats.kruskal(*(detrended[phase == i] for i in range(period))).pvalue)
+
+
 def stl_decompose(
     series: pd.Series, period: int = 7, *, seasonal: int = 7, robust: bool = False
 ) -> StlResult:
@@ -151,24 +174,28 @@ def stl_decompose(
     trend_strength = _strength(trend, resid)
     spread = 1.4826 * float(np.median(np.abs(resid - np.median(resid))))
     n_unusual = int((np.abs(resid) > 4 * spread).sum()) if spread > 0 else 0
-    pattern = (
-        "a strong"
-        if seasonal_strength > 0.6
-        else "a moderate"
-        if seasonal_strength > 0.3
-        else "a weak"
-    )
+    seasonal_p = _seasonality_p(values, period)
+    if seasonal_p is None:
+        headline = f"Too few cycles to confirm a repeating {period}-period pattern"
+    elif seasonal_p >= SEASONAL_ALPHA:
+        headline = f"No clear repeating {period}-period pattern"
+    else:
+        strong, moderate = seasonal_strength > 0.6, seasonal_strength > 0.3
+        size = "strong" if strong else "moderate" if moderate else "weak"
+        headline = f"The series has a {size} repeating {period}-period pattern"
     interpretation = build_interpretation(
-        headline=f"The series has {pattern} repeating {period}-period pattern",
+        headline=headline,
         takeaway=(
-            f"After removing it, the underlying trend runs from {format_number(trend[0])} to "
-            f"{format_number(trend[-1])}. {n_unusual} periods deviate unusually from the pattern."
+            f"The underlying trend runs from {format_number(trend[0])} to "
+            f"{format_number(trend[-1])}. {n_unusual} periods deviate unusually from trend plus "
+            "seasonal pattern."
         ),
-        action="Compare periods on the trend or seasonally adjusted values, not raw readings.",
+        action="Compare periods on the trend or seasonally adjusted values, not single readings.",
         test=f"STL (period {period}, seasonal window {seasonal}, "
         f"{'robust' if robust else 'non-robust'})",
         statistics={
             "seasonal_strength": seasonal_strength,
+            "seasonal_p_value": seasonal_p,
             "trend_strength": trend_strength,
             "resid_sd": float(np.std(resid, ddof=1)),
             "n": len(points),
@@ -208,24 +235,30 @@ def _cusum(values: np.ndarray) -> np.ndarray:
 
 def _test_split(
     values: np.ndarray, margin: int, block: int, n_perm: int, rng: np.random.Generator
-) -> tuple[int, float]:
-    """CUSUM split of one segment and its block-permutation p-value.
+) -> tuple[int, int, bool, float]:
+    """CUSUM split of one segment, its unrestricted peak, whether it is pinned, and a p-value.
 
     The split is the index (first point of the new level) maximizing |S_k|, at least `margin`
-    from both ends. Under no change, blocks of consecutive values are exchangeable, which keeps
-    short-range autocorrelation; p = (1 + #{permuted max >= observed}) / (1 + n_perm).
+    from both ends. It is "pinned" when the unrestricted peak lies inside a margin, so the split
+    would misdate the break; the test then uses the unrestricted statistic. Under no change,
+    blocks of consecutive values are exchangeable, which keeps short-range autocorrelation;
+    p = (1 + #{permuted max >= observed}) / (1 + n_perm).
     """
+    full = np.abs(_cusum(values))[:-1]
     window = slice(margin - 1, values.size - margin)
-    path = np.abs(_cusum(values))[window]
-    split = margin + int(np.argmax(path))
-    observed = path.max()
+    split = margin + int(np.argmax(full[window]))
+    peak = 1 + int(np.argmax(full))
+    pinned = peak < margin or peak > values.size - margin
+    if pinned:
+        window = slice(0, values.size - 1)
+    observed = full[window].max()
     exceed = 0
     for _ in range(n_perm):
         rotated = np.roll(values, rng.integers(values.size))
         blocks = np.array_split(rotated, np.arange(block, values.size, block))
         shuffled = np.concatenate([blocks[i] for i in rng.permutation(len(blocks))])
-        exceed += np.abs(_cusum(shuffled))[window].max() >= observed * (1 - 1e-12)
-    return split, (1 + exceed) / (1 + n_perm)
+        exceed += np.abs(_cusum(shuffled))[:-1][window].max() >= observed * (1 - 1e-12)
+    return split, peak, pinned, (1 + exceed) / (1 + n_perm)
 
 
 def _step_beats_line(values: np.ndarray, split: int) -> bool:
@@ -255,13 +288,16 @@ def cusum_changepoints(
     shift sizes in metric units: residuals alone still point at a step, but the trend has absorbed
     its size. Segments are split recursively (binary segmentation). A split is accepted when its
     block-permutation p-value is at most `alpha`, the shift is at least `min_shift_sd` noise
-    standard deviations (from first differences), and a step fits better than a straight line.
+    standard deviations (from first differences), a step fits better than a straight line, and
+    the break is not closer than `min_segment` to the segment's edge. Known limits: a step
+    riding on a strong trend, a shift that later reverts and several evenly spaced steps can be
+    missed; under strong autocorrelation (flagged in the assumptions) p-values are optimistic.
     `date` is the first period of the new level; `magnitude` is mean after minus mean before,
     between neighbouring changepoints.
     """
     if not 0 < alpha < 1:
         raise ValueError("alpha must be strictly between 0 and 1")
-    if min_segment < 2 or block_length < 1 or n_perm < 1 or max_changepoints < 0:
+    if min_segment < 2 or block_length < 1 or n_perm < 1 or max_changepoints < 1:
         raise ValueError("invalid changepoint settings")
     data = _dated(resid)
     if level is not None:
@@ -283,6 +319,7 @@ def cusum_changepoints(
     path = _cusum(values)
     peak = 1 if flat else int(np.argmax(np.abs(path[:-1]))) + 1
     overall_p = 1.0
+    rejected_because = "evidence"
     found: dict[int, float] = {}
     queue = [(0, values.size)]
     while queue and not flat:
@@ -290,16 +327,21 @@ def cusum_changepoints(
         segment = values[start:stop]
         if segment.size < 2 * min_segment or np.ptp(segment) == 0:
             continue
-        split, p = _test_split(segment, min_segment, block_length, n_perm, rng)
-        if (start, stop) == (0, values.size):
-            overall_p = p
+        split, _, pinned, p = _test_split(segment, min_segment, block_length, n_perm, rng)
         shift = segment[split:].mean() - segment[:split].mean()
-        if (
-            len(found) < max_changepoints
-            and p <= alpha
-            and abs(shift) >= min_shift_sd * noise_sd
-            and _step_beats_line(segment, split)
-        ):
+        if pinned and p <= max(alpha, EDGE_ALPHA):
+            reason = "edge"
+        elif p > alpha:
+            reason = "evidence"
+        elif abs(shift) < min_shift_sd * noise_sd:
+            reason = "small"
+        elif not _step_beats_line(segment, split):
+            reason = "trend"
+        else:
+            reason = "accepted"
+        if (start, stop) == (0, values.size):
+            overall_p, rejected_because = p, reason
+        if reason == "accepted" and len(found) < max_changepoints:
             found[start + split] = p
             queue += [(start, start + split), (start + split, stop)]
 
@@ -316,18 +358,28 @@ def cusum_changepoints(
         )
         shifts_pct.append(None if before == 0 else float(100 * (after - before) / abs(before)))
 
+    leftover = values.copy()
+    bounds = [0, *sorted(found), values.size]
+    for first, last in zip(bounds[:-1], bounds[1:], strict=True):
+        leftover[first:last] -= values[first:last].mean()
+    scatter = float(np.sum(leftover**2))
+    autocorrelation = 0.0 if flat or scatter == 0 else float(leftover[1:] @ leftover[:-1] / scatter)
+    persistent = autocorrelation > MAX_AUTOCORRELATION
+
     statistics: dict[str, float | None] = {
         "n_changepoints": len(changepoints),
         "p_value": overall_p,
         "noise_sd": noise_sd,
+        "lag1_autocorrelation": autocorrelation,
         "n": values.size,
     }
+    around = data.index[peak].date().isoformat()
     if changepoints:
         i = int(np.argmax([abs(c.magnitude) for c in changepoints]))
         main, pct = changepoints[i], shifts_pct[i]
         moved = "rose" if main.magnitude > 0 else "fell"
         relative = "" if pct is None else f" ({abs(pct):.0f}%)"
-        headline = f"A lasting level shift began around {main.date.isoformat()}"
+        headline = f"A level shift began around {main.date.isoformat()}"
         takeaway = (
             f"The level {moved} by {format_number(abs(main.magnitude))}{relative} from "
             f"{main.date.isoformat()} ({format_p(main.p_value)})."
@@ -336,10 +388,36 @@ def cusum_changepoints(
             takeaway += f" {len(changepoints)} shifts were detected in total."
         action = "Review releases, pricing or tracking changes made around that date."
         statistics |= {"shift": main.magnitude, "shift_pct": pct, "shift_p_value": main.p_value}
+    elif rejected_because == "edge":
+        headline = "A possible shift near the edge of the series cannot be dated yet"
+        takeaway = (
+            f"The strongest break is around {around}, within {min_segment} periods of an end "
+            f"({format_p(overall_p)})."
+        )
+        action = "Check the chart around that date, and re-run once more periods are available."
+    elif rejected_because == "trend":
+        headline = "The level moves, but not as one clean step"
+        takeaway = (
+            "A straight-line trend explains the series at least as well as a single step "
+            f"({format_p(overall_p)} for a change in level), so no changepoint is reported."
+        )
+        action = "Examine the trend; a step riding on it would not be isolated by this test."
+    elif rejected_because == "small":
+        headline = "Only a very small level change was found"
+        takeaway = (
+            f"The break around {around} is smaller than the period-to-period noise "
+            f"({format_p(overall_p)}), so no changepoint is reported."
+        )
+        action = "No intervention is indicated on size alone; keep monitoring."
     else:
-        headline = "No lasting level shift detected"
-        takeaway = "Movements in this series are consistent with its normal variation."
-        action = "No intervention is indicated; keep monitoring."
+        headline = "No level shift detected"
+        takeaway = (
+            f"No single step stands out from the series' variation ({format_p(overall_p)}). "
+            "Temporary spikes and very recent changes may not register."
+        )
+        action = "Keep monitoring, and inspect the chart if you expect a change."
+    if persistent and changepoints:
+        action += " The series is strongly autocorrelated, so treat the shift as tentative."
     interpretation = build_interpretation(
         headline=headline,
         takeaway=takeaway,
@@ -349,10 +427,16 @@ def cusum_changepoints(
         assumptions=[
             assumption("Series varies", not flat, "Constant series." if flat else "It varies."),
             assumption(
-                "Changes are abrupt level shifts",
+                "Weak autocorrelation",
+                not persistent,
+                f"Lag-1 autocorrelation {autocorrelation:.2f} around the segment means; above "
+                f"{MAX_AUTOCORRELATION:g} the permutation p-values are too optimistic.",
+            ),
+            assumption(
+                "Changes are abrupt, lasting level shifts",
                 True,
-                "Assumed. Gradual trends are rejected when a straight line fits better, so "
-                "several evenly spaced steps can also be missed.",
+                "Assumed. Steps on a strong trend, reverting shifts and evenly spaced steps can "
+                "be missed; a very fast smooth transition can read as a step.",
             ),
         ],
         notes=(
@@ -405,7 +489,12 @@ def forecast(series: pd.Series, horizon: int = 30, *, period: int = 7) -> Foreca
             "Complete series",
             n_filled == 0,
             "No gaps." if n_filled == 0 else f"{n_filled} gaps filled by interpolation.",
-        )
+        ),
+        assumption(
+            f"At least {RELIABLE_FORECAST_N} periods",
+            values.size >= RELIABLE_FORECAST_N,
+            f"{values.size} periods; intervals from short series are too narrow.",
+        ),
     ]
     if np.ptp(values) == 0:
         model, aicc, resid_sd = "constant", None, 0.0

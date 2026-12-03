@@ -15,6 +15,7 @@ from app.services import InsufficientDataError, finite_values, to_float_array
 from app.services.interpret import assumption, build_interpretation, format_number
 
 MIN_N = 3
+MIN_SHAPE_N = 30  # below this, a calm skewness value says little about the shape
 SKEWED = 1.0  # |skewness| above this: report the median next to the mean
 
 
@@ -115,6 +116,9 @@ def describe(x: Sequence[float], trim_pct: float = 5.0) -> Description:
         side = "overstates" if summary.mean > summary.median else "understates"
         headline = f"The mean {side} a typical value"
         action = "Report the median or a trimmed mean next to the mean, and inspect the tail."
+    elif values.size < MIN_SHAPE_N:
+        headline = "Too few observations to judge the shape of the distribution"
+        action = "Show the individual values and quote the median next to the mean."
     else:
         headline = "The mean is a fair summary of a typical value"
         action = "The mean can be reported as is."
@@ -169,22 +173,24 @@ def trim_sensitivity(
     heaviest = max(points, key=lambda point: point.trim_pct)
     change = None if base == 0 else 100 * (heaviest.mean - base) / abs(base)
     sensitive = change is not None and abs(change) > 10
+    untested = heaviest.trim_pct > 0 and int(heaviest.trim_pct / 100 * values.size) == 0
+    if untested:
+        headline = "Too few observations for trimming to remove any value"
+        action = "Compare the mean with the median, and inspect the largest values."
+    elif sensitive:
+        headline = "The mean depends heavily on the most extreme values"
+        action = "Report the trimmed mean or median, and review the extreme records separately."
+    else:
+        headline = "The mean is stable when extreme values are trimmed"
+        action = "Trimming does not change the story told by the plain mean."
     interpretation = build_interpretation(
-        headline=(
-            "The mean depends heavily on the most extreme values"
-            if sensitive
-            else "The mean is stable when extreme values are trimmed"
-        ),
+        headline=headline,
         takeaway=(
             f"The mean is {format_number(base)}; trimming {heaviest.trim_pct:g}% from each tail "
             f"gives {format_number(heaviest.mean)}"
             + ("." if change is None else f" ({change:+.1f}%).")
         ),
-        action=(
-            "Report the trimmed mean or median, and review the extreme records separately."
-            if sensitive
-            else "The plain mean is safe to report."
-        ),
+        action=action,
         test="Trimmed-mean sensitivity",
         statistics={"mean": base, "trimmed_mean": heaviest.mean, "change_pct": change},
         assumptions=[_sample_check(int(values.size))],
@@ -251,9 +257,18 @@ def kde_payload(x: Sequence[float], points: int = 100) -> KdePayload:
             high = float(values.max())
         grid = np.linspace(low, high, points)
         density = stats.gaussian_kde(values, bw_method=bandwidth / sd)(grid)
+    skew = _skew(values)
+    if not grid.size:
+        shape = "Every value is identical, so there is no curve to draw."
+    elif skew > 0.5:
+        shape = "Peaks mark the most common values; the longer tail is on the right (high values)."
+    elif skew < -0.5:
+        shape = "Peaks mark the most common values; the longer tail is on the left (low values)."
+    else:
+        shape = "Peaks mark the most common values; neither tail clearly dominates."
     interpretation = _plot_interpretation(
         "Smoothed shape of the distribution" if grid.size else "No spread to smooth",
-        "Peaks mark the most common values; a long right tail pulls the mean above the median.",
+        shape,
         "Gaussian kernel density estimate",
         {"bandwidth": bandwidth, "n": values.size},
         int(values.size),
@@ -271,11 +286,23 @@ def qq_payload(x: Sequence[float], points: int = 99) -> QqPayload:
     theoretical = stats.norm.ppf(probabilities)
     sample = np.quantile(values, probabilities)
     correlation = None if np.ptp(sample) == 0 else float(np.corrcoef(theoretical, sample)[0, 1])
-    normal = correlation is not None and correlation > 0.98
+    # The plotted quantiles skip the far tails, so check the moments of the full sample too.
+    normal = (
+        correlation is not None
+        and correlation > 0.98
+        and abs(_skew(values)) < 0.5
+        and abs(float(stats.kurtosis(values))) < 1
+    )
+    if correlation is None:
+        headline = "No spread to compare with a normal distribution"
+    elif values.size < MIN_SHAPE_N:
+        headline = "Too few observations to judge normality"
+    elif normal:
+        headline = "No strong departure from a normal distribution"
+    else:
+        headline = "The data depart from a normal distribution"
     interpretation = _plot_interpretation(
-        "The points follow a normal distribution closely"
-        if normal
-        else "The points depart from a normal distribution",
+        headline,
         "Bends away from a straight line show skew or heavy tails.",
         "Normal quantile-quantile plot",
         {"correlation": correlation, "n": values.size},
@@ -324,11 +351,12 @@ def iqr_outliers(
     share = 100 * len(outliers) / values.size
     total = float(values.sum())
     value_share = None if total == 0 else 100 * float(raw[positions].sum()) / total
+    fence = {"upper": "upper fence", "lower": "lower fence", "both": "fences"}[side]
     interpretation = build_interpretation(
         headline=(
-            f"{len(outliers):,} observations lie beyond the outlier fence"
+            f"{len(outliers):,} observations lie beyond the {fence}"
             if outliers
-            else "No observations lie beyond the outlier fence"
+            else f"No observations lie beyond the {fence}"
         ),
         takeaway=(
             f"{share:.1f}% of {values.size:,} observations are flagged"
@@ -341,7 +369,7 @@ def iqr_outliers(
         action=(
             "Check whether these are errors, a separate customer segment, or ordinary tail."
             if outliers
-            else "No follow-up is needed."
+            else "No follow-up is needed for this check."
         ),
         test=f"Tukey fences ({k:g} x IQR, {side})",
         statistics={

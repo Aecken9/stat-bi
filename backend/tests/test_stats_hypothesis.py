@@ -143,6 +143,12 @@ def test_small_expected_counts_report_fisher():
     result = compare_two_groups(binary(1, 12), binary(5, 11))
     checks = {a.name: a.passed for a in result.interpretation.details.assumptions}
     assert checks["Expected counts of at least 10"] is False
+    assert result.p_value == pytest.approx(stats.fisher_exact([[5, 6], [1, 11]]).pvalue)
+    assert result.interpretation.details.statistics["z_p_value"] == pytest.approx(
+        proportions_ztest([5, 1], [11, 12])[1]
+    )
+    assert result.power is None and result.mde is None
+    assert result.interpretation.details.test.startswith("Fisher")
     assert checks["At least 30 observations per group"] is False
     assert result.interpretation.details.statistics["fisher_p_value"] == pytest.approx(
         stats.fisher_exact([[5, 6], [1, 11]]).pvalue
@@ -156,7 +162,7 @@ def test_identical_constant_binary_groups(value):
     assert result.test == "two_proportion_z"
     assert (result.statistic, result.p_value, result.significant) == (0.0, 1.0, False)
     assert result.relative_lift_pct == (None if value == 0 else 0.0)
-    assert 0 <= result.mde <= 100
+    assert result.power is None and result.mde is None  # no expected successes or failures
 
 
 # --- Welch ----------------------------------------------------------------------------------
@@ -227,12 +233,22 @@ def test_mann_whitney_complete_separation():
     assert result.p_value == pytest.approx(2 / math.comb(10, 5))
     assert result.effect_size == 1.0 and result.effect_size_name == "rank_biserial"
     assert result.diff == 5 and result.estimand == "median_difference"
-    assert (result.groups[0].ci_low, result.groups[0].ci_high) == (1, 5)
+    assert (result.groups[0].ci_low, result.groups[0].ci_high) == (None, None)  # n = 5
+    assert "tends to be higher" in result.interpretation.executive.headline
+    assert "100% of the time" in result.interpretation.executive.takeaway
+
+
+@pytest.mark.parametrize(("n", "low", "high"), [(6, 1, 6), (10, 2, 9), (25, 8, 18)])
+def test_median_interval_uses_covering_order_statistics(n, low, high):
+    group = compare_two_groups(np.arange(1, n + 1), np.arange(1, n + 1), kind="mannwhitney")
+    assert (group.groups[0].ci_low, group.groups[0].ci_high) == (low, high)
+    coverage = stats.binom.cdf(high - 1, n, 0.5) - stats.binom.cdf(low - 1, n, 0.5)
+    assert coverage >= 0.95
 
 
 def test_mann_whitney_noether_power_and_mde():
     a = np.arange(100.0) + 0.5
-    result = compare_two_groups(a, a + 10, kind="mannwhitney", n_boot=200)
+    result = compare_two_groups(a, a + 10.25, kind="mannwhitney", n_boot=200)  # no ties
     scale = math.sqrt(12 * 100 * 100 / 201)
     assert result.mde == pytest.approx(2 * (1.959964 + 0.841621) / scale, abs=1e-5)
     shift = result.effect_size / 2 * scale
@@ -298,3 +314,60 @@ def test_invalid_comparisons():
         compare_two_groups([1.0, 2.0], [1.0, 2.0], kind="anova")
     with pytest.raises(ValueError, match="alpha"):
         compare_two_groups([1.0, 2.0], [1.0, 2.0], alpha=0)
+
+
+# --- Verdicts must match the numbers --------------------------------------------------------
+
+
+def test_sparse_counts_follow_the_exact_test():
+    result = compare_two_groups(np.zeros(10), binary(4, 10))
+    assert result.statistic == pytest.approx(2.236, abs=0.001)  # z alone would give p = 0.025
+    assert result.p_value == pytest.approx(0.0867, abs=0.0001) and not result.significant
+    assert "No reliable difference" in result.interpretation.executive.headline
+
+
+@pytest.mark.parametrize(("sd_a", "sd_b", "shift"), [(10, 1, 3), (1, 10, 2)])
+def test_welch_power_with_unequal_variances_matches_simulation(sd_a, sd_b, shift):
+    a, b = sd_a * standardized(20, 1), shift + sd_b * standardized(200, 2)
+    result = compare_two_groups(a, b, kind="welch", n_boot=200)
+
+    def simulated(difference: float) -> float:
+        rng = np.random.default_rng(21)
+        x = rng.normal(0, sd_a, (20000, 20))
+        y = rng.normal(difference, sd_b, (20000, 200))
+        return float((stats.ttest_ind(y, x, axis=1, equal_var=False).pvalue < 0.05).mean())
+
+    assert result.power == pytest.approx(simulated(shift), abs=0.02)
+    assert simulated(result.mde) == pytest.approx(0.8, abs=0.02)
+
+
+def test_rank_power_accounts_for_ties():
+    def sample(rng, share):
+        return np.where(rng.random(200) < share, rng.lognormal(3, 1, 200), 0.0)
+
+    # Exactly 5% and 10% non-zero values.
+    a = np.r_[np.zeros(190), np.linspace(1, 50, 10)]
+    b = np.r_[np.zeros(180), np.linspace(1.5, 50.5, 20)]
+    result = compare_two_groups(a, b, kind="mannwhitney", n_boot=200)
+    rng = np.random.default_rng(22)
+    simulated = np.mean(
+        [
+            stats.mannwhitneyu(sample(rng, 0.10), sample(rng, 0.05)).pvalue < 0.05
+            for _ in range(2000)
+        ]
+    )
+    assert result.power == pytest.approx(simulated, abs=0.06)
+
+
+def test_small_tied_samples_use_a_permutation_p_value():
+    result = compare_two_groups([5.0] * 3, [7.0] * 3)
+    assert result.p_value == pytest.approx(2 / math.comb(6, 3)) and not result.significant
+
+
+def test_equal_medians_are_not_described_as_a_higher_value():
+    a = np.r_[np.zeros(800), np.linspace(1, 40, 200)]
+    b = np.r_[np.zeros(700), np.linspace(1, 40, 300)]
+    result = compare_two_groups(a, b, names=("control", "promo"))
+    assert result.test == "mann_whitney_u" and result.diff == 0
+    assert result.interpretation.executive.headline.startswith("promo tends to be higher")
+    assert "bootstrap interval" not in result.interpretation.executive.takeaway  # degenerate

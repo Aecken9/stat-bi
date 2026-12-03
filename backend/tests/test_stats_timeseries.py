@@ -215,3 +215,67 @@ def test_forecast_edge_cases():
         forecast(daily(np.arange(9.0)))
     with pytest.raises(ValueError, match="horizon"):
         forecast(daily(np.arange(30.0)), horizon=0)
+
+
+# --- Verdicts must match the numbers --------------------------------------------------------
+
+
+def headline(result) -> str:
+    return result.interpretation.executive.headline
+
+
+def checks(result) -> dict[str, bool]:
+    return {a.name: a.passed for a in result.interpretation.details.assumptions}
+
+
+def test_rejected_trend_is_not_called_normal_variation():
+    rng = np.random.default_rng(0)
+    values = 100 + 0.3 * np.arange(365) + rng.normal(0, 10, 365)
+    values[250:] += 60
+    result = cusum_changepoints(daily(values))
+    assert result.changepoints == [] and result.p_value <= 0.01
+    assert headline(result) == "The level moves, but not as one clean step"
+    assert checks(result)["Weak autocorrelation"] is False
+
+
+def test_shift_inside_the_edge_margin_is_not_misdated():
+    values = np.random.default_rng(2).normal(100, 5, 200)
+    values[-7:] += 60
+    result = cusum_changepoints(daily(values))
+    assert result.changepoints == []
+    assert "near the edge" in headline(result)
+    assert result.peak_date == daily(values).index[193]
+
+
+def test_quiet_series_wording():
+    result = cusum_changepoints(daily(np.random.default_rng(5).normal(100, 5, 200)))
+    assert headline(result) == "No level shift detected"
+    assert checks(result)["Weak autocorrelation"] is True
+
+
+def test_random_walk_shifts_are_marked_tentative():
+    walk = np.cumsum(np.random.default_rng(3).normal(0, 1, 365))
+    result = cusum_changepoints(daily(walk))
+    assert checks(result)["Weak autocorrelation"] is False
+    if result.changepoints:
+        assert "tentative" in result.interpretation.executive.action
+
+
+def test_stl_does_not_report_seasonality_in_white_noise():
+    flagged = 0
+    for seed in range(100):
+        noise = np.random.default_rng(seed).normal(100, 10, 84)
+        result = stl_decompose(daily(noise))
+        flagged += "has a" in headline(result)
+    assert flagged <= 5
+    assert "Too few cycles" in headline(stl_decompose(daily(np.arange(14.0) % 5)))
+    assert "strong repeating" in headline(stl_decompose(daily(100 + np.resize(WEEK, 70))))
+    assert "repeating" in headline(stl_decompose(latency()))
+    assert "has a" in headline(stl_decompose(latency()))
+
+
+def test_short_series_forecasts_are_flagged():
+    values = np.random.default_rng(6).normal(10, 1, 20)
+    assert checks(forecast(daily(values)))["At least 30 periods"] is False
+    with pytest.raises(ValueError):
+        cusum_changepoints(daily(values), min_segment=5, max_changepoints=0)

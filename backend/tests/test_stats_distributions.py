@@ -169,3 +169,40 @@ def test_payloads_compose_the_distribution_response():
         interpretation=description.interpretation,
         sql=[],
     ).model_dump_json()
+
+
+# --- Verdicts must match the numbers --------------------------------------------------------
+
+
+def headline(result) -> str:
+    return result.interpretation.executive.headline
+
+
+def test_tiny_samples_are_not_declared_safe():
+    assert headline(describe([1, 2, 1000])).startswith("Too few observations")
+    whale = trim_sensitivity(np.r_[np.ones(18), 1e6])
+    assert whale.max_change_pct == 0
+    assert headline(whale) == "Too few observations for trimming to remove any value"
+
+
+def test_kde_takeaway_names_the_longer_tail():
+    skewed = np.random.default_rng(0).lognormal(0, 1, 500)
+    assert "on the right" in kde_payload(skewed).interpretation.executive.takeaway
+    assert "on the left" in kde_payload(-skewed).interpretation.executive.takeaway
+    normal = np.random.default_rng(1).normal(size=5000)
+    assert "neither tail" in kde_payload(normal).interpretation.executive.takeaway
+
+
+def test_qq_verdict_sees_beyond_the_plotted_quantiles():
+    rng = np.random.default_rng(0)
+    hidden_tail = np.r_[rng.normal(0, 1, 10000), np.full(40, 1000.0)]
+    result = qq_payload(hidden_tail)
+    assert result.correlation > 0.98 and "depart" in headline(result)
+    assert "depart" in headline(qq_payload(rng.uniform(size=2000)))
+    assert headline(qq_payload(rng.normal(size=2000))).startswith("No strong departure")
+    assert headline(qq_payload([1.0, 2.0, 3.0])).startswith("Too few")
+
+
+def test_outlier_headline_names_the_fence_checked():
+    result = iqr_outliers([-1000, 10, 11, 12, 13, 14, 15])
+    assert headline(result) == "No observations lie beyond the upper fence"

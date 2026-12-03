@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 import numpy as np
 from scipy import optimize, stats
-from statsmodels.stats.power import NormalIndPower, TTestIndPower
+from statsmodels.stats.power import NormalIndPower
 
 from app.schemas import Assumption, Interpretation
 from app.services import SEED, InsufficientDataError, finite_values, to_float_array
@@ -25,6 +25,8 @@ MIN_EXPECTED = 10
 N_BOOT = 5000
 TARGET_POWER = 0.8
 SHAPIRO_MAX_N = 5000  # scipy's p-value is unreliable above this
+# Tied samples this small get a permutation p-value: the normal approximation is optimistic.
+EXACT_MIN_N, EXACT_TOTAL_N, EXACT_RESAMPLES = 8, 200, 20000
 
 TEST_LABELS = {
     "welch_t": "Welch's t-test (unequal variances), two-sided",
@@ -38,13 +40,14 @@ class GroupSummary:
     """One group. `ci_low`/`ci_high` are in percent for rates, else in metric units.
 
     The interval is Wilson (rates), t-based for the mean (Welch) or the distribution-free
-    order-statistic interval for the median (Mann-Whitney).
+    order-statistic interval for the median (Mann-Whitney). The median interval is None when the
+    group is too small to reach the requested coverage (n < 6 at 95%).
     """
 
     name: str
     n: int
-    ci_low: float
-    ci_high: float
+    ci_low: float | None
+    ci_high: float | None
     successes: int | None = None
     rate_pct: float | None = None
     mean: float | None = None
@@ -396,18 +399,29 @@ def _proportion_power(
     return h, power, mde
 
 
-def _t_power(d: float, n_a: int, n_b: int, alpha: float) -> float:
-    power = float(TTestIndPower().power(abs(d), n_a, alpha, ratio=n_b / n_a))
-    if math.isfinite(power):
-        return power
+def _welch_error(a: np.ndarray, b: np.ndarray) -> tuple[float, float]:
+    """Standard error of mean(b) - mean(a) and the Welch-Satterthwaite degrees of freedom."""
+    u, v = a.var(ddof=1) / a.size, b.var(ddof=1) / b.size
+    df = (u + v) ** 2 / (u**2 / (a.size - 1) + v**2 / (b.size - 1))
+    return math.sqrt(u + v), float(df)
+
+
+def _t_power(noncentrality: float, df: float, alpha: float) -> float:
+    """Two-sided power of a t-test with the given noncentrality and degrees of freedom."""
+    shift = abs(noncentrality)
+    critical = stats.t.isf(alpha / 2, df)
+    upper = float(stats.nct.sf(critical, df, shift))
+    lower = float(stats.nct.cdf(-critical, df, shift))
+    if math.isfinite(upper):
+        return min(upper + (lower if math.isfinite(lower) else 0.0), 1.0)
     # scipy's noncentral t returns NaN for large noncentrality, where the normal limit is exact.
-    return _noncentral_power(d * math.sqrt(n_a * n_b / (n_a + n_b)), alpha)
+    return _noncentral_power(shift, alpha)
 
 
-def _t_mde(n_a: int, n_b: int, alpha: float) -> float | None:
-    """Cohen's d detectable with TARGET_POWER by the t-test."""
-    normal = _detectable_shift(alpha) / math.sqrt(n_a * n_b / (n_a + n_b))
-    gap = lambda d: _t_power(d, n_a, n_b, alpha) - TARGET_POWER  # noqa: E731
+def _t_mde(df: float, alpha: float) -> float | None:
+    """The noncentrality (difference / standard error) detectable with TARGET_POWER."""
+    normal = _detectable_shift(alpha)
+    gap = lambda shift: _t_power(shift, df, alpha) - TARGET_POWER  # noqa: E731
     low, high = 0.5 * normal, 1.5 * normal  # the t answer is never far below the normal one
     for _ in range(20):
         if gap(high) > 0:
@@ -418,9 +432,46 @@ def _t_mde(n_a: int, n_b: int, alpha: float) -> float | None:
     return float(optimize.brentq(gap, low, high))
 
 
-def _median_interval(group: np.ndarray, alpha: float) -> tuple[float, float]:
-    """Distribution-free interval for the median from binomial order statistics."""
+def _rank_test(a: np.ndarray, b: np.ndarray, seed: int) -> tuple[float, float]:
+    """U for group b and its two-sided p-value; small tied samples use permutations."""
+    combined = np.concatenate([a, b])
+    tied = np.unique(combined).size < combined.size
+    method: str | stats.PermutationMethod = "auto"
+    if tied and min(a.size, b.size) <= EXACT_MIN_N and combined.size <= EXACT_TOTAL_N:
+        method = stats.PermutationMethod(
+            n_resamples=EXACT_RESAMPLES, rng=np.random.default_rng(seed)
+        )
+    ranked = stats.mannwhitneyu(b, a, alternative="two-sided", method=method)
+    return float(ranked.statistic), float(ranked.pvalue)
+
+
+def _rank_power(
+    a: np.ndarray, b: np.ndarray, effect: float, alpha: float
+) -> tuple[float | None, float | None]:
+    """Observed power and rank-biserial MDE by Noether's (1987) approximation, with ties.
+
+    theta = P(b > a) + P(tie)/2 has null variance (N + 1 - sum(t^3 - t) / (N(N - 1))) /
+    (12 n_a n_b), where t are the sizes of the tied groups.
+    """
+    combined = np.concatenate([a, b])
+    total = combined.size
+    counts = np.unique(combined, return_counts=True)[1].astype(float)
+    spread = total + 1 - float(np.sum(counts**3 - counts)) / (total * (total - 1))
+    if spread <= 1e-9:  # every value identical
+        return None, None
+    scale = math.sqrt(12 * a.size * b.size / spread)
+    needed = 2 * _detectable_shift(alpha) / scale
+    return _noncentral_power((effect / 2) * scale, alpha), needed if needed <= 1 else None
+
+
+def _median_interval(group: np.ndarray, alpha: float) -> tuple[float | None, float | None]:
+    """Distribution-free interval for the median from binomial order statistics.
+
+    Even (min, max) covers only 1 - 2 * 0.5^n, so smaller samples get no interval.
+    """
     ordered = np.sort(group)
+    if 2 * 0.5**ordered.size > alpha:
+        return None, None
     rank = max(int(stats.binom.ppf(alpha / 2, ordered.size, 0.5)), 1)
     return float(ordered[rank - 1]), float(ordered[ordered.size - rank])
 
@@ -431,7 +482,9 @@ def _mean_interval(group: np.ndarray, alpha: float) -> tuple[float, float]:
     return mean - half, mean + half
 
 
-def _continuous_group(name: str, group: np.ndarray, interval: tuple[float, float]) -> GroupSummary:
+def _continuous_group(
+    name: str, group: np.ndarray, interval: tuple[float | None, float | None]
+) -> GroupSummary:
     return GroupSummary(
         name=name,
         n=int(group.size),
@@ -477,7 +530,12 @@ def _assumptions(
                 f"Expected counts of at least {MIN_EXPECTED}",
                 expected >= MIN_EXPECTED,
                 f"Smallest expected cell is {expected:.1f}."
-                + ("" if expected >= MIN_EXPECTED else " See the Fisher exact p-value."),
+                + (
+                    ""
+                    if expected >= MIN_EXPECTED
+                    else " The p-value is from Fisher's exact test; power and the minimum "
+                    "detectable effect are not reported."
+                ),
             )
         )
         return checks
@@ -522,14 +580,18 @@ def _interpret_comparison(
     significant: bool,
     mde: float | None,
     mde_units: str,
+    label: str,
     statistics: dict[str, float | None],
     assumptions: list[Assumption],
 ) -> Interpretation:
     a_name, b_name = names
     small = min(group.n for group in groups) < SMALL_N
-    interval = f"{100 * (1 - alpha):g}% bootstrap interval {format_number(ci[0])} to " + (
-        format_number(ci[1])
-    )
+    interval = ""
+    if ci[0] != ci[1]:
+        interval = (
+            f"; {100 * (1 - alpha):g}% bootstrap interval for the difference "
+            f"{format_number(ci[0])} to {format_number(ci[1])}"
+        )
     word = "above" if diff >= 0 else "below"
     if test == "two_proportion_z":
         comparison = (
@@ -543,10 +605,11 @@ def _interpret_comparison(
         )
     else:
         comparison = (
-            f"The median is {format_number(groups[1].median)} in {b_name} and "
-            f"{format_number(groups[0].median)} in {a_name}"
+            f"A value from {b_name} exceeds one from {a_name} {50 * (direction + 1):.0f}% of the "
+            f"time (ties count half). The median is {format_number(groups[1].median)} in {b_name} "
+            f"and {format_number(groups[0].median)} in {a_name}"
         )
-    takeaway = f"{comparison} ({format_p(p_value)}; {interval})."
+    takeaway = f"{comparison} ({format_p(p_value)}{interval})."
 
     detectable = ""
     if mde is not None:
@@ -560,7 +623,8 @@ def _interpret_comparison(
         action = "Check the metric and filters; a significance test needs variation."
     elif significant:
         higher = "higher" if direction > 0 else "lower"
-        headline = f"{b_name} is {higher} than {a_name} beyond sampling noise"
+        verb = "tends to be" if test == "mann_whitney_u" else "is"
+        headline = f"{b_name} {verb} {higher} than {a_name} beyond sampling noise"
         action = (
             "Treat the difference as real, judge whether its size matters, and rule out "
             "confounders before attributing a cause."
@@ -575,7 +639,7 @@ def _interpret_comparison(
         headline=headline,
         takeaway=takeaway,
         action=action,
-        test=TEST_LABELS[test],
+        test=label,
         statistics=statistics,
         assumptions=assumptions,
         notes=(
@@ -606,7 +670,9 @@ def compare_two_groups(
 
     `kind="auto"` follows the rule in `_select_test`; the reason is returned and logged as the
     first assumption. Two-proportion z uses the pooled standard error,
-    z = (p_b - p_a) / sqrt(p(1-p)(1/n_a + 1/n_b)). Raises InsufficientDataError when a group has
+    z = (p_b - p_a) / sqrt(p(1-p)(1/n_a + 1/n_b)); when an expected cell is below MIN_EXPECTED the
+    p-value comes from Fisher's exact test and power/MDE are None. Welch power and MDE use the
+    Welch standard error and degrees of freedom. Raises InsufficientDataError when a group has
     fewer than two values. `p_value` is None only when Welch's t is forced on two constant,
     different groups.
     """
@@ -624,6 +690,7 @@ def compare_two_groups(
         checks.append(assumption("Complete data", False, f"Dropped {n_dropped} missing values."))
     extra: dict[str, float | None] = {}
     df: float | None = None
+    label = TEST_LABELS[test]
 
     if test == "two_proportion_z":
         p_a, p_b = float(values_a.mean()), float(values_b.mean())
@@ -631,6 +698,7 @@ def compare_two_groups(
         se = math.sqrt(pooled * (1 - pooled) * (1 / n_a + 1 / n_b))
         statistic: float | None = 0.0 if se == 0 else (p_b - p_a) / se
         p_value: float | None = 1.0 if se == 0 else float(2 * stats.norm.sf(abs(statistic)))
+        sparse = min(n_a, n_b) * min(pooled, 1 - pooled) < MIN_EXPECTED
         groups = (_rate_group(names[0], values_a, alpha), _rate_group(names[1], values_b, alpha))
         estimand, diff_units = "rate_difference", "pp"
         diff = 100 * (p_b - p_a)
@@ -640,9 +708,13 @@ def compare_two_groups(
         effect_name = "cohens_h"
         effect, power, mde = _proportion_power(p_a, p_b, n_a, n_b, alpha)
         mde_units = "pp"
-        table = [[values_b.sum(), n_b - values_b.sum()], [values_a.sum(), n_a - values_a.sum()]]
-        if min(n_a, n_b) * min(pooled, 1 - pooled) < MIN_EXPECTED:
-            extra["fisher_p_value"] = float(stats.fisher_exact(np.array(table, dtype=int)).pvalue)
+        if sparse:  # the normal approximation fails: exact p-value, no approximate power
+            table = [[values_b.sum(), n_b - values_b.sum()], [values_a.sum(), n_a - values_a.sum()]]
+            extra["z_p_value"] = p_value
+            p_value = float(stats.fisher_exact(np.array(table, dtype=int)).pvalue)
+            extra["fisher_p_value"] = p_value
+            label = "Fisher's exact test, two-sided (pooled z shown for reference)"
+            power = mde = None
     else:
         mean_a, mean_b = float(values_a.mean()), float(values_b.mean())
         pooled_sd = math.sqrt(
@@ -652,40 +724,33 @@ def compare_two_groups(
         cohens_d = None if both_constant else (mean_b - mean_a) / pooled_sd
         diff_units = "metric"
         if test == "welch_t":
-            if both_constant:
-                same = values_a[0] == values_b[0]
-                statistic, p_value = (0.0, 1.0) if same else (None, None)
-            else:
-                welch = stats.ttest_ind(values_b, values_a, equal_var=False)
-                statistic, p_value, df = (
-                    float(welch.statistic),
-                    float(welch.pvalue),
-                    float(welch.df),
-                )
             estimand = "mean_difference"
             center, interval = np.mean, _mean_interval
             base, other = mean_a, mean_b
             effect_name, effect = "cohens_d", cohens_d
-            power = None if cohens_d is None else _t_power(cohens_d, n_a, n_b, alpha)
-            d_mde = None if both_constant else _t_mde(n_a, n_b, alpha)
-            mde = None if d_mde is None else d_mde * pooled_sd
             mde_units = "metric"
             direction = mean_b - mean_a
+            if both_constant:
+                same = values_a[0] == values_b[0]
+                statistic, p_value = (0.0, 1.0) if same else (None, None)
+                power = mde = None
+            else:
+                welch = stats.ttest_ind(values_b, values_a, equal_var=False)
+                statistic, p_value = float(welch.statistic), float(welch.pvalue)
+                se, df = _welch_error(values_a, values_b)
+                power = _t_power((mean_b - mean_a) / se, df, alpha)
+                detectable = _t_mde(df, alpha)
+                mde = None if detectable is None else detectable * se
         else:
             if both_constant and values_a[0] == values_b[0]:
                 statistic, p_value = n_a * n_b / 2, 1.0
             else:
-                ranked = stats.mannwhitneyu(values_b, values_a, alternative="two-sided")
-                statistic, p_value = float(ranked.statistic), float(ranked.pvalue)
+                statistic, p_value = _rank_test(values_a, values_b, seed)
             estimand = "median_difference"
             center, interval = np.median, _median_interval
             base, other = float(np.median(values_a)), float(np.median(values_b))
             effect_name, effect = "rank_biserial", 2 * statistic / (n_a * n_b) - 1
-            # Noether (1987): U is centred at theta = P(b > a) with variance (N+1)/(12 n_a n_b).
-            scale = math.sqrt(12 * n_a * n_b / (n_a + n_b + 1))
-            power = _noncentral_power((effect / 2) * scale, alpha)
-            needed = 2 * _detectable_shift(alpha) / scale
-            mde = needed if needed <= 1 else None
+            power, mde = _rank_power(values_a, values_b, effect, alpha)
             mde_units = "rank_biserial"
             direction = effect
             extra["cohens_d"] = cohens_d
@@ -694,6 +759,14 @@ def compare_two_groups(
             _continuous_group(names[1], values_b, interval(values_b, alpha)),
         )
         diff = other - base
+        if any(group.ci_low is None for group in groups):
+            checks.append(
+                assumption(
+                    "Enough values for a median interval",
+                    False,
+                    "A group is too small for a distribution-free interval at this level.",
+                )
+            )
         draws = _bootstrap_difference(values_a, values_b, center, n_boot, rng)
         lift = _relative_lift(base, other)
 
@@ -726,6 +799,7 @@ def compare_two_groups(
         significant=significant,
         mde=mde,
         mde_units=mde_units,
+        label=label,
         statistics=statistics,
         assumptions=checks,
     )

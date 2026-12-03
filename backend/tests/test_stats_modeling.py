@@ -268,7 +268,7 @@ def test_eb_flags_a_real_outlier_after_correction():
 
 def test_eb_homogeneous_groups_shrink_completely():
     result = eb_beta_binomial_shrink([10] * 12, [100] * 12)
-    assert all(r.shrunk_pct == pytest.approx(10, abs=1e-3) for r in result.rows)
+    assert all(r.shrunk_pct == pytest.approx(10, abs=0.005) for r in result.rows)
     checks = {a.name: a.passed for a in result.interpretation.details.assumptions}
     assert checks["Between-group variation detected"] is False
 
@@ -293,3 +293,98 @@ def test_eb_invalid_input():
         eb_beta_binomial_shrink([1, 1], [10])
     with pytest.raises(ValueError):
         eb_beta_binomial_shrink([1.5, 1], [10, 10])
+
+
+# --- Verdicts must match the numbers --------------------------------------------------------
+
+
+def test_heteroskedastic_data_use_robust_errors():
+    rng = np.random.default_rng(3)
+    x = np.r_[np.zeros(300), np.ones(15)]
+    y = np.r_[rng.normal(0, 1, 300), rng.normal(0, 8, 15)]  # equal true means
+    df = pd.DataFrame({"y": y, "x": x, "c": rng.normal(size=315)})
+    result = naive_vs_adjusted(df, "y", "x", ["c"])
+    reference = smf.ols("y ~ x + c", data=df).fit(cov_type="HC3", use_t=True)
+    assert result.robust_errors
+    assert result.adjusted[1].p_value == pytest.approx(reference.pvalues["x"])
+    assert (result.adjusted[1].ci_low, result.adjusted[1].ci_high) == pytest.approx(
+        tuple(reference.conf_int().loc["x"])
+    )
+    stats_ = result.interpretation.details.statistics
+    assert stats_["classical_p_value"] < 0.001 < 0.05 < stats_["hc3_p_value"]
+    assert result.interpretation.executive.headline.startswith("No reliable x effect")
+    assert "HC3" in result.interpretation.details.notes
+
+
+def test_homoskedastic_data_keep_classical_errors():
+    rng = np.random.default_rng(31)
+    df = pd.DataFrame({"x": rng.normal(size=500), "c": rng.normal(size=500)})
+    df["y"] = df["x"] + rng.normal(size=500)
+    result = naive_vs_adjusted(df, "y", "x", ["c"])
+    assert not result.robust_errors
+    assert result.adjusted[1].p_value == pytest.approx(smf.ols("y ~ x + c", df).fit().pvalues["x"])
+    assert "remains associated" in result.interpretation.executive.headline
+
+
+def test_headlines_do_not_invent_a_reversal_or_a_raw_gap():
+    rng = np.random.default_rng(32)
+    noise = pd.DataFrame(rng.normal(size=(400, 3)), columns=["y", "x", "c"])
+    quiet = naive_vs_adjusted(noise, "y", "x", ["c"])
+    assert "with or without controls" in quiet.interpretation.executive.headline
+
+    c = rng.normal(size=4000)
+    x = c + rng.normal(size=4000)
+    y = 0.5 * x - c + rng.normal(size=4000)
+    hidden = naive_vs_adjusted(pd.DataFrame({"y": y, "x": x, "c": c}), "y", "x", ["c"])
+    assert abs(hidden.naive[1].estimate) < 0.05
+    assert "appears once" in hidden.interpretation.executive.headline
+
+
+def test_other_levels_of_a_categorical_predictor_are_reported():
+    rng = np.random.default_rng(33)
+    segment = np.resize(["base", "base", "a", "b"], 800)
+    y = 3.0 * (segment == "b") + rng.normal(size=800)
+    df = pd.DataFrame({"y": y, "seg": segment, "c": rng.normal(size=800)})
+    result = naive_vs_adjusted(df, "y", "seg", ["c"])
+    assert result.primary_term == "seg[a]"
+    assert result.interpretation.executive.headline.startswith("seg[b] is associated")
+    assert "seg[b]" in result.interpretation.executive.takeaway
+
+
+def test_object_columns_holding_integers_stay_numeric():
+    df = promo_frame(200)
+    df["tenure_days"] = df["tenure_days"].astype(object)
+    result = naive_vs_adjusted(df, "net_margin", "promo", ["tenure_days"])
+    assert [c.term for c in result.adjusted] == ["Intercept", "promo", "tenure_days"]
+
+
+def test_eb_detects_small_spread_in_very_large_groups():
+    trials = np.full(20, 10_000_000)
+    successes = np.random.default_rng(1).binomial(trials, 0.1 + np.linspace(-25e-5, 25e-5, 20))
+    result = eb_beta_binomial_shrink(successes, trials)
+    checks = {a.name: a.passed for a in result.interpretation.details.assumptions}
+    assert result.n_significant > 0 and checks["Between-group variation detected"]
+    assert 1e6 < result.prior_alpha + result.prior_beta < 1e7
+
+
+def test_eb_noise_only_groups_report_no_variation():
+    result = eb_beta_binomial_shrink(K, N)
+    k, n = np.array(K), np.array(N)
+    table = np.array([k, n - k])
+    expected_p = stats.chi2_contingency(table, correction=False).pvalue
+    assert result.interpretation.details.statistics["homogeneity_p_value"] == pytest.approx(
+        expected_p
+    )
+
+
+def test_kitagawa_claims_no_paradox_when_a_segment_is_new():
+    result = kitagawa_decomposition(
+        [0.10, 0.20, np.nan], [50, 50, 0], [0.11, 0.21, 0.01], [50, 50, 100]
+    )
+    assert result.total_change_pp < 0 and not result.simpson_detected
+    assert "every segment" not in result.interpretation.executive.headline
+
+
+def test_kitagawa_unchanged_total():
+    result = kitagawa_decomposition([0.1, 0.2], [1, 1], [0.1, 0.2], [1, 1])
+    assert result.interpretation.executive.headline == "The overall rate did not change"

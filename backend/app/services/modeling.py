@@ -26,7 +26,7 @@ INTERCEPT = "Intercept"
 VIF_LIMIT = 5.0
 MAX_LEVELS = 50
 RESIDUAL_SAMPLE = 500
-PRIOR_STRENGTH_BOUNDS = (1e-2, 1e6)  # bounds on alpha + beta
+PRIOR_STRENGTH_BOUNDS = (1e-2, 1e8)  # bounds on alpha + beta
 
 
 @dataclass(frozen=True)
@@ -39,8 +39,10 @@ class ResidualSample:
 class ModelComparison:
     """Naive (predictors only) against adjusted (predictors plus controls), on the same rows.
 
-    Logit estimates are log-odds. `fit` describes the adjusted model. `primary_term` is the first
-    term of the first predictor: the effect the interpretation talks about.
+    When `robust_errors` is set, OLS intervals and p-values are heteroskedasticity-robust (HC3)
+    because the Breusch-Pagan test rejected constant variance. Logit estimates are log-odds.
+    `fit` describes the adjusted model. `primary_term` is the first term of the first predictor:
+    the effect the interpretation talks about.
     """
 
     family: Family
@@ -54,6 +56,7 @@ class ModelComparison:
     residuals: ResidualSample
     n_dropped: int
     dropped_controls: list[str]
+    robust_errors: bool
     interpretation: Interpretation
 
 
@@ -127,7 +130,8 @@ class ShrinkageResult:
 def _is_numeric(column: pd.Series) -> bool:
     if pd.api.types.is_numeric_dtype(column) or pd.api.types.is_bool_dtype(column):
         return True
-    return pd.api.types.infer_dtype(column, skipna=True) in {"boolean", "decimal"}
+    numeric = {"boolean", "integer", "floating", "mixed-integer-float", "decimal"}
+    return pd.api.types.infer_dtype(column, skipna=True) in numeric
 
 
 def _encode(column: pd.Series) -> pd.DataFrame:
@@ -233,14 +237,17 @@ def _interpret_models(
     controls: list[str],
     naive: Coef,
     adjusted: Coef,
+    others: list[Coef],
     alpha: float,
+    robust: bool,
     statistics: dict[str, float | None],
     assumptions: list[Assumption],
     formula: str,
 ) -> Interpretation:
     term = adjusted.term
     significant = adjusted.p_value < alpha
-    flipped = naive.estimate * adjusted.estimate < 0
+    naive_significant = naive.p_value < alpha
+    flipped = naive_significant and naive.estimate * adjusted.estimate < 0
     held = ", ".join(controls)
     if not controls:
         headline = f"No usable controls: the {term} effect on {outcome} is unadjusted"
@@ -252,21 +259,37 @@ def _interpret_models(
             "Do not decide from the raw comparison. Use the adjusted estimate, and confirm it "
             "with a randomized test before a large change."
         )
+    elif significant and not naive_significant:
+        headline = f"A {term} association with {outcome} appears once {held} are held equal"
+        action = "The raw comparison hides this driver; confirm it before acting."
     elif significant:
         headline = f"{term} remains associated with {outcome} after controlling for {held}"
         action = "Use the adjusted size of the effect, not the raw gap, in any business case."
-    else:
-        headline = f"No reliable {term} effect on {outcome} after controlling for {held}"
+    elif naive_significant:
+        headline = f"The raw {term} gap does not hold up after controlling for {held}"
         action = "Do not credit the raw gap to this driver; the controls can account for it."
+    else:
+        headline = f"No reliable {term} effect on {outcome}, with or without controls"
+        action = "Do not act on this driver without more evidence."
+    if controls and not significant and any(c.p_value < alpha for c in others):
+        strongest = min(others, key=lambda c: c.p_value)
+        headline = f"{strongest.term} is associated with {outcome} after controls; {term} is not"
+        action = "Look at each predictor term separately before acting."
     takeaway = (
         f"Unadjusted, {term} shows {_effect_text(naive, family)} ({format_p(naive.p_value)}). "
-        + (
+    )
+    if controls:
+        takeaway += (
             f"Holding {held} equal it shows {_effect_text(adjusted, family)} "
             f"({format_p(adjusted.p_value)})."
-            if controls
-            else "No controls were applied."
         )
-    )
+    else:
+        takeaway += "No controls were applied."
+    if others:
+        listed = "; ".join(
+            f"{c.term} {_effect_text(c, family)} ({format_p(c.p_value)})" for c in others[:4]
+        )
+        takeaway += f" Other predictor terms in the adjusted model: {listed}."
     name = "OLS" if family == "ols" else "Logistic regression"
     return build_interpretation(
         headline=headline,
@@ -279,6 +302,7 @@ def _interpret_models(
             f"Observational estimate: it adjusts only for the listed controls, not every driver "
             f"of {', '.join(predictors)}."
             + (" Coefficients are log-odds." if family == "logit" else "")
+            + (" Intervals and p-values use HC3 robust standard errors." if robust else "")
         ),
     )
 
@@ -295,9 +319,11 @@ def naive_vs_adjusted(
 ) -> ModelComparison:
     """Fit `outcome ~ treatment` and `outcome ~ treatment + controls` on complete rows.
 
-    OLS reports R-squared; logit reports AUC. VIF_j = 1 / (1 - R2_j) is computed on the adjusted
-    design. Constant controls (for example after filtering to one tier) are dropped and reported;
-    a constant or perfectly collinear term raises InsufficientDataError.
+    OLS reports R-squared; logit reports AUC. If Breusch-Pagan rejects constant variance on the
+    adjusted OLS model (p < 0.05), both coefficient tables use HC3 robust standard errors.
+    VIF_j = 1 / (1 - R2_j) is computed on the adjusted design. Constant controls (for example
+    after filtering to one tier) are dropped and reported; a constant or perfectly collinear term
+    raises InsufficientDataError.
     """
     if family not in ("ols", "logit"):
         raise ValueError(f"unknown family {family!r}")
@@ -353,11 +379,19 @@ def naive_vs_adjusted(
 
     naive_result = _fit(y, naive_design, family)
     result = _fit(y, design, family)
-    naive = _coefficients(naive_result, list(naive_design.columns), alpha)
-    adjusted = _coefficients(result, list(design.columns), alpha)
+    matrix = design.to_numpy()
+    bp_p, robust_errors, hc3 = math.nan, False, None
+    tables = (naive_result, result)
+    if family == "ols":
+        bp_p = float(het_breuschpagan(np.asarray(result.resid), matrix)[1])
+        hc3 = tuple(r.get_robustcov_results(cov_type="HC3") for r in tables)
+        # HC3 is undefined when a row has leverage 1 (e.g. a level seen only once).
+        if bp_p < 0.05 and all(np.isfinite(r.bse).all() for r in hc3):
+            robust_errors, tables = True, hc3
+    naive = _coefficients(tables[0], list(naive_design.columns), alpha)
+    adjusted = _coefficients(tables[1], list(design.columns), alpha)
     naive_fit = _model_fit(naive_result, y, family)
     fit = _model_fit(result, y, family)
-    matrix = design.to_numpy()
     vif = [
         Vif(term=term, vif=float(variance_inflation_factor(matrix, i)))
         for i, term in enumerate(design.columns)
@@ -388,14 +422,16 @@ def naive_vs_adjusted(
     if family == "ols":
         residuals = np.asarray(result.resid, dtype=float)
         fitted = np.asarray(result.fittedvalues, dtype=float)
-        bp_p = float(het_breuschpagan(residuals, matrix)[1])
-        robust = result.get_robustcov_results(cov_type="HC3")
         checks.append(
             assumption(
                 "Homoscedastic residuals",
                 math.isfinite(bp_p) and bp_p >= 0.05,
-                f"Breusch-Pagan {format_p(bp_p)}; compare the heteroscedasticity-robust (HC3) "
-                "p-value in the statistics.",
+                f"Breusch-Pagan {format_p(bp_p)}. "
+                + (
+                    "Intervals and p-values use HC3 robust standard errors."
+                    if robust_errors
+                    else "Classical standard errors are used."
+                ),
             )
         )
         checks.append(
@@ -409,7 +445,8 @@ def naive_vs_adjusted(
             "r2": fit.r2,
             "naive_r2": naive_fit.r2,
             "breusch_pagan_p": bp_p,
-            "hc3_p_value": float(robust.pvalues[at]),
+            "classical_p_value": float(np.asarray(result.pvalues)[at]),
+            "hc3_p_value": float(np.asarray(hc3[1].pvalues)[at]),
         }
     else:
         fitted = np.asarray(result.predict(), dtype=float)
@@ -450,7 +487,13 @@ def naive_vs_adjusted(
         controls=used,
         naive=naive_primary,
         adjusted=adjusted_primary,
+        others=[
+            c
+            for c in adjusted
+            if c.term != primary and any(c.term in b.columns for b in treatment_blocks)
+        ],
         alpha=alpha,
+        robust=robust_errors,
         statistics=statistics,
         assumptions=checks,
         formula=f"{outcome} ~ {' + '.join([*predictors, *used])}",
@@ -467,6 +510,7 @@ def naive_vs_adjusted(
         residuals=ResidualSample(fitted[sample].tolist(), residuals[sample].tolist()),
         n_dropped=n_dropped,
         dropped_controls=dropped,
+        robust_errors=robust_errors,
         interpretation=interpretation,
     )
 
@@ -523,8 +567,9 @@ def kitagawa_decomposition(
     both = present_a & present_b
     moves = (r_b - r_a)[both]
     tolerance = 1e-12
-    all_up = moves.size >= 2 and bool((moves > tolerance).all())
-    all_down = moves.size >= 2 and bool((moves < -tolerance).all())
+    comparable = bool(both.all()) and moves.size >= 2  # "every segment" needs both periods
+    all_up = comparable and bool((moves > tolerance).all())
+    all_down = comparable and bool((moves < -tolerance).all())
     simpson = bool((all_up and change_pp < -1e-10) or (all_down and change_pp > 1e-10))
 
     rows = [
@@ -540,12 +585,16 @@ def kitagawa_decomposition(
         for i in range(size)
     ]
     a_name, b_name = names
-    direction = "rose" if change_pp > 0 else "fell" if change_pp < 0 else "held"
+    unchanged = abs(change_pp) < 1e-9
+    direction = "rose" if change_pp > 0 else "fell"
     shifted = rows[int(np.argmax(np.abs(s_b - s_a)))]
     if simpson:
         within = "rose" if all_up else "fell"
         headline = f"Simpson's paradox: every segment {within}, yet the overall rate {direction}"
         action = "Judge performance segment by segment, and manage the shift in mix separately."
+    elif unchanged:
+        headline = "The overall rate did not change"
+        action = "Check the segment effects: rate and mix movements may be offsetting each other."
     elif abs(mix_pp) > abs(rate_pp):
         headline = f"The overall rate {direction} mainly because the mix changed"
         action = "Look at why the volume mix moved before changing what happens inside segments."
@@ -616,7 +665,7 @@ def _fit_beta_prior(k: np.ndarray, n: np.ndarray) -> tuple[float, float]:
             bounds=bounds,
             options={"xatol": 1e-9, "fatol": 1e-11, "maxiter": 4000},
         )
-        for start in (2.0, 50.0, 2000.0)
+        for start in (2.0, 50.0, 2000.0, 1e6)
     ]
     best = min(fits, key=lambda f: f.fun)
     mu, strength = special.expit(best.x[0]), math.exp(best.x[1])
@@ -698,7 +747,11 @@ def eb_beta_binomial_shrink(
         for i in range(k.size)
     ]
     top = rows[int(np.argmax(raw))]
-    homogeneous = a + b >= 0.99 * PRIOR_STRENGTH_BOUNDS[1]
+    # Pearson chi-square test that all groups share one rate.
+    homogeneity_p = 1.0
+    if not degenerate:
+        chi_square = float(np.sum(n * (raw - pooled) ** 2) / (pooled * (1 - pooled)))
+        homogeneity_p = float(stats.chi2.sf(chi_square, k.size - 1))
     headline = (
         "No group is distinguishable from the average after multiple-testing correction"
         if fdr.n_rejected == 0
@@ -725,6 +778,7 @@ def eb_beta_binomial_shrink(
             "n_significant": fdr.n_rejected,
             "min_q_value": min(row.q_value for row in rows),
             "fdr_q": fdr_q,
+            "homogeneity_p_value": homogeneity_p,
         },
         assumptions=[
             assumption(
@@ -734,10 +788,9 @@ def eb_beta_binomial_shrink(
             ),
             assumption(
                 "Between-group variation detected",
-                not (homogeneous or degenerate),
-                "The data show no spread beyond binomial noise, so shrinkage is complete."
-                if homogeneous or degenerate
-                else f"Prior strength is equivalent to {a + b:,.0f} trials.",
+                homogeneity_p < 0.05,
+                f"Chi-square test of one common rate, {format_p(homogeneity_p)}. "
+                f"Prior strength is equivalent to {a + b:,.0f} trials.",
             ),
             assumption(
                 "At least 10 groups to estimate the prior",
