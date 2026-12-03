@@ -16,10 +16,13 @@ The data that makes the whole demo work: realistic, deterministic, and carrying 
 3. `backend/app/db/database.py`: `get_conn(dataset="novacart", read_only=True)` and `load_csv(path, table)`.
 
 ## Definition of done
-- [ ] `uv run pytest -q -m traps` → all green (run `playbooks/verify-traps.md`)
+- [ ] `uv run pytest -q -m traps -rs` → all green, **none skipped** (run `playbooks/verify-traps.md`)
 - [ ] The seed run takes < 20 s and is deterministic
 - [ ] Handoff includes the measured value for each trap
 
 ## Hints
 Tune the traps in order T2 → T1 → T3 → T4 → T5 → T6 (see the DATA_SPEC note). T3 needs a campaign with
 ~18 sessions and ~5 conversions; the pooled rate is ~12.5%.
+Not every session in a paid, email or referral channel needs a `campaign_id`: keep campaign sizes bounded,
+or low-converting channels (Paid Social after T2) make their campaigns significant and break T3.
+T6 is checked on the residuals of a non-robust STL.

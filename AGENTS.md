@@ -24,7 +24,7 @@ the markdown is the canonical copy.
   and `npm run lint` in `frontend/`. Statistical claims need a test that asserts the number.
 - **Deterministic data.** Every random draw goes through a seeded `numpy.random.Generator`
   (`SEED = 20261203`). No unseeded randomness anywhere.
-- **Every BI/Stat Lab response carries the SQL that produced it** (`sql: string[]`). It powers the SQL Inspector.
+- **Every BI/Stat Lab response carries the SQL that produced it** (`sql: SqlTrace`, see API.md). It powers the SQL Inspector.
 - **No new dependencies** without noting them in your handoff. Python: `uv add`. JS: `npm i`.
 - When finished, run the **lane-handoff** playbook (`docs/workflow/playbooks/lane-handoff.md`).
 

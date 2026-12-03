@@ -42,7 +42,7 @@
 | session_id | BIGINT PK | |
 | session_ts | TIMESTAMP | |
 | customer_id | INTEGER FK, nullable | anonymous sessions allowed |
-| campaign_id | INTEGER FK, nullable | null ⇒ Direct/Organic |
+| campaign_id | INTEGER FK, nullable | null ⇒ no campaign. Always null for Direct; any other channel may also have unattributed (null) sessions, so campaign totals need not equal channel totals |
 | channel | VARCHAR | denormalized for speed |
 | device | VARCHAR | `desktop, mobile, tablet` |
 | region | VARCHAR | |
@@ -78,11 +78,15 @@ only when every assertion passes.**
 |---|---|---|
 | T1 | Phantom Crisis | Conversion 2026-11 vs 2026-10: relative drop between 4% and 8%; two-proportion z-test **p > 0.25** |
 | T2 | Simpson's Paradox | Overall conversion Q3 2026 < Q2 2026, **and** conversion rate rises Q2→Q3 in **all 6** channels; Paid Social session share rises ≥ 8 pp; total campaign spend Q3 > Q2; Kitagawa mix effect < 0 and rate effect > 0 |
-| T3 | Small-Sample Mirage | One campaign with 14 ≤ n_sessions ≤ 22 has the **highest raw conversion** of the 18; after Beta-Binomial EB shrinkage it ranks between 6th and 13th; BH-FDR at q = 0.05 vs. the pooled rate ⇒ **0 of 18** significant |
+| T3 | Small-Sample Mirage | One campaign with 14 ≤ n_sessions ≤ 22 has the **highest raw conversion** of the 18; after Beta-Binomial EB shrinkage it ranks between 6th and 13th; two-sided exact binomial test of each campaign vs. the pooled rate (conversions / sessions over the 18 campaigns), BH-FDR at q = 0.05 ⇒ **0 of 18** significant |
 | T4 | Whale Skew | Q3 vs Q2: mean AOV +15% to +21%; median AOV −2% to −6%; exactly 6 orders from `is_wholesale` customers in Q3; Q3 order-value skewness γ₁ > 3 |
 | T5 | Confounded Promo | Naive: mean customer LTV of `SAVE20` users > non-users. OLS `net_margin ~ promo + tenure_days + C(tier)`: promo coef **< 0** with p < 0.05; promo share among VIP ≥ 3× among Standard; all VIFs < 5 |
-| T6 | Mobile latency changepoint | `vw_mobile_latency_daily` has a single level shift of +15% to +30% on a date in 2026-08 (±7 days); desktop has none; CUSUM on STL residuals finds it within ±7 days |
+| T6 | Mobile latency changepoint | `vw_mobile_latency_daily` has a single level shift of +15% to +30% on a date in 2026-08 (±7 days); desktop has none; CUSUM on the residuals of a **non-robust** STL (`period=7, robust=False`) finds it within ±7 days |
 
 Implementation hint: generate a "clean" baseline first, then apply each trap as a separate, named
 function (`plant_phantom_crisis(df, rng)`, ...) so each one is testable and tunable on its own.
 Traps 1, 2, and 3 interact through conversion; tune T2 first, then T1, then T3.
+Keep per-campaign session counts bounded (partial attribution or short flights): a large campaign in a
+low-converting channel such as Paid Social would be significant against the pooled rate and break T3.
+Why T6 says non-robust: a robust STL can bend its trend around the step and move the residual CUSUM
+peak outside the ±7-day window.

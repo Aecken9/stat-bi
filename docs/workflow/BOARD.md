@@ -19,12 +19,12 @@ the orchestrator may override it in the brief.
 ## Lanes
 | ID | Wave | Prov / model | Owns (may edit) | Depends on | Brief | Status |
 |---|---|---|---|---|---|---|
-| L-CONTRACT | W0 | C / Sonnet (plan mode) | `backend/pyproject.toml`, `backend/uv.lock`, `backend/app/{__init__,schemas,main}.py`, `backend/tests/test_schemas.py`, `frontend/src/mocks/**`, `docs/contracts/**`, `.github/**` | — | `briefs/W0-L-CONTRACT.md` | review |
+| L-CONTRACT | W0 | C / Sonnet (plan mode) | `backend/pyproject.toml`, `backend/uv.lock`, `backend/app/{__init__,schemas,main}.py`, `backend/tests/test_schemas.py`, `frontend/src/mocks/**`, `docs/contracts/**`, `.github/**` | — | `briefs/W0-L-CONTRACT.md` | done |
 | L-SCAFFOLD | W0 | G / Gemini 4 Hydrogen | `frontend/**` except `src/mocks`, `src/api/types.ts`; `docs/img/w0-shell.png` | — | `briefs/W0-L-SCAFFOLD.md` | doing |
-| L-TRAPTEST | W1 | C / Sonnet | `backend/tests/test_traps.py`, `backend/tests/conftest.py` | L-CONTRACT | `briefs/W1-L-TRAPTEST.md` | todo |
+| L-TRAPTEST | W1 | C / Sonnet | `backend/tests/test_traps.py`, `backend/tests/conftest.py` | L-CONTRACT | `briefs/W1-L-TRAPTEST.md` | ready |
 | L-DATA | W1 | G / Pro | `sql/**`, `backend/app/db/**` | L-TRAPTEST | `briefs/W1-L-DATA.md` | todo |
-| L-STATS | W1 | C / Sonnet | `backend/app/services/{hypothesis,modeling,timeseries,distributions,interpret}.py`, `backend/tests/test_stats_*.py` | L-CONTRACT | `briefs/W1-L-STATS.md` | todo |
-| L-FE-SHELL | W1 | G / Flash | `frontend/src/components/{HeaderBar,KpiStrip,DashboardGrid,SqlDrawer}*`, `frontend/src/App.tsx`, `frontend/src/state/**` | L-SCAFFOLD | `briefs/W1-L-FE-SHELL.md` | todo |
+| L-STATS | W1 | C / Sonnet | `backend/app/services/{__init__,hypothesis,modeling,timeseries,distributions,interpret}.py`, `backend/tests/test_stats_*.py` | L-CONTRACT | `briefs/W1-L-STATS.md` | ready |
+| L-FE-SHELL | W1 | G / Flash | `frontend/src/components/{HeaderBar,KpiStrip,DashboardGrid,SqlDrawer}*`, `frontend/src/App.tsx`, `frontend/src/state/**`, `frontend/package.json`, `frontend/package-lock.json`, `docs/img/w1-*.png` | L-SCAFFOLD | `briefs/W1-L-FE-SHELL.md` | todo |
 | L-API | W2 | C / Sonnet | `backend/app/main.py`, `backend/app/routers/**`, `backend/app/services/blindspots.py`, `backend/tests/test_api_*.py` | L-DATA, L-STATS | write at W1 gate | todo |
 | L-BIQ | W2 | G / Pro | `backend/app/services/bi_queries.py`, `sql/03_audit_queries.sql`, `backend/tests/test_bi_queries.py` | L-DATA | write at W1 gate | todo |
 | L-FE-LENS | W2 | G / Flash | `frontend/src/components/lens/**`, `frontend/src/charts/**` | L-FE-SHELL | write at W1 gate | todo |
@@ -38,7 +38,7 @@ the orchestrator may override it in the brief.
 ## Contract Change Requests
 | # | Lane | File | Change | Why | Decision |
 |---|---|---|---|---|---|
-| 1 | L-CONTRACT | `AGENTS.md` | In "Hard rules", replace `sql: string[]` with `sql: SqlTrace` (`{label, sql, params}[]`) | AGENTS.md disagrees with `docs/contracts/API.md`; `schemas.py` follows API.md, and the SQL Inspector needs the labels and params | pending |
+| 1 | L-CONTRACT | `AGENTS.md` | In "Hard rules", replace `sql: string[]` with `sql: SqlTrace` (`{label, sql, params}[]`) | AGENTS.md disagrees with `docs/contracts/API.md`; `schemas.py` follows API.md, and the SQL Inspector needs the labels and params | accepted 2026-12-03 (AGENTS.md updated) |
 
 ## Handoff Log
 <!-- Append one block per finished lane, via docs/workflow/playbooks/lane-handoff.md -->
