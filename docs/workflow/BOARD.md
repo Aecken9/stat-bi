@@ -23,7 +23,7 @@ Gemini models: **Neon** (`gemini-4-neon`, the "Pro" tier) for heavy coding and a
 |---|---|---|---|---|---|---|
 | L-CONTRACT | W0 | C / Sonnet (plan mode) | `backend/pyproject.toml`, `backend/uv.lock`, `backend/app/{__init__,schemas,main}.py`, `backend/tests/test_schemas.py`, `frontend/src/mocks/**`, `docs/contracts/**`, `.github/**` | — | `briefs/W0-L-CONTRACT.md` | done |
 | L-SCAFFOLD | W0 | G / Gemini 4 Hydrogen | `frontend/**` except `src/mocks`, `src/api/types.ts`; `docs/img/w0-shell.png` | — | `briefs/W0-L-SCAFFOLD.md` | done |
-| L-TRAPTEST | W1 | C / Sonnet | `backend/tests/test_traps.py`, `backend/tests/conftest.py` | L-CONTRACT | `briefs/W1-L-TRAPTEST.md` | doing |
+| L-TRAPTEST | W1 | C / Sonnet | `backend/tests/test_traps.py`, `backend/tests/conftest.py` | L-CONTRACT | `briefs/W1-L-TRAPTEST.md` | review |
 | L-DATA | W1 | G / Neon | `sql/**`, `backend/app/db/**` | L-TRAPTEST | `briefs/W1-L-DATA.md` | todo |
 | L-STATS | W1 | C / Sonnet | `backend/app/services/{__init__,hypothesis,modeling,timeseries,distributions,interpret}.py`, `backend/tests/test_stats_*.py` | L-CONTRACT | `briefs/W1-L-STATS.md` | doing |
 | L-FE-SHELL | W1 | G / Neon | `frontend/src/components/{HeaderBar,KpiStrip,DashboardGrid,SqlDrawer}*`, `frontend/src/App.tsx`, `frontend/src/state/**`, `frontend/package.json`, `frontend/package-lock.json`, `docs/img/w1-*.png` | L-SCAFFOLD | `briefs/W1-L-FE-SHELL.md` | done |
@@ -104,3 +104,19 @@ Gemini models: **Neon** (`gemini-4-neon`, the "Pro" tier) for heavy coding and a
   - `L-FE-LENS`: `DashboardGrid` now takes `charts: Record<ChartId, ChartSlotState>` (`{ data, loading, error }`) and `KpiStrip` accepts `blindspotsLoading` / `blindspotsError`; mount chart overlays via `DashboardGrid`'s `renderLensOverlay` / `renderBlindspotSlot` props and `KpiStrip`'s `renderBlindspotSlot` prop.
   - `L-FE-LAB`: consume `useDashboardStore((s) => s.statLabPreset)` inside `data-slot="statlab-workbench"` (now persisted in `?preset=` + `history.state` across reloads and Back/Forward).
   - `L-TOUR`: mount the guided tour bar into `data-slot="guided-tour"`; unrelated URL params like `?tour=1` are preserved by `serializeStateToSearch`, and filters use repeated query params (`?channels=A&channels=B`).
+
+### L-TRAPTEST — 2026-12-03 — Claude / Sonnet 5.5
+- Delivered:
+  - `backend/tests/conftest.py`: session fixtures that build the DB with `app.db.seed_novacart.build(path)` (in process and in a new process) and open it read-only; tests skip only while the module file is missing
+  - `backend/tests/test_traps.py`: 8 tests marked `traps` (T1–T6, determinism, view columns), computed from the views with scipy/statsmodels
+  - PR: https://github.com/Aecken9/stat-bi/pull/7
+- Verified: `uv sync` ok · `uv run ruff check .`: "All checks passed!" · `uv run pytest -q -rs`: 70 passed, 8 skipped (`app.db.seed_novacart does not exist yet`) · `--collect-only`: 8 tests · CI result: see the PR checks · `stats-verifier` and `cross-reviewer` run, findings fixed, no blockers
+- Measured (throwaway fake views shaped from the mock fixtures, not the real DB; orders, customers and desktop latency were synthetic):
+  - T1 drop 5.64%, p = 0.31 · T2 rate +0.40 pp, mix −0.73 pp, Paid Social share +11.0 pp · T3 n = 18, raw 27.8% → 13.3% (rank 7), 0/18, min q = 0.40
+  - T4 mean AOV +18.0%, median −4.0%, 6 wholesale orders, skew 18.5 · T6 step 2026-08-12, about +20%, CUSUM on the same day
+- Deviations from brief / new deps: no new deps. Beyond the brief: a view-column interface test, and a third build in a new process for determinism. The stats-verifier ran before its fixes; the fixes were rechecked with its scripts and by the cross-reviewer.
+- Open questions / follow-ups:
+  - Orchestrator: decide CCRs #2–#4 before L-DATA starts. CCR #3 (EB estimator) also affects L-STATS, running in parallel.
+  - L-DATA: keep daily mean latency noise at about 4% or less, with no large one-day spikes. In simulations with a +20% step, the spec's non-robust STL CUSUM starts missing at about 6% noise, and a single +50% outlier day made it miss half the time. The fixture latency series already has a 4.5% secondary step against the 7.5% limit.
+  - Not asserted: the DATA_SPEC dataset sizes (±5%) and `vw_daily_kpis`; neither is in the T1–T6 table. T3's rank rests on tiny differences when the campaigns are no more spread than binomial.
+  - The Gemini cross-provider review of this PR is still due.
