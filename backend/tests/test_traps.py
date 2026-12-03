@@ -3,8 +3,8 @@
 Every statistic is computed here, from the semantic views, with scipy/statsmodels. Nothing is
 imported from `app.services`, and the generator's own measured values are ignored.
 
-DATA_SPEC names the views but not their columns. VIEW_COLUMNS is what these tests read from each
-(a view may have more); see Contract Change Request #2 in docs/workflow/BOARD.md.
+VIEW_COLUMNS follows DATA_SPEC "Columns the acceptance tests read", and the operational choices
+follow "How the tests read the table".
 
 Run with `uv run pytest -q tests/test_traps.py -rA` to see the measured values.
 """
@@ -42,16 +42,34 @@ VIEW_COLUMNS = {
     "vw_customer_ltv": {"customer_id", "tier", "tenure_days", "lifetime_revenue"},
     "vw_mobile_latency_daily": {"date", "device", "avg_checkout_latency_ms"},
 }
+# vw_daily_kpis is in the DATA_SPEC minimum set, though no trap reads it.
+REQUIRED_VIEWS = set(VIEW_COLUMNS) | {"vw_daily_kpis"}
+DATE_COLUMNS = (
+    ("vw_monthly_kpis", "month"),
+    ("vw_channel_funnel", "month"),
+    ("vw_mobile_latency_daily", "date"),
+)
+# DATA_SPEC "Global": these within 5%; campaigns and regions exactly.
+APPROXIMATE_SIZES = {
+    "fact_sessions": 60_000,
+    "fact_orders": 7_500,
+    "dim_customers": 4_500,
+    "dim_products": 120,
+}
 BASE_TABLES = {"dim_customers", "dim_campaigns", "dim_products", "fact_sessions", "fact_orders"}
 
 CHANNELS = {"Organic Search", "Paid Search", "Paid Social", "Email", "Referral", "Direct"}
 Q2 = ("2026-04", "2026-05", "2026-06")
 Q3 = ("2026-07", "2026-08", "2026-09")
 DAYS = pd.date_range("2025-12-01", "2026-11-30", freq="D")
+MONTH_STARTS = pd.date_range("2025-12-01", "2026-11-01", freq="MS")
+
+# T3: bounds on the prior concentration κ = α + β.
+KAPPA_BOUNDS = (1e-2, 1e6)
 
 # T6 step search: a step is looked for at least EDGE_DAYS from either end of the year and at least
 # GAP_DAYS (one weekly cycle) from a step already found. A further step of NOT_A_SHIFT or more,
-# relative to the starting level, counts as a level shift (half of the smallest planted +15%).
+# relative to the level before it, counts as a level shift (half of the smallest planted +15%).
 EDGE_DAYS = 21
 GAP_DAYS = 7
 NOT_A_SHIFT = 0.075
@@ -62,7 +80,7 @@ def query(conn: duckdb.DuckDBPyConnection, sql: str) -> pd.DataFrame:
 
 
 def months(column: pd.Series) -> pd.Series:
-    """'YYYY-MM' labels, whether the view returns DATE, TIMESTAMP or text."""
+    """'YYYY-MM' labels for a date or timestamp column."""
     return pd.to_datetime(column).dt.strftime("%Y-%m")
 
 
@@ -111,16 +129,115 @@ def table_checksums(path: Path) -> dict[str, tuple[int, str]]:
 
 
 def test_views_expose_the_columns_the_traps_read(novacart):
-    """DATA_SPEC "Semantic views": "All dashboard queries must go through views, not base tables
-    (the "governed SQL layer")."
+    """DATA_SPEC "Semantic views": "Every `vw_*` object is a real view in schema `main`." The
+    columns are those of "Columns the acceptance tests read (views may have more)", where
+    "`month` and `date` are DATE".
     """
-    found = query(novacart, "SELECT table_name, column_name FROM information_schema.columns")
-    missing = {}
-    for view, columns in VIEW_COLUMNS.items():
-        have = set(found.loc[found["table_name"] == view, "column_name"].str.lower())
-        if columns - have:
-            missing[view] = sorted(columns - have)
-    assert not missing, f"missing views or columns: {missing}"
+    objects = query(
+        novacart, "SELECT table_schema, table_name, table_type FROM information_schema.tables"
+    )
+    named = objects[objects["table_name"].str.lower().str.startswith("vw_")]
+    impostors = named[(named["table_schema"] != "main") | (named["table_type"] != "VIEW")]
+    assert impostors.empty, f"not views in schema main: {impostors.to_dict('records')}"
+    absent = REQUIRED_VIEWS - set(named["table_name"].str.lower())
+    assert not absent, f"missing views: {sorted(absent)}"
+
+    found = query(
+        novacart,
+        "SELECT lower(table_name) AS view, lower(column_name) AS name, data_type"
+        " FROM information_schema.columns WHERE table_schema = 'main'",
+    )
+    types = {(row.view, row.name): row.data_type for row in found.itertuples()}
+    missing = [
+        f"{view}.{column}"
+        for view, columns in VIEW_COLUMNS.items()
+        for column in sorted(columns)
+        if (view, column) not in types
+    ]
+    assert not missing, f"missing columns: {missing}"
+    not_dates = {f"{v}.{c}": types[v, c] for v, c in DATE_COLUMNS if types[v, c] != "DATE"}
+    assert not not_dates, f"columns that must be DATE: {not_dates}"
+
+
+def assert_one_row_per(conn: duckdb.DuckDBPyConnection, view: str, key: str, table: str) -> None:
+    """`view` has exactly the keys of `table`, each once. Arguments are constants, not input."""
+    in_view = conn.execute(f"SELECT {key} FROM {view} ORDER BY {key}").fetchall()
+    in_table = conn.execute(f"SELECT {key} FROM {table} ORDER BY {key}").fetchall()
+    assert in_view == in_table, (
+        f"{view} must have one row per {key} of {table}: {len(in_view)} vs {len(in_table)} rows"
+    )
+
+
+def test_view_rows_match_data_spec(novacart):
+    """DATA_SPEC "Columns the acceptance tests read": one row per month, per channel × month, per
+    campaign, per order and per customer; latency "one per day, all 365 days, at least `mobile`
+    and `desktop`". "Quarterly sessions and orders in `vw_channel_funnel` sum exactly to
+    `vw_monthly_kpis`, so both views assign each order to the same month." "`spend` is never null:
+    the `monthly_spend` of that channel's campaigns active in the month, 0 if none."
+    "`tenure_days` is measured to the fixed date `2026-11-30`, never `CURRENT_DATE`."
+
+    A campaign is active in a month if its start_date..end_date range touches that month.
+    """
+    assert_one_row_per(novacart, "vw_campaign_performance", "campaign_id", "dim_campaigns")
+    assert_one_row_per(novacart, "vw_order_values", "order_id", "fact_orders")
+    assert_one_row_per(novacart, "vw_customer_ltv", "customer_id", "dim_customers")
+
+    kpis = query(novacart, "SELECT month, sessions, orders FROM vw_monthly_kpis ORDER BY month")
+    assert pd.DatetimeIndex(pd.to_datetime(kpis["month"])).equals(MONTH_STARTS), (
+        "vw_monthly_kpis must have one row per month, dated its first day"
+    )
+
+    funnel = query(novacart, "SELECT channel, month, sessions, orders FROM vw_channel_funnel")
+    funnel["month"] = pd.to_datetime(funnel["month"])
+    assert not funnel.duplicated(["channel", "month"]).any(), "repeated channel x month rows"
+    cells = set(zip(funnel["channel"], funnel["month"], strict=True))
+    assert cells == {(channel, month) for channel in CHANNELS for month in MONTH_STARTS}
+    by_month = funnel.groupby("month")[["sessions", "orders"]].sum().sort_index()
+    # Month by month, which implies the quarterly sums.
+    assert np.array_equal(by_month.to_numpy(), kpis[["sessions", "orders"]].to_numpy()), (
+        "monthly sessions or orders differ between vw_channel_funnel and vw_monthly_kpis"
+    )
+
+    wrong_spend = query(
+        novacart,
+        "SELECT f.channel, f.month, f.spend, coalesce(sum(c.monthly_spend), 0) AS expected"
+        " FROM vw_channel_funnel AS f LEFT JOIN dim_campaigns AS c"
+        " ON c.channel = f.channel AND c.start_date <= last_day(f.month)"
+        " AND c.end_date >= f.month"
+        " GROUP BY f.channel, f.month, f.spend"
+        " HAVING f.spend IS NULL OR abs(f.spend - expected) > 0.005",
+    )
+    assert wrong_spend.empty, f"wrong spend:\n{wrong_spend.head(10)}"
+
+    (wrong_tenure,) = novacart.execute(
+        "SELECT count(*) FROM vw_customer_ltv AS v JOIN dim_customers AS d USING (customer_id)"
+        " WHERE v.tenure_days IS DISTINCT FROM date_diff('day', d.signup_date, DATE '2026-11-30')"
+    ).fetchone()
+    assert wrong_tenure == 0, (
+        f"{wrong_tenure} customers with tenure_days not measured to 2026-11-30"
+    )
+
+    latency = query(novacart, "SELECT date, device FROM vw_mobile_latency_daily")
+    assert not latency.duplicated().any(), "repeated date x device rows"
+    for device in ("mobile", "desktop"):
+        latency_series(novacart, device)  # asserts all 365 days, none null
+
+
+def test_dataset_sizes(novacart):
+    """DATA_SPEC "Global": "Sizes (±5%): sessions ≈ 60,000 · orders ≈ 7,500 · customers ≈ 4,500
+    · campaigns = 18 · regions = 6 · products ≈ 120."
+    """
+    counts = {
+        table: novacart.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+        for table in [*APPROXIMATE_SIZES, "dim_campaigns"]
+    }
+    (regions,) = novacart.execute("SELECT count(DISTINCT region) FROM dim_customers").fetchone()
+    print("sizes " + ", ".join(f"{t} {n:,}" for t, n in counts.items()) + f", regions {regions}")
+
+    for table, target in APPROXIMATE_SIZES.items():
+        assert counts[table] == pytest.approx(target, rel=0.05), table
+    assert counts["dim_campaigns"] == 18
+    assert regions == 6
 
 
 def test_same_seed_builds_identical_tables(
@@ -185,6 +302,8 @@ def test_t2_simpsons_paradox(novacart):
     funnel = query(
         novacart, "SELECT channel, month, sessions, orders, spend FROM vw_channel_funnel"
     )
+    # A fan-out join onto campaigns would double-count sessions and spend.
+    assert not funnel.duplicated(["channel", "month"]).any(), "repeated channel x month rows"
     funnel["month"] = months(funnel["month"])
     funnel = funnel.astype({"sessions": float, "orders": float, "spend": float})
     kpis = query(novacart, "SELECT month, sessions, orders FROM vw_monthly_kpis")
@@ -239,7 +358,7 @@ def fit_beta_binomial(successes: np.ndarray, trials: np.ndarray) -> tuple[float,
     Searched over logit(μ) and log(κ), with μ = α/(α+β) and κ = α+β. Up to a constant, one
     campaign's log likelihood is Σ_{i<k} log(μ + i/κ) + Σ_{i<n−k} log(1 − μ + i/κ)
     − Σ_{i<n} log(1 + i/κ). Unlike a difference of log-beta functions, this form stays smooth at
-    large κ. κ is capped at 1e6 because the likelihood is flat towards infinity when the
+    large κ. κ is bounded to KAPPA_BOUNDS; the likelihood is flat towards infinity when the
     campaigns are no more spread than binomial.
     """
     i = np.arange(trials.max())
@@ -261,7 +380,7 @@ def fit_beta_binomial(successes: np.ndarray, trials: np.ndarray) -> tuple[float,
             negative_log_likelihood,
             x0=[special.logit(pooled), np.log(start)],
             method="Nelder-Mead",
-            bounds=[(-10, 10), (np.log(1e-2), np.log(1e6))],
+            bounds=[(-10, 10), tuple(np.log(KAPPA_BOUNDS))],
             options={"xatol": 1e-8, "fatol": 1e-9, "maxiter": 5_000},
         )
         for start in (10, 100, 1_000)
@@ -278,8 +397,9 @@ def test_t3_small_sample_mirage(novacart):
     13th; two-sided exact binomial test of each campaign vs. the pooled rate (conversions /
     sessions over the 18 campaigns), BH-FDR at q = 0.05 ⇒ **0 of 18** significant"
 
-    The prior is the maximum-likelihood beta-binomial fit over the 18 campaigns (CCR #3); the
-    shrunk rate is the posterior mean (α + k)/(α + β + n).
+    "How the tests read the table": "Beta(α, β) fitted by maximum likelihood on the beta-binomial
+    marginal of the 18 campaigns, with κ = α + β bounded to [1e-2, 1e6] and a cancellation-safe
+    log-likelihood; shrunk rate = (α + k) / (α + β + n)."
     """
     campaigns = query(
         novacart,
@@ -327,7 +447,8 @@ def test_t4_whale_skew(novacart):
     """DATA_SPEC T4 | Whale Skew | "Q3 vs Q2: mean AOV +15% to +21%; median AOV −2% to −6%;
     exactly 6 orders from `is_wholesale` customers in Q3; Q3 order-value skewness γ₁ > 3"
 
-    Order value is `gross_revenue` (CCR #4); γ₁ is the moment coefficient m3 / m2^1.5.
+    "How the tests read the table": "order value = `gross_revenue`." γ₁ is the moment coefficient
+    m3 / m2^1.5.
     """
     orders = order_values(novacart)
     month = months(orders["order_ts"])
@@ -361,8 +482,8 @@ def test_t5_confounded_promo(novacart):
     OLS `net_margin ~ promo + tenure_days + C(tier)`: promo coef **< 0** with p < 0.05; promo share
     among VIP ≥ 3× among Standard; all VIFs < 5"
 
-    A SAVE20 user is a customer with at least one SAVE20 order; both LTV groups are purchasers.
-    The regression and the promo shares are per order (CCR #4).
+    "How the tests read the table": "a `SAVE20` user has at least one `SAVE20` order; the naive
+    LTV comparison covers purchasers only; the OLS and the promo share by tier are per order."
     """
     orders = order_values(novacart)
     customers = query(
@@ -451,14 +572,18 @@ def test_t6_mobile_latency_changepoint(novacart):
     shift of +15% to +30% on a date in 2026-08 (±7 days); desktop has none; CUSUM on the residuals
     of a **non-robust** STL (`period=7, robust=False`) finds it within ±7 days"
 
-    The reference date and size come from a least-squares step fit with day-of-week effects and a
-    linear trend, so gradual drift is not counted as a shift. CUSUM is S_t = Σ_{i≤t} (e_i − ē); the
-    new level starts the day after |S_t| peaks. "Single" and "none" mean no (further) step of 7.5%
-    or more, searched as described at EDGE_DAYS and GAP_DAYS (CCR #4).
+    "How the tests read the table": STL has "the default seasonal window (7)". "The reference step
+    is a least-squares fit with day-of-week effects and a linear trend, sized relative to the mean
+    before it. CUSUM dates the new level from the day after |S_t| peaks. "Single" and "none" mean
+    no further mobile step and no desktop step of 7.5% or more (searched at least 21 days from the
+    year's ends and 7 days from the first step); a further mobile step is sized against the mean
+    before the first step." Here S_t = Σ_{i≤t} (e_i − ē).
     """
     mobile = latency_series(novacart, "mobile")
     desktop = latency_series(novacart, "desktop")
 
+    # Caveat: each search fits one edge, so a short bump that reverts is diluted and can pass the
+    # "single" and "none" checks.
     split, step = best_level_shift(mobile)
     when = mobile.index[split]
     relative = step / mobile.iloc[:split].mean()
@@ -467,7 +592,7 @@ def test_t6_mobile_latency_changepoint(novacart):
     desktop_split, desktop_step = best_level_shift(desktop)
     desktop_relative = desktop_step / desktop.iloc[:desktop_split].mean()
 
-    resid = STL(mobile, period=7, robust=False).fit().resid.to_numpy()
+    resid = STL(mobile, period=7, robust=False).fit().resid.to_numpy()  # seasonal window: 7
     cusum = np.cumsum(resid - resid.mean())
     detected = int(np.argmax(np.abs(cusum))) + 1
     error_days = detected - split
