@@ -26,3 +26,10 @@ Tune the traps in order T2 → T1 → T3 → T4 → T5 → T6 (see the DATA_SPEC
 Not every session in a paid, email or referral channel needs a `campaign_id`: keep campaign sizes bounded,
 or low-converting channels (Paid Social after T2) make their campaigns significant and break T3.
 T6 is checked on the residuals of a non-robust STL.
+Read DATA_SPEC "Columns the acceptance tests read" and "How the tests read the table" before designing views.
+The tests also check the DATA_SPEC dataset sizes (±5%).
+- T3: keep campaigns mildly more spread than binomial, so the fitted κ = α + β stays well inside its bounds
+  (aim for κ < 1e4).
+- T6: keep daily mean latency noise at about 4% or less, with no large one-day spikes.
+- The PR #7 review comment reports that a prototype generator passed all 8 trap tests at once (partial
+  campaign attribution, about 2.5% daily latency noise).

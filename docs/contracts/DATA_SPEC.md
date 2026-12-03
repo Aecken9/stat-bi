@@ -69,6 +69,22 @@
 Minimum set (more welcome): `vw_daily_kpis`, `vw_monthly_kpis`, `vw_channel_funnel` (by channel × month),
 `vw_campaign_performance`, `vw_order_values`, `vw_customer_ltv`, `vw_mobile_latency_daily`.
 All dashboard queries must go through views, not base tables (the "governed SQL layer").
+Every `vw_*` object is a real view in schema `main`.
+
+### Columns the acceptance tests read (views may have more)
+| view | columns | rows |
+|---|---|---|
+| `vw_monthly_kpis` | `month, sessions, orders` | one per month |
+| `vw_channel_funnel` | `channel, month, sessions, orders, spend` | one per channel × month |
+| `vw_campaign_performance` | `campaign_id, sessions, orders` | one per campaign |
+| `vw_order_values` | `order_id, customer_id, order_ts, gross_revenue, net_margin, promo_code, is_wholesale` | one per order |
+| `vw_customer_ltv` | `customer_id, tier, tenure_days, lifetime_revenue` | one per customer |
+| `vw_mobile_latency_daily` | `date, device, avg_checkout_latency_ms` | one per day, all 365 days, at least `mobile` and `desktop` |
+
+`month` and `date` are DATE (`month` = first day of the month). Quarterly sessions and orders in
+`vw_channel_funnel` sum exactly to `vw_monthly_kpis`, so both views assign each order to the same month.
+`spend` is never null: the `monthly_spend` of that channel's campaigns active in the month, 0 if none.
+`tenure_days` is measured to the fixed date `2026-11-30`, never `CURRENT_DATE`.
 
 ## Planted traps: acceptance criteria
 `backend/tests/test_traps.py` asserts each of these against the generated DB. **The data lane is done
@@ -82,6 +98,19 @@ only when every assertion passes.**
 | T4 | Whale Skew | Q3 vs Q2: mean AOV +15% to +21%; median AOV −2% to −6%; exactly 6 orders from `is_wholesale` customers in Q3; Q3 order-value skewness γ₁ > 3 |
 | T5 | Confounded Promo | Naive: mean customer LTV of `SAVE20` users > non-users. OLS `net_margin ~ promo + tenure_days + C(tier)`: promo coef **< 0** with p < 0.05; promo share among VIP ≥ 3× among Standard; all VIFs < 5 |
 | T6 | Mobile latency changepoint | `vw_mobile_latency_daily` has a single level shift of +15% to +30% on a date in 2026-08 (±7 days); desktop has none; CUSUM on the residuals of a **non-robust** STL (`period=7, robust=False`) finds it within ±7 days |
+
+### How the tests read the table
+- **T3 shrinkage:** Beta(α, β) fitted by maximum likelihood on the beta-binomial marginal of the 18
+  campaigns, with κ = α + β bounded to [1e-2, 1e6] and a cancellation-safe log-likelihood;
+  shrunk rate = (α + k) / (α + β + n). `services/modeling.py` uses the same estimator.
+- **T4:** order value = `gross_revenue`.
+- **T5:** a `SAVE20` user has at least one `SAVE20` order; the naive LTV comparison covers purchasers only;
+  the OLS and the promo share by tier are per order.
+- **T6:** STL is statsmodels `STL(period=7, robust=False)` with the default seasonal window (7). The
+  reference step is a least-squares fit with day-of-week effects and a linear trend, sized relative to the
+  mean before it. CUSUM dates the new level from the day after |S_t| peaks. "Single" and "none" mean no
+  further mobile step and no desktop step of 7.5% or more (searched at least 21 days from the year's ends
+  and 7 days from the first step); a further mobile step is sized against the mean before the first step.
 
 Implementation hint: generate a "clean" baseline first, then apply each trap as a separate, named
 function (`plant_phantom_crisis(df, rng)`, ...) so each one is testable and tunable on its own.
