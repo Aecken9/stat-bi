@@ -160,6 +160,34 @@ def test_openapi_lists_exactly_the_contract_operations():
     assert "HTTPValidationError" not in components
 
 
+@pytest.mark.parametrize("name", ENDPOINTS)
+def test_route_declares_its_contract_models(name):
+    model, method, url, body = ENDPOINTS[name]
+    path = url.split("?")[0]
+    if name.startswith("dashboard-chart-"):
+        path = "/api/dashboard/chart/{chart_id}"
+    operation = app.openapi()["paths"][path][method.lower()]
+    schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
+    if name == "datasets":
+        assert schema["type"] == "array"
+        schema, model = schema["items"], s.Dataset
+    assert schema["$ref"] == f"#/components/schemas/{model.__name__}"
+    if body is not None:
+        content = operation["requestBody"]["content"]["application/json"]["schema"]
+        request_name = model.__name__.removesuffix("Response") + "Request"
+        assert content["$ref"] == f"#/components/schemas/{request_name}"
+
+
+@pytest.mark.parametrize(
+    ("model", "field"), [("HypothesisRequest", "alpha"), ("TimeseriesRequest", "horizon")]
+)
+def test_defaulted_request_fields_stay_optional_in_generated_types(model, field):
+    # openapi-typescript marks a property with a `default` as required, so neither may appear.
+    schema = app.openapi()["components"]["schemas"][model]
+    assert field not in schema["required"]
+    assert "default" not in schema["properties"][field]
+
+
 def test_cors_allows_the_vite_dev_server():
     response = client.options(
         "/api/dashboard/kpis",
@@ -199,6 +227,14 @@ def test_upload_without_a_file_is_upload_invalid():
     response = client.post("/api/datasets/upload")
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "upload_invalid"
+
+
+def test_unparseable_upload_is_upload_invalid():
+    response = client.post(
+        "/api/datasets/upload", content=b"x", headers={"Content-Type": "multipart/form-data"}
+    )
+    assert response.status_code == 400
+    assert s.ErrorResponse.model_validate(response.json()).error.code == "upload_invalid"
 
 
 def test_request_defaults():
@@ -349,6 +385,16 @@ def test_t3_small_sample_mirage():
     assert by_id[rows[top]["campaign_id"]]["raw_rank"] == 1
     assert overlay["n_significant"] == 0
     assert not any(row["significant"] for row in overlay["rows"])
+    assert overlay["pooled_rate_pct"] == pytest.approx(100 * pooled, abs=1e-3)
+    q_values = stats.false_discovery_control(p_values, method="bh")
+    for i, row in enumerate(rows):
+        shown = by_id[row["campaign_id"]]
+        interval = stats.binomtest(int(k[i]), int(n[i])).proportion_ci(method="wilson")
+        assert shown["p_value"] == pytest.approx(p_values[i], rel=1e-3)
+        assert shown["q_value"] == pytest.approx(q_values[i], rel=1e-3)
+        assert shown["shrunk_pct"] == pytest.approx(100 * shrunk[i], abs=1e-3)
+        assert shown["ci_low"] == pytest.approx(100 * interval.low, abs=1e-3)
+        assert shown["ci_high"] == pytest.approx(100 * interval.high, abs=1e-3)
 
 
 def test_t4_whale_skew():
@@ -421,11 +467,15 @@ def test_t6_mobile_latency_changepoint():
     index = [row["date"] for row in stl].index(changepoint["date"])
     shift = observed[index:].mean() - observed[:index].mean()
     deseasonalized = observed - np.array([row["seasonal"] for row in stl])
-    cusum = np.cumsum(deseasonalized - deseasonalized.mean())
+    residuals = np.array([row["resid"] for row in stl])
 
     assert len(stl) == 365
     assert (when.year, when.month) == (2026, 8)
-    assert abs(int(np.argmax(np.abs(cusum))) + 1 - index) <= 7
+    # DATA_SPEC words T6 as CUSUM on the STL residuals; the level shift itself is clearest on the
+    # deseasonalized series. Both must land on the reported date.
+    for series in (residuals, deseasonalized):
+        cusum = np.cumsum(series - series.mean())
+        assert abs(int(np.argmax(np.abs(cusum))) + 1 - index) <= 7
     assert changepoint["magnitude"] == pytest.approx(shift, abs=0.01)
     assert 0.15 <= shift / observed[:index].mean() <= 0.30
     assert changepoint["p_value"] < 0.05
@@ -456,5 +506,47 @@ def test_blindspot_evidence_matches_the_other_fixtures():
     assert evidence["changepoint"]["date"] == changepoint["date"]
     assert evidence["changepoint"]["shift_ms"] == changepoint["magnitude"]
     assert evidence["multiple_testing"]["significant_after_bh"] == 0
+
+    hypothesis = load("statlab-hypothesis")["result"]
+    assert evidence["phantom_crisis"]["z"] == pytest.approx(hypothesis["z"], abs=0.001)
+    assert evidence["phantom_crisis"]["delta_pct"] == hypothesis["relative_lift_pct"]
+    assert evidence["simpson"]["rate_effect_pp"] == kitagawa["rate_effect_pp"]
+    channels = load("dashboard-chart-channel")["lens_overlay"]["channels"]
+    social = next(c for c in channels if c["channel"] == "Paid Social")
+    assert evidence["simpson"]["paid_social_share_change_pp"] == pytest.approx(
+        social["q3_share_pct"] - social["q2_share_pct"], abs=0.001
+    )
+
+    campaigns = load("dashboard-chart-campaigns")
+    top = campaigns["data"]["rows"][0]
+    shown = next(
+        r for r in campaigns["lens_overlay"]["rows"] if r["campaign_id"] == top["campaign_id"]
+    )
+    assert evidence["small_sample"] == {
+        "campaign": top["campaign_name"],
+        "n_sessions": top["sessions"],
+        "raw_pct": top["conversion_pct"],
+        "shrunk_pct": shown["shrunk_pct"],
+        "shrunk_rank": shown["shrunk_rank"],
+    }
+    assert evidence["multiple_testing"]["min_q_value"] == pytest.approx(
+        min(r["q_value"] for r in campaigns["lens_overlay"]["rows"]), rel=1e-3
+    )
+
+    q2, q3 = load("dashboard-chart-aov")["data"]["quarters"]
+    for key, field in (
+        ("mean_change_pct", "mean_order_value"),
+        ("median_change_pct", "median_order_value"),
+    ):
+        assert evidence["whale_skew"][key] == pytest.approx(
+            100 * (q3[field] / q2[field] - 1), abs=0.001
+        )
+
+    stl = load("statlab-timeseries")["stl"]
+    before = [row["observed"] for row in stl if row["date"] < changepoint["date"]]
+    assert evidence["changepoint"]["shift_pct"] == pytest.approx(
+        100 * changepoint["magnitude"] / np.mean(before), abs=0.01
+    )
+
     trend = load("dashboard-chart-trend")["lens_overlay"]["changepoints"]
     assert [c["date"] for c in trend] == [changepoint["date"]]

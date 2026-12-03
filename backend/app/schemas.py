@@ -225,7 +225,8 @@ class HypothesisRequest(ApiModel):
     metric: str
     group_by: str
     groups: tuple[str, str] | None = None
-    alpha: float = Field(default=0.05, gt=0, lt=1)
+    # default_factory keeps `default` out of the JSON schema, so the generated TS field is optional.
+    alpha: float = Field(default_factory=lambda: 0.05, gt=0, lt=1, description="Default 0.05")
 
 
 class HypothesisResponse(ApiModel):
@@ -268,7 +269,7 @@ class TimeseriesRequest(ApiModel):
     filters: Filters
     metric: str
     freq: Literal["D", "W"]
-    horizon: int = Field(default=30, ge=1, le=365)
+    horizon: int = Field(default_factory=lambda: 30, ge=1, le=365, description="Default 30")
 
 
 class StlPoint(ApiModel):

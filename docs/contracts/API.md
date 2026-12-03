@@ -92,6 +92,10 @@ in v1. The Wave 2 lanes pin them down via Contract Change Requests once the real
 What the v1 fixtures contain, so frontend lanes have something concrete to render. The fixture files
 are the detail; Wave 2 lanes may change any of this through a Contract Change Request.
 
+Totals agree across the KPI, trend, channel, AOV and dataset fixtures. **Campaign rows don't add up
+to them:** they are a smaller sample of attributed sessions and orders, so don't cross-total them
+with the channel fixture.
+
 | Fixture | `data` / `result` | `lens_overlay` / `charts` / other open fields |
 |---|---|---|
 | `dashboard-chart-trend` | `{ granularity, points: {period, sessions, orders, conversion_pct, revenue, aov}[] }` | `{ conversion_ci: {period, ci_low, ci_high}[], changepoints: {metric, device, date, magnitude, p_value}[] }` |

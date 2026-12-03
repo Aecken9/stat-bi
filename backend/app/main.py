@@ -10,9 +10,11 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request, UploadFile
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from starlette.exceptions import HTTPException
 
 from app.schemas import (
     BlindspotsRequest,
@@ -24,6 +26,7 @@ from app.schemas import (
     DatasetUploadResponse,
     DistributionRequest,
     DistributionResponse,
+    ErrorCode,
     ErrorDetail,
     ErrorResponse,
     FilterOptionsResponse,
@@ -59,14 +62,26 @@ app.add_middleware(
 )
 
 
+def _error(status: int, code: ErrorCode, message: str) -> JSONResponse:
+    body = ErrorResponse(error=ErrorDetail(code=code, message=message))
+    return JSONResponse(status_code=status, content=body.model_dump())
+
+
 @app.exception_handler(RequestValidationError)
 async def request_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
-    code = "upload_invalid" if request.url.path == UPLOAD_PATH else "bad_filter"
+    code: ErrorCode = "upload_invalid" if request.url.path == UPLOAD_PATH else "bad_filter"
     message = "; ".join(
         f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}" for error in exc.errors()
     )
-    body = ErrorResponse(error=ErrorDetail(code=code, message=message))
-    return JSONResponse(status_code=422, content=body.model_dump())
+    return _error(422, code, message)
+
+
+@app.exception_handler(HTTPException)
+async def http_error(request: Request, exc: HTTPException) -> Response:
+    # A multipart body that can't be parsed fails before validation, as a bare 400.
+    if request.url.path == UPLOAD_PATH and exc.status_code == 400:
+        return _error(400, "upload_invalid", str(exc.detail))
+    return await http_exception_handler(request, exc)
 
 
 def _fixture(name: str) -> Any:
@@ -74,7 +89,7 @@ def _fixture(name: str) -> Any:
 
 
 def _route_options(model: Any) -> dict[str, Any]:
-    # exclude_unset keeps the wire body identical to the fixture (no injected nulls).
+    # exclude_unset: optional fields a fixture omits stay absent instead of arriving as null.
     return {"response_model": model, "response_model_exclude_unset": True}
 
 
