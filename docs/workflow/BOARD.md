@@ -24,7 +24,7 @@ Gemini models: **Neon** (`gemini-4-neon`, the "Pro" tier) for heavy coding and a
 | L-CONTRACT | W0 | C / Sonnet (plan mode) | `backend/pyproject.toml`, `backend/uv.lock`, `backend/app/{__init__,schemas,main}.py`, `backend/tests/test_schemas.py`, `frontend/src/mocks/**`, `docs/contracts/**`, `.github/**` | — | `briefs/W0-L-CONTRACT.md` | done |
 | L-SCAFFOLD | W0 | G / Gemini 4 Hydrogen | `frontend/**` except `src/mocks`, `src/api/types.ts`; `docs/img/w0-shell.png` | — | `briefs/W0-L-SCAFFOLD.md` | done |
 | L-TRAPTEST | W1 | C / Sonnet | `backend/tests/test_traps.py`, `backend/tests/conftest.py` | L-CONTRACT | `briefs/W1-L-TRAPTEST.md` | done |
-| L-DATA | W1 | G / Neon | `sql/**`, `backend/app/db/**` | L-TRAPTEST | `briefs/W1-L-DATA.md` | doing |
+| L-DATA | W1 | G / Neon | `sql/**`, `backend/app/db/**` | L-TRAPTEST | `briefs/W1-L-DATA.md` | review |
 | L-STATS | W1 | C / Sonnet | `backend/app/services/{__init__,hypothesis,modeling,timeseries,distributions,interpret}.py`, `backend/tests/test_stats_*.py` | L-CONTRACT | `briefs/W1-L-STATS.md` | done |
 | L-FE-SHELL | W1 | G / Neon | `frontend/src/components/{HeaderBar,KpiStrip,DashboardGrid,SqlDrawer}*`, `frontend/src/App.tsx`, `frontend/src/state/**`, `frontend/package.json`, `frontend/package-lock.json`, `docs/img/w1-*.png` | L-SCAFFOLD | `briefs/W1-L-FE-SHELL.md` | done |
 | L-API | W2 | C / Sonnet | `backend/app/main.py`, `backend/app/routers/**`, `backend/app/services/blindspots.py`, `backend/tests/test_api_*.py` | L-DATA, L-STATS | write at W1 gate | todo |
@@ -163,3 +163,23 @@ Gemini models: **Neon** (`gemini-4-neon`, the "Pro" tier) for heavy coding and a
 ### Orchestrator notes after L-STATS merged — 2026-12-03
 - For the Wave 2 briefs (L-API, L-FE-LAB): pin the continuous-metric hypothesis result keys (they differ from the binary mock, some can be null) in API.md; call `analyze_timeseries`; map `InsufficientDataError` to `insufficient_data`.
 - Open design deviation (with the user): `analyze_timeseries` dates a shift on observed − seasonal, so its date can differ from the DATA_SPEC residual reading by a few days (both within ±7 on synthetic data).
+
+### L-DATA — 2026-12-03 — Gemini 4 Neon (Antigravity)
+- Delivered:
+  - `sql/01_schema.sql`: NovaCart star schema (`dim_customers`, `dim_campaigns`, `dim_products`, `fact_sessions`, `fact_orders`) with PK/FK/unique constraints matching `docs/contracts/DATA_SPEC.md`.
+  - `sql/02_semantic_views.sql`: 7 governed views in `main` (`vw_daily_kpis`, `vw_monthly_kpis`, `vw_channel_funnel`, `vw_campaign_performance`, `vw_order_values`, `vw_customer_ltv`, `vw_mobile_latency_daily`) with DATE `month`/`date` columns, non-fan-out `spend` aggregation, fixed `2026-11-30` `tenure_days`, and dashboard/Stat Lab convenience columns.
+  - `backend/app/db/database.py` & `backend/app/db/__init__.py`: `get_conn(dataset="novacart", read_only=True)`, `db_session(...)`, `load_csv(path, table, *, dataset=None)` (parameterized `read_csv_auto(?, header=true)` into isolated `backend/data/uploads/<dataset>.duckdb` files with identifier validation), `dataset_path()`, and `list_datasets()`.
+  - `backend/app/db/seed_novacart.py`: vectorized deterministic generator (`SEED = 20261203` with `np.random.SeedSequence` child generators), clean baseline + modular `plant_*()` functions for T1–T6, `build(path: Path) -> dict[str, float]` returning measured view statistics, and CLI `__main__` entrypoint.
+- Verified (after rebase on `b217898`): `uv sync` ok · `uv run ruff check .`: "All checks passed!" · `uv run python -m app.db.seed_novacart` (twice): 0.74s and 0.77s (< 20s), all 33 measured metrics identical · `uv run pytest -q tests/test_traps.py -rA`: 10 passed (0 skipped) · `uv run pytest -q -rs`: 246 passed, 1 warning (0 skipped) · relational/view invariants + `database.py` `get_conn`/`load_csv`/validation smoke checks passed.
+- Measured (from `backend/data/novacart.duckdb` semantic views, `SEED = 20261203`):
+  - Sizes: `fact_sessions` 59,000 · `fact_orders` 7,707 · `dim_customers` 4,500 · `dim_products` 120 · `dim_campaigns` 18 · `regions` 6
+  - T1 (Phantom Crisis): Oct 569/4,620 (12.3160%) → Nov 524/4,480 (11.6964%), relative drop 5.03%, z = −0.909, p = 0.3634
+  - T2 (Simpson's Paradox): overall Q2 13.4613% → Q3 12.8710%, all 6 channels rise (Direct 13.07% → 13.49%, Email 16.96% → 18.49%, Organic Search 13.88% → 14.31%, Paid Search 14.04% → 14.96%, Paid Social 5.62% → 6.00%, Referral 14.84% → 15.21%), Paid Social share +13.86 pp, spend Q2 $12,975 → Q3 $15,709, Kitagawa rate effect +0.668 pp, mix effect −1.259 pp
+  - T3 (Small-Sample Mirage): Campaign 18 (`Alumni Pilot`) n = 18, k = 5, raw 27.778% (#1) → EB shrunk 15.490% (rank 6), pooled 15.241%, prior α = 97.93, β = 548.55 (κ = 646.5), 0/18 significant after BH-FDR (min q = 0.2015)
+  - T4 (Whale Skew): Q2 n = 1,999 (mean $136.47, median $99.90) → Q3 n = 1,995 (mean $159.42, median $94.86), mean AOV +16.82%, median AOV −5.05%, 6 Q3 wholesale orders (6 all periods), Q3 skewness γ₁ = 18.02
+  - T5 (Confounded Promo): naive LTV `SAVE20` users $866.27 vs others $193.13 (naive `net_margin ~ promo` +$1.76, p = 0.443); controlled OLS `net_margin ~ promo + tenure_days + C(tier)` promo coef −$40.64 (p = 6.25e-54, n = 7,707); promo share VIP 64.53% vs Standard 6.28% (10.3×); max VIF 2.03
+  - T6 (Mobile Latency Changepoint): mobile step on 2026-08-12: +168.8 ms (+20.61%), best further mobile step +0.76%, desktop best step +1.13% (2026-11-05), non-robust STL residual CUSUM changepoint 2026-08-12 (+0 d from step)
+- Deviations from brief / new deps: none (no new dependencies). Uploaded CSVs are stored in isolated per-dataset DuckDB files under `backend/data/uploads/<dataset>.duckdb` so read-only serving of `novacart.duckdb` never hits DuckDB mixed read/write lock conflicts.
+- Open questions / follow-ups:
+  - `L-BIQ` / `L-API`: all 7 semantic views expose extra convenience columns (e.g. `conversion_rate`, `revenue`, `aov`, `net_margin`, `campaign_name`, `roi`, `used_promo`, `channel`, `device`, `region`, `tier`) in addition to the DATA_SPEC minimum columns.
+  - `L-CSV`: `load_csv(path, table, *, dataset=None)` writes to `backend/data/uploads/<dataset>.duckdb` and returns row count; `get_conn(dataset, read_only=True)` and `list_datasets()` read from the same directory (overridable via `STATLENS_DATA_DIR`).
