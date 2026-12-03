@@ -25,7 +25,7 @@ Gemini models: **Neon** (`gemini-4-neon`, the "Pro" tier) for heavy coding and a
 | L-SCAFFOLD | W0 | G / Gemini 4 Hydrogen | `frontend/**` except `src/mocks`, `src/api/types.ts`; `docs/img/w0-shell.png` | — | `briefs/W0-L-SCAFFOLD.md` | done |
 | L-TRAPTEST | W1 | C / Sonnet | `backend/tests/test_traps.py`, `backend/tests/conftest.py` | L-CONTRACT | `briefs/W1-L-TRAPTEST.md` | done |
 | L-DATA | W1 | G / Neon | `sql/**`, `backend/app/db/**` | L-TRAPTEST | `briefs/W1-L-DATA.md` | doing |
-| L-STATS | W1 | C / Sonnet | `backend/app/services/{__init__,hypothesis,modeling,timeseries,distributions,interpret}.py`, `backend/tests/test_stats_*.py` | L-CONTRACT | `briefs/W1-L-STATS.md` | review |
+| L-STATS | W1 | C / Sonnet | `backend/app/services/{__init__,hypothesis,modeling,timeseries,distributions,interpret}.py`, `backend/tests/test_stats_*.py` | L-CONTRACT | `briefs/W1-L-STATS.md` | done |
 | L-FE-SHELL | W1 | G / Neon | `frontend/src/components/{HeaderBar,KpiStrip,DashboardGrid,SqlDrawer}*`, `frontend/src/App.tsx`, `frontend/src/state/**`, `frontend/package.json`, `frontend/package-lock.json`, `docs/img/w1-*.png` | L-SCAFFOLD | `briefs/W1-L-FE-SHELL.md` | done |
 | L-API | W2 | C / Sonnet | `backend/app/main.py`, `backend/app/routers/**`, `backend/app/services/blindspots.py`, `backend/tests/test_api_*.py` | L-DATA, L-STATS | write at W1 gate | todo |
 | L-BIQ | W2 | G / Neon | `backend/app/services/bi_queries.py`, `sql/03_audit_queries.sql`, `backend/tests/test_bi_queries.py` | L-DATA | write at W1 gate | todo |
@@ -159,3 +159,7 @@ Gemini models: **Neon** (`gemini-4-neon`, the "Pro" tier) for heavy coding and a
   - `magnitude` is mean after − mean before on that series, not the least-squares step with weekday effects and trend: with 40 ms a year of drift it reads 186–189 ms for a true 170 (the reference reads 164–170)
   - Acceptance is p ≤ 0.01, ≥ 1 noise SD, step beats line and 14-day segments, not the tests' 7.5% "single"/"none" rule
 - Follow-up for the orchestrator: if the reported T6 date must equal the tests' reading, `analyze_timeseries` could date accepted shifts from the residual peak nearby (not done here).
+
+### Orchestrator notes after L-STATS merged — 2026-12-03
+- For the Wave 2 briefs (L-API, L-FE-LAB): pin the continuous-metric hypothesis result keys (they differ from the binary mock, some can be null) in API.md; call `analyze_timeseries`; map `InsufficientDataError` to `insufficient_data`.
+- Open design deviation (with the user): `analyze_timeseries` dates a shift on observed − seasonal, so its date can differ from the DATA_SPEC residual reading by a few days (both within ±7 on synthetic data).
