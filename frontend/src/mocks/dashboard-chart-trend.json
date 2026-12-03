@@ -1,0 +1,51 @@
+{
+  "chart_id": "trend",
+  "data": {
+    "granularity": "month",
+    "points": [
+      {"period": "2025-12", "sessions": 5600, "orders": 762, "conversion_pct": 13.6071, "revenue": 89418.98, "aov": 117.35},
+      {"period": "2026-01", "sessions": 4600, "orders": 584, "conversion_pct": 12.6957, "revenue": 65604.87, "aov": 112.34},
+      {"period": "2026-02", "sessions": 4400, "orders": 568, "conversion_pct": 12.9091, "revenue": 63898.89, "aov": 112.5},
+      {"period": "2026-03", "sessions": 4800, "orders": 629, "conversion_pct": 13.1042, "revenue": 75006.9, "aov": 119.25},
+      {"period": "2026-04", "sessions": 4850, "orders": 649, "conversion_pct": 13.3814, "revenue": 74419.59, "aov": 114.67},
+      {"period": "2026-05", "sessions": 5050, "orders": 676, "conversion_pct": 13.3861, "revenue": 79795.26, "aov": 118.04},
+      {"period": "2026-06", "sessions": 4950, "orders": 663, "conversion_pct": 13.3939, "revenue": 76374.59, "aov": 115.2},
+      {"period": "2026-07", "sessions": 5147, "orders": 673, "conversion_pct": 13.0756, "revenue": 91146.1, "aov": 135.43},
+      {"period": "2026-08", "sessions": 5300, "orders": 692, "conversion_pct": 13.0566, "revenue": 88329.04, "aov": 127.64},
+      {"period": "2026-09", "sessions": 5053, "orders": 659, "conversion_pct": 13.0418, "revenue": 97547.68, "aov": 148.02},
+      {"period": "2026-10", "sessions": 4620, "orders": 565, "conversion_pct": 12.2294, "revenue": 63546.1, "aov": 112.47},
+      {"period": "2026-11", "sessions": 4480, "orders": 517, "conversion_pct": 11.5402, "revenue": 57095.02, "aov": 110.44}
+    ]
+  },
+  "lens_overlay": {
+    "conversion_ci": [
+      {"period": "2025-12", "ci_low": 12.734, "ci_high": 14.53},
+      {"period": "2026-01", "ci_low": 11.765, "ci_high": 13.689},
+      {"period": "2026-02", "ci_low": 11.951, "ci_high": 13.932},
+      {"period": "2026-03", "ci_low": 12.179, "ci_high": 14.088},
+      {"period": "2026-04", "ci_low": 12.452, "ci_high": 14.369},
+      {"period": "2026-05", "ci_low": 12.475, "ci_high": 14.353},
+      {"period": "2026-06", "ci_low": 12.473, "ci_high": 14.371},
+      {"period": "2026-07", "ci_low": 12.182, "ci_high": 14.024},
+      {"period": "2026-08", "ci_low": 12.176, "ci_high": 13.991},
+      {"period": "2026-09", "ci_low": 12.141, "ci_high": 13.998},
+      {"period": "2026-10", "ci_low": 11.316, "ci_high": 13.206},
+      {"period": "2026-11", "ci_low": 10.637, "ci_high": 12.509}
+    ],
+    "changepoints": [
+      {"metric": "checkout_latency_ms", "device": "mobile", "date": "2026-08-12", "magnitude": 170.45, "p_value": 0.001}
+    ]
+  },
+  "sql": [
+    {
+      "label": "Monthly trend",
+      "sql": "SELECT month, sessions, orders, conversion_rate, revenue, aov FROM vw_monthly_kpis WHERE month BETWEEN ? AND ? ORDER BY month",
+      "params": ["2025-12-01", "2026-11-01"]
+    },
+    {
+      "label": "Daily mobile checkout latency",
+      "sql": "SELECT date, avg_checkout_latency_ms FROM vw_mobile_latency_daily WHERE device = ? AND date BETWEEN ? AND ? ORDER BY date",
+      "params": ["mobile", "2025-12-01", "2026-11-30"]
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+[
+  {
+    "id": "novacart",
+    "name": "NovaCart E-Commerce & Digital Marketing",
+    "source": "builtin",
+    "row_counts": {
+      "dim_customers": 4500,
+      "dim_campaigns": 18,
+      "dim_products": 120,
+      "fact_sessions": 58850,
+      "fact_orders": 7637
+    }
+  },
+  {
+    "id": "upload_7f3a9c",
+    "name": "marketing_leads.csv",
+    "source": "upload",
+    "row_counts": {"marketing_leads": 1200}
+  }
+]

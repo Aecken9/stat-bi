@@ -73,3 +73,31 @@ in v1. The Wave 2 lanes pin them down via Contract Change Requests once the real
 ## Errors
 `{ error: { code: string, message: string } }` with HTTP 4xx/5xx. `code` values: `bad_filter`,
 `dataset_not_found`, `insufficient_data` (e.g. n < 30 for a test), `upload_invalid`.
+
+## v1 conventions (clarifications added with `schemas.py`)
+- **Percent values are in percent:** `12.0` means 12%. This covers `unit: "pct"` values, their
+  `previous` and CI bounds, every `*_pct` field, and `trim_pct`. `*_pp` fields are percentage points.
+  `delta_pct` is the *relative* change from `previous`. `alpha`, `p_value` and `q_value` are 0–1.
+- **Bounds (enforced):** `trim_pct` 0–5 (required); `alpha` strictly between 0 and 1, default 0.05;
+  `horizon` 1–365 periods, default 30; p-values 0–1; `predictors` non-empty. Unknown keys are rejected.
+- **Optional fields** that are absent may also arrive as `null`.
+- **Request validation failures** return HTTP 422 with the error shape above: `upload_invalid` on the
+  upload route, otherwise `bad_filter`.
+- **Changepoints:** `date` is the first day of the new level; `magnitude` is the signed level shift
+  (after − before) in the metric's own units (ms for `checkout_latency_ms`).
+- **SQL traces in fixtures are illustrative.** They use the DATA_SPEC view names, but their column
+  names are not a contract.
+
+## Fixture shapes for the open types (informative, not enforced)
+What the v1 fixtures contain, so frontend lanes have something concrete to render. The fixture files
+are the detail; Wave 2 lanes may change any of this through a Contract Change Request.
+
+| Fixture | `data` / `result` | `lens_overlay` / `charts` / other open fields |
+|---|---|---|
+| `dashboard-chart-trend` | `{ granularity, points: {period, sessions, orders, conversion_pct, revenue, aov}[] }` | `{ conversion_ci: {period, ci_low, ci_high}[], changepoints: {metric, device, date, magnitude, p_value}[] }` |
+| `dashboard-chart-channel` | `{ periods, rows: {channel, q2, q3}[], overall: {q2, q3} }`; each quarter is `{sessions, orders, conversion_pct, spend}` | `{ simpson_detected, kitagawa: {total_change_pp, rate_effect_pp, mix_effect_pp}, channels: {channel, q2_share_pct, q3_share_pct, q2_ci_pct, q3_ci_pct, rate_effect_pp, mix_effect_pp}[] }` |
+| `dashboard-chart-campaigns` | `{ rows: {campaign_id, campaign_name, channel, start_date, end_date, sessions, orders, conversion_pct, spend, revenue, roi}[] }`; `roi` is a ratio, `(revenue − spend) / spend` | `{ pooled_rate_pct, prior: {alpha, beta}, fdr_q, n_significant, rows: {campaign_id, ci_low, ci_high, shrunk_pct, raw_rank, shrunk_rank, p_value, q_value, significant}[], funnel: {n, lo95_pct, hi95_pct, lo998_pct, hi998_pct} }` |
+| `dashboard-chart-aov` | `{ quarters: {period, orders, revenue, mean_order_value, median_order_value}[], promo: {group, customers, orders, mean_ltv, mean_net_margin}[] }` | `{ distributions: {period, skew, mean_excl_top1pct, values}[], wholesale_values, promo_adjusted: Coef }` |
+| `statlab-hypothesis` | `{ test, reason, groups: {name, n, successes, rate_pct, ci_low, ci_high}[], diff_pp, relative_lift_pct, ci_low, ci_high, z, p_value, alpha, significant, cohens_h, power, mde_pp }`; differences are second group minus first, `ci_low`/`ci_high` of `diff_pp` in points | `charts: { group_rates, bootstrap_diff_pp: {bin_edges, counts} }` |
+| `statlab-regression` | | `charts: { promo_share_pct_by_tier, residuals: {fitted, resid} }` |
+| `statlab-distribution` | | `histogram: {bin_edges, counts}` (last bin is an overflow bin above the 99th percentile), `kde: {x, density}`, `qq: {theoretical, sample}`. `trimmed_mean` and `sensitivity[].mean` cut `trim_pct` from **each** tail; `outliers` are above the upper 1.5 × IQR fence |
