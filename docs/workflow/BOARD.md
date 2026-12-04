@@ -322,3 +322,4 @@ on the W2 lanes already running on it.
 - PR #12 merged after one fix pass and a rebase (Claude review: no blockers; browser re-check passed).
 - L-POLISH backlog: promo effect axis reads "$−40" (should be "−$40"); the "A few wholesale orders drive the AOV surge" callout stays while outliers are excluded.
 - W2 remaining: L-API. Then the W2 gate (every endpoint live; UI on the real API).
+- **PAUSE (user, 2026-12-04):** finish L-API (review, fix pass, merge), then stop before the W2 gate until the user says continue.
