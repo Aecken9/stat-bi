@@ -7,6 +7,7 @@ are real failures.
 
 import importlib
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -15,6 +16,7 @@ from pathlib import Path
 
 import duckdb
 import pytest
+from fastapi.testclient import TestClient
 
 SEED_MODULE = "app.db.seed_novacart"
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -85,3 +87,22 @@ def novacart(novacart_path: Path) -> Iterator[duckdb.DuckDBPyConnection]:
         yield conn
     finally:
         conn.close()
+
+
+@pytest.fixture(scope="module")
+def api_client(
+    novacart_path: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[TestClient]:
+    """The FastAPI app answering from a copy of the session's NovaCart database.
+
+    A copy, because DuckDB refuses a second connection to one file with other settings, and the
+    app's read-only connections disable external access while `novacart` does not.
+    """
+    from app.main import app
+
+    data_dir = tmp_path_factory.mktemp("novacart-api")
+    shutil.copyfile(novacart_path, data_dir / "novacart.duckdb")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("STATLENS_DATA_DIR", str(data_dir))
+        with TestClient(app) as client:
+            yield client

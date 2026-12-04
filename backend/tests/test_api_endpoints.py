@@ -1,0 +1,477 @@
+"""Live API against a seeded NovaCart: shapes, lenses, filters, SQL traces and errors."""
+
+import json
+import re
+from typing import Any
+
+import numpy as np
+import pytest
+from scipy import stats
+
+from app.main import MOCKS_DIR
+
+NOVACART = {"dataset": "novacart"}
+DEFAULT = {"filters": NOVACART, "lens": "statistical"}
+CHARTS = ("trend", "channel", "campaigns", "aov")
+HYPOTHESIS = {
+    "filters": NOVACART,
+    "metric": "converted",
+    "group_by": "month",
+    "groups": ["2026-10", "2026-11"],
+}
+REGRESSION = {
+    "filters": NOVACART,
+    "outcome": "net_margin",
+    "predictors": ["promo"],
+    "controls": ["tenure_days", "tier"],
+    "family": "ols",
+}
+MOBILE = {"dataset": "novacart", "devices": ["mobile"]}
+TIMESERIES = {"filters": MOBILE, "metric": "checkout_latency_ms", "freq": "D"}
+DISTRIBUTION = {"filters": NOVACART, "metric": "gross_revenue", "trim_pct": 5}
+
+# fixture name -> (method, url, body)
+ENDPOINTS: dict[str, tuple[str, str, dict[str, Any] | None]] = {
+    "health": ("GET", "/api/health", None),
+    "datasets": ("GET", "/api/datasets", None),
+    "datasets-upload": ("POST", "/api/datasets/upload", None),
+    "dashboard-filter-options": ("GET", "/api/dashboard/filter-options?dataset=novacart", None),
+    "dashboard-kpis": ("POST", "/api/dashboard/kpis", DEFAULT),
+    **{f"dashboard-chart-{c}": ("POST", f"/api/dashboard/chart/{c}", DEFAULT) for c in CHARTS},
+    "dashboard-blindspots": ("POST", "/api/dashboard/blindspots", {"filters": NOVACART}),
+    "statlab-hypothesis": ("POST", "/api/statlab/hypothesis", HYPOTHESIS),
+    "statlab-regression": ("POST", "/api/statlab/regression", REGRESSION),
+    "statlab-timeseries": ("POST", "/api/statlab/timeseries", TIMESERIES),
+    "statlab-distribution": ("POST", "/api/statlab/distribution", DISTRIBUTION),
+}
+WITH_SQL = [name for name in ENDPOINTS if name.startswith(("dashboard-", "statlab-"))]
+WITH_SQL.remove("dashboard-filter-options")
+
+
+def fixture(name: str) -> Any:
+    return json.loads((MOCKS_DIR / f"{name}.json").read_text(encoding="utf-8"))
+
+
+def call(client, name: str) -> Any:
+    method, url, body = ENDPOINTS[name]
+    if name == "datasets-upload":
+        response = client.post(url, files={"file": ("leads.csv", b"a,b\n1,2\n", "text/csv")})
+    else:
+        response = client.request(method, url, json=body)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def rounded(value: Any) -> Any:
+    """Floats to 9 places: DuckDB's parallel averages can differ in the last bits between runs."""
+    if isinstance(value, float):
+        return round(value, 9)
+    if isinstance(value, dict):
+        return {k: rounded(v) for k, v in value.items()}
+    return [rounded(v) for v in value] if isinstance(value, list) else value
+
+
+def post(client, url: str, body: dict[str, Any]) -> Any:
+    response = client.post(url, json=body)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.fixture(scope="module")
+def responses(api_client) -> dict[str, Any]:
+    return {name: call(api_client, name) for name in ENDPOINTS}
+
+
+# --- Shape (API.md Wave 2 pin 1) ------------------------------------------------------------
+
+
+def json_type(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int | float):
+        return "number"
+    return {str: "string", list: "array", dict: "object"}[type(value)]
+
+
+def assert_shape(expected: Any, actual: Any, path: str) -> None:
+    """Every fixture key is present, at the same nesting, with the same JSON type."""
+    assert json_type(actual) == json_type(expected), f"{path}: {actual!r:.80}"
+    if isinstance(expected, dict):
+        for key, value in expected.items():
+            assert key in actual, f"{path}.{key} is missing"
+            assert_shape(value, actual[key], f"{path}.{key}")
+    elif isinstance(expected, list) and expected:
+        # A query without filters binds no parameters, so `params` may be empty.
+        assert actual or path.endswith(".params"), f"{path} is empty"
+        for i, item in enumerate(actual):
+            assert_shape(expected[0], item, f"{path}[{i}]")
+
+
+@pytest.mark.parametrize("name", ENDPOINTS)
+def test_response_has_every_key_of_its_fixture(responses, name):
+    expected, actual = fixture(name), responses[name]
+    if name == "dashboard-blindspots":  # evidence and presets differ by kind
+        by_kind = {spot["kind"]: spot for spot in expected["blindspots"]}
+        for spot in actual["blindspots"]:
+            assert_shape(by_kind[spot["kind"]], spot, spot["kind"])
+        assert_shape(expected["sql"], actual["sql"], "sql")
+    elif name == "datasets":  # the fixture also lists an upload, which Wave 2 does not serve
+        assert_shape(expected[:1], actual, name)
+    else:
+        assert_shape(expected, actual, name)
+
+
+@pytest.mark.parametrize("name", WITH_SQL)
+def test_every_sql_trace_re_executes(responses, novacart, name):
+    traces = responses[name]["sql"]
+    assert traces
+    for entry in traces:
+        assert entry["sql"].count("?") == len(entry["params"]), entry["label"]
+        assert "vw_" in entry["sql"], entry["label"]
+        assert novacart.execute(entry["sql"], entry["params"]).fetchall(), entry["label"]
+
+
+def test_filtered_sql_traces_re_execute_with_their_params(api_client, novacart):
+    filters = {"dataset": "novacart", "date_from": "2026-02-01", "channels": ["Email", "Direct"]}
+    body = post(api_client, "/api/dashboard/blindspots", {"filters": filters})
+    assert any("Email" in entry["params"] for entry in body["sql"])
+    for entry in body["sql"]:
+        assert entry["sql"].count("?") == len(entry["params"]), entry["label"]
+        novacart.execute(entry["sql"], entry["params"]).fetchall()
+
+
+# --- Metadata -------------------------------------------------------------------------------
+
+
+def test_health_version_comes_from_the_seed_and_the_build(api_client, responses):
+    version = responses["health"]["dataset_version"]
+    assert re.fullmatch(r"novacart-20261203-[0-9a-f]{10}", version)
+    assert call(api_client, "health")["dataset_version"] == version
+
+
+def test_datasets_and_filter_options_describe_the_database(responses, novacart):
+    (dataset,) = responses["datasets"]
+    sessions = novacart.execute("SELECT COUNT(*) FROM fact_sessions").fetchone()[0]
+    assert dataset["id"] == "novacart"
+    assert dataset["row_counts"]["fact_sessions"] == sessions
+    options = responses["dashboard-filter-options"]
+    assert (options["date_min"], options["date_max"]) == ("2025-12-01", "2026-11-30")
+    assert options["devices"] == ["desktop", "mobile", "tablet"]
+    assert sorted(options["tiers"]) == ["Plus", "Standard", "VIP"]
+
+
+# --- Lenses and filters ---------------------------------------------------------------------
+
+
+def test_traditional_lens_omits_the_statistics(api_client, responses):
+    traditional = {"filters": NOVACART, "lens": "traditional"}
+    kpis = post(api_client, "/api/dashboard/kpis", traditional)["kpis"]
+    assert all("lens" not in kpi for kpi in kpis)
+    statistical = responses["dashboard-kpis"]["kpis"]
+    assert rounded([k["value"] for k in kpis]) == rounded([k["value"] for k in statistical])
+    for chart in CHARTS:
+        body = post(api_client, f"/api/dashboard/chart/{chart}", traditional)
+        assert "lens_overlay" not in body
+        assert rounded(body["data"]) == rounded(responses[f"dashboard-chart-{chart}"]["data"])
+
+
+def test_optional_statistics_are_omitted_not_null(responses):
+    kpis = {k["id"]: k for k in responses["dashboard-kpis"]["kpis"]}
+    assert [k for k, kpi in kpis.items() if "median" in kpi["lens"]] == ["aov"]
+    assert set(responses["statlab-regression"]["fit"]) == {"r2", "n"}
+
+
+def test_filters_change_the_numbers(api_client, responses):
+    body = {"filters": {"dataset": "novacart", "regions": ["West"]}, "lens": "statistical"}
+    west = post(api_client, "/api/dashboard/kpis", body)["kpis"]
+    everyone = responses["dashboard-kpis"]["kpis"]
+    assert 0 < west[0]["value"] < everyone[0]["value"]
+    points = post(api_client, "/api/dashboard/chart/trend", body)["data"]["points"]
+    assert points[-1]["sessions"] == west[0]["value"]
+    distribution = post(
+        api_client,
+        "/api/statlab/distribution",
+        DISTRIBUTION | {"filters": {"dataset": "novacart", "tiers": ["VIP"]}},
+    )
+    assert distribution["summary"]["n"] < responses["statlab-distribution"]["summary"]["n"]
+
+
+def test_campaign_spend_ignores_segment_filters_and_roi_is_null(api_client, responses):
+    everyone = {r["campaign_id"]: r for r in responses["dashboard-chart-campaigns"]["data"]["rows"]}
+    for key, values in (("regions", ["West"]), ("devices", ["mobile"]), ("tiers", ["VIP"])):
+        body = {"filters": {"dataset": "novacart", key: values}, "lens": "traditional"}
+        rows = post(api_client, "/api/dashboard/chart/campaigns", body)["data"]["rows"]
+        assert rows and all(r["roi"] is None for r in rows)
+        assert all(r["spend"] == everyone[r["campaign_id"]]["spend"] for r in rows)
+        assert sum(r["revenue"] for r in rows) < sum(r["revenue"] for r in everyone.values())
+    body = {"filters": {"dataset": "novacart", "channels": ["Email"]}, "lens": "traditional"}
+    rows = post(api_client, "/api/dashboard/chart/campaigns", body)["data"]["rows"]
+    for row in rows:
+        assert row["roi"] == pytest.approx(row["revenue"] / row["spend"] - 1)
+
+
+def test_quarter_charts_use_the_last_two_full_quarters_in_range(api_client):
+    filters = {"dataset": "novacart", "date_from": "2025-12-15", "date_to": "2026-07-31"}
+    body = {"filters": filters, "lens": "statistical"}
+    channel = post(api_client, "/api/dashboard/chart/channel", body)
+    assert channel["data"]["periods"] == ["2026-Q1", "2026-Q2"]
+    aov = post(api_client, "/api/dashboard/chart/aov", body)
+    assert [q["period"] for q in aov["data"]["quarters"]] == ["2026-Q1", "2026-Q2"]
+    assert [d["period"] for d in aov["lens_overlay"]["distributions"]] == ["2026-Q1", "2026-Q2"]
+
+
+def test_kpis_compare_the_last_two_full_months_in_range(api_client, novacart):
+    filters = {"dataset": "novacart", "date_from": "2026-03-01", "date_to": "2026-06-15"}
+    kpis = post(api_client, "/api/dashboard/kpis", {"filters": filters, "lens": "traditional"})
+    expected = novacart.execute(
+        "SELECT sessions FROM vw_monthly_kpis WHERE month IN (DATE '2026-04-01', "
+        "DATE '2026-05-01') ORDER BY month"
+    ).fetchall()
+    sessions = kpis["kpis"][0]
+    assert [sessions["previous"], sessions["value"]] == [row[0] for row in expected]
+
+
+def test_unmatched_filter_values_are_not_errors(api_client):
+    filters = {"dataset": "novacart", "channels": ["Carrier Pigeon"]}
+    body = {"filters": filters, "lens": "statistical"}
+    kpis = post(api_client, "/api/dashboard/kpis", body)["kpis"]
+    assert all(k["value"] == 0 and k["lens"]["badge"] == "warning" for k in kpis)
+    assert all(k["lens"]["p_value"] == 1.0 for k in kpis)
+    assert post(api_client, "/api/dashboard/chart/trend", body)["data"]["points"] == []
+    assert post(api_client, "/api/dashboard/blindspots", {"filters": filters})["blindspots"] == []
+
+
+def test_a_kpi_with_too_few_observations_is_a_warning(api_client):
+    # Alumni Pilot's channel, one device and one region still leave plenty of sessions but few
+    # orders in a single month.
+    filters = {
+        "dataset": "novacart",
+        "channels": ["Direct"],
+        "regions": ["West"],
+        "devices": ["tablet"],
+    }
+    body = {"filters": filters, "lens": "statistical"}
+    kpis = {k["id"]: k for k in post(api_client, "/api/dashboard/kpis", body)["kpis"]}
+    assert kpis["aov"]["lens"]["badge"] == "warning"
+    assert kpis["aov"]["lens"]["p_value"] == 1.0
+
+
+# --- KPI statistics, re-derived from the views ----------------------------------------------
+
+
+def test_kpi_tests_match_scipy_on_the_views(responses, novacart):
+    kpis = {k["id"]: k for k in responses["dashboard-kpis"]["kpis"]}
+    for kpi_id in ("sessions", "revenue", "net_margin"):
+        daily = novacart.execute(
+            f"SELECT date, {kpi_id} FROM vw_daily_kpis WHERE date >= DATE '2026-10-01'"
+        ).df()
+        october = daily.loc[daily["date"].dt.month == 10, kpi_id].to_numpy(dtype=float)
+        november = daily.loc[daily["date"].dt.month == 11, kpi_id].to_numpy(dtype=float)
+        assert (october.size, november.size) == (31, 30)
+        welch = stats.ttest_ind(november, october, equal_var=False)
+        interval = stats.t.interval(0.95, 29, loc=november.mean(), scale=stats.sem(november))
+        kpi = kpis[kpi_id]
+        assert kpi["value"] == pytest.approx(november.sum())
+        assert kpi["previous"] == pytest.approx(october.sum())
+        assert kpi["lens"]["p_value"] == pytest.approx(welch.pvalue)
+        assert kpi["lens"]["ci_low"] == pytest.approx(30 * interval[0])
+        assert kpi["lens"]["ci_high"] == pytest.approx(30 * interval[1])
+    orders = novacart.execute(
+        "SELECT month(order_ts) AS m, CAST(gross_revenue AS DOUBLE) AS v FROM vw_order_values "
+        "WHERE order_ts >= TIMESTAMP '2026-10-01'"
+    ).df()
+    october, november = (orders.loc[orders["m"] == m, "v"].to_numpy() for m in (10, 11))
+    lens = kpis["aov"]["lens"]
+    assert lens["p_value"] == pytest.approx(
+        stats.ttest_ind(november, october, equal_var=False).pvalue
+    )
+    assert lens["median"] == pytest.approx(np.median(november))
+
+
+# --- Stat Lab behaviour ---------------------------------------------------------------------
+
+
+def test_continuous_hypothesis_uses_the_pinned_shape(api_client):
+    body = HYPOTHESIS | {"metric": "gross_revenue", "group_by": "quarter"}
+    body["groups"] = ["2026-Q2", "2026-Q3"]
+    response = post(api_client, "/api/statlab/hypothesis", body)
+    result = response["result"]
+    assert result["test"] == "mann_whitney_u"
+    assert {"estimand", "diff", "u", "df", "rank_biserial", "mde", "mde_units"} <= set(result)
+    assert set(result["groups"][0]) == {"name", "n", "mean", "median", "sd", "ci_low", "ci_high"}
+    assert [g["n"] for g in result["groups"]] == [1940, 1964]
+    assert result["diff"] == pytest.approx(89.60 - 93.30)
+    assert set(response["charts"]) == {"group_summaries", "bootstrap_diff"}
+
+
+def test_hypothesis_without_groups_tests_each_against_the_pool(api_client):
+    body = {"filters": NOVACART, "metric": "converted", "group_by": "campaign_name"}
+    response = post(api_client, "/api/statlab/hypothesis", body)
+    result = response["result"]
+    assert result["test"] == "bh_fdr_vs_pooled"
+    assert (len(result["groups"]), result["n_significant"], result["alpha"]) == (18, 0, 0.05)
+    rates = [g["rate_pct"] for g in result["groups"]]
+    assert rates == sorted(rates, reverse=True)
+    p_values = [g["p_value"] for g in result["groups"]]
+    q_values = stats.false_discovery_control(p_values, method="bh")
+    assert [g["q_value"] for g in result["groups"]] == pytest.approx(list(q_values))
+    assert set(response["charts"]) == {"funnel"}
+
+
+def test_logit_regression_reports_auc(api_client):
+    body = {
+        "filters": NOVACART,
+        "outcome": "converted",
+        "predictors": ["tier"],
+        "controls": ["tenure_days"],
+        "family": "logit",
+    }
+    response = post(api_client, "/api/statlab/regression", body)
+    assert set(response["fit"]) == {"auc", "n"}
+    assert 0.5 <= response["fit"]["auc"] <= 1
+    assert {"tier[Plus]", "tier[VIP]", "tenure_days"} <= {c["term"] for c in response["adjusted"]}
+
+
+@pytest.mark.parametrize(
+    "metric",
+    ["sessions", "orders", "conversion_pct", "revenue", "net_margin", "aov", "checkout_latency_ms"],
+)
+@pytest.mark.parametrize("freq", ["D", "W"])
+def test_every_timeseries_metric_runs(api_client, metric, freq):
+    body = {"filters": NOVACART, "metric": metric, "freq": freq, "horizon": 4}
+    response = post(api_client, "/api/statlab/timeseries", body)
+    assert len(response["stl"]) == (365 if freq == "D" else 52)
+    assert len(response["forecast"]) == 4
+
+
+def test_weekly_series_sum_days_and_re_derive_ratios(api_client, novacart):
+    week = novacart.execute(
+        "SELECT SUM(revenue), SUM(orders), SUM(sessions) FROM vw_daily_kpis "
+        "WHERE date BETWEEN DATE '2026-03-02' AND DATE '2026-03-08'"
+    ).fetchone()
+    revenue, orders, sessions = (float(v) for v in week)
+    # 2026-03-01 is a Sunday: the first complete week starts on the 2nd.
+    filters = {"dataset": "novacart", "date_from": "2026-03-01"}
+    for metric, expected in (
+        ("revenue", revenue),
+        ("aov", revenue / orders),
+        ("conversion_pct", 100 * orders / sessions),
+    ):
+        body = {"filters": filters, "metric": metric, "freq": "W"}
+        first = post(api_client, "/api/statlab/timeseries", body)["stl"][0]
+        assert first["date"] == "2026-03-02"
+        assert first["observed"] == pytest.approx(expected)
+    latency = novacart.execute(
+        "SELECT AVG(checkout_latency_ms) FROM vw_sessions "
+        "WHERE date BETWEEN DATE '2026-03-02' AND DATE '2026-03-08'"
+    ).fetchone()[0]
+    body = {"filters": filters, "metric": "checkout_latency_ms", "freq": "W"}
+    first = post(api_client, "/api/statlab/timeseries", body)["stl"][0]
+    assert first["observed"] == pytest.approx(latency)
+
+
+# --- Errors ---------------------------------------------------------------------------------
+
+
+def assert_error(response, status: int, code: str) -> str:
+    assert response.status_code == status, response.text
+    assert set(response.json()) == {"error"}
+    error = response.json()["error"]
+    assert error["code"] == code
+    for leak in ("Traceback", ".duckdb", "site-packages", ":\\", "/backend/"):
+        assert leak not in error["message"]
+    return error["message"]
+
+
+@pytest.mark.parametrize(
+    ("url", "body"),
+    [
+        (
+            "/api/dashboard/kpis",
+            {
+                "filters": {
+                    "dataset": "novacart",
+                    "date_from": "2026-05-02",
+                    "date_to": "2026-05-01",
+                },
+                "lens": "traditional",
+            },
+        ),
+        ("/api/statlab/hypothesis", HYPOTHESIS | {"metric": "profit"}),
+        ("/api/statlab/hypothesis", HYPOTHESIS | {"group_by": "weekday"}),
+        ("/api/statlab/hypothesis", HYPOTHESIS | {"group_by": "promo", "groups": None}),
+        ("/api/statlab/hypothesis", HYPOTHESIS | {"groups": ["2026-10", "2026-10"]}),
+        ("/api/statlab/hypothesis", HYPOTHESIS | {"metric": "gross_revenue", "groups": None}),
+        ("/api/statlab/regression", REGRESSION | {"family": "logit"}),
+        ("/api/statlab/regression", REGRESSION | {"predictors": ["weather"]}),
+        ("/api/statlab/regression", REGRESSION | {"controls": ["promo"]}),
+        ("/api/statlab/timeseries", TIMESERIES | {"metric": "profit"}),
+        ("/api/statlab/timeseries", TIMESERIES | {"metric": "profit", "freq": "W"}),
+        ("/api/statlab/distribution", DISTRIBUTION | {"metric": "sessions"}),
+    ],
+)
+def test_bad_filters_are_400(api_client, url, body):
+    assert_error(api_client.post(url, json=body), 400, "bad_filter")
+
+
+NOTHING = {"dataset": "novacart", "channels": ["Carrier Pigeon"]}
+ONE_MONTH = {"dataset": "novacart", "date_from": "2026-11-01"}
+
+
+@pytest.mark.parametrize(
+    ("url", "body"),
+    [
+        ("/api/dashboard/kpis", {"filters": ONE_MONTH, "lens": "traditional"}),
+        ("/api/dashboard/chart/channel", {"filters": ONE_MONTH, "lens": "traditional"}),
+        ("/api/dashboard/chart/aov", {"filters": ONE_MONTH, "lens": "traditional"}),
+        ("/api/dashboard/chart/channel", {"filters": NOTHING, "lens": "traditional"}),
+        ("/api/dashboard/chart/aov", {"filters": NOTHING, "lens": "traditional"}),
+        ("/api/dashboard/chart/campaigns", {"filters": NOTHING, "lens": "statistical"}),
+        ("/api/statlab/hypothesis", HYPOTHESIS | {"groups": ["2026-10", "2031-01"]}),
+        (
+            "/api/statlab/hypothesis",  # 18 sessions: fewer than the 30 a test needs
+            HYPOTHESIS | {"group_by": "campaign_name", "groups": ["Alumni Pilot", "Nope"]},
+        ),
+        ("/api/statlab/regression", REGRESSION | {"filters": NOTHING}),
+        ("/api/statlab/timeseries", TIMESERIES | {"filters": NOTHING}),
+        (
+            "/api/statlab/timeseries",
+            TIMESERIES | {"filters": {"dataset": "novacart", "date_from": "2026-11-20"}},
+        ),
+        ("/api/statlab/distribution", DISTRIBUTION | {"filters": NOTHING}),
+    ],
+)
+def test_too_little_data_is_422(api_client, url, body):
+    assert_error(api_client.post(url, json=body), 422, "insufficient_data")
+
+
+@pytest.mark.parametrize("name", [n for n in ENDPOINTS if ENDPOINTS[n][2] is not None])
+def test_unknown_dataset_is_404(api_client, name):
+    method, url, body = ENDPOINTS[name]
+    other = body | {"filters": body["filters"] | {"dataset": "upload_7f3a9c"}}
+    assert_error(api_client.request(method, url, json=other), 404, "dataset_not_found")
+
+
+def test_unknown_dataset_in_a_query_string_is_404(api_client):
+    response = api_client.get("/api/dashboard/filter-options?dataset=..%2Fsecrets")
+    assert_error(response, 404, "dataset_not_found")
+
+
+def test_a_missing_database_does_not_leak_its_path(api_client, monkeypatch, tmp_path):
+    monkeypatch.setenv("STATLENS_DATA_DIR", str(tmp_path))
+    message = assert_error(api_client.get("/api/health"), 404, "dataset_not_found")
+    assert str(tmp_path) not in message
+
+
+def test_invalid_requests_stay_422_without_a_database(api_client, monkeypatch, tmp_path):
+    monkeypatch.setenv("STATLENS_DATA_DIR", str(tmp_path))
+    response = api_client.post("/api/dashboard/kpis", json={"filters": NOVACART, "lens": "x"})
+    assert_error(response, 422, "bad_filter")
+
+
+def test_unknown_routes_and_methods_keep_fastapis_body(api_client):
+    assert api_client.get("/api/nope").json() == {"detail": "Not Found"}
+    response = api_client.get("/api/dashboard/kpis")
+    assert (response.status_code, response.json()) == (405, {"detail": "Method Not Allowed"})
