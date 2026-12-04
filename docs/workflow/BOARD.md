@@ -28,7 +28,7 @@ Gemini models: **Neon** (`gemini-4-neon`, the "Pro" tier) for heavy coding and a
 | L-STATS | W1 | C / Sonnet | `backend/app/services/{__init__,hypothesis,modeling,timeseries,distributions,interpret}.py`, `backend/tests/test_stats_*.py` | L-CONTRACT | `briefs/W1-L-STATS.md` | done |
 | L-FE-SHELL | W1 | G / Neon | `frontend/src/components/{HeaderBar,KpiStrip,DashboardGrid,SqlDrawer}*`, `frontend/src/App.tsx`, `frontend/src/state/**`, `frontend/package.json`, `frontend/package-lock.json`, `docs/img/w1-*.png` | L-SCAFFOLD | `briefs/W1-L-FE-SHELL.md` | done |
 | L-API | W2 | C / Sonnet | `backend/app/main.py`, `backend/app/routers/**`, `backend/app/services/blindspots.py`, `backend/tests/test_api_*.py`, additions to `backend/tests/conftest.py` | L-BIQ, L-STATS | `briefs/W2-L-API.md` | todo |
-| L-BIQ | W2 | G / Neon | `backend/app/services/bi_queries.py`, `sql/03_audit_queries.sql`, `backend/tests/test_bi_queries.py`, additive changes to `sql/02_semantic_views.sql` | L-DATA | `briefs/W2-L-BIQ.md` | doing |
+| L-BIQ | W2 | G / Neon | `backend/app/services/bi_queries.py`, `sql/03_audit_queries.sql`, `backend/tests/test_bi_queries.py`, additive changes to `sql/02_semantic_views.sql` | L-DATA | `briefs/W2-L-BIQ.md` | review |
 | L-FE-LENS | W2 | G / Neon | `frontend/src/components/lens/**`, `frontend/src/charts/**`, `frontend/src/components/{DashboardGrid,KpiStrip}.tsx`, `docs/img/w2-lens-*.png` | L-FE-SHELL | `briefs/W2-L-FE-LENS.md` | doing |
 | L-FE-LAB | W2 | G / Neon | `frontend/src/components/StatLab/**`, `frontend/src/App.tsx`, `frontend/src/state/**`, `docs/img/w2-lab-*.png` | L-FE-SHELL | `briefs/W2-L-FE-LAB.md` | doing |
 | L-CSV | W3 | C / Sonnet | `backend/app/services/profiler.py`, `backend/app/routers/datasets.py`, `frontend/src/components/CsvUploadModal.tsx` | L-API | write at W2 gate | todo |
@@ -207,3 +207,40 @@ Gemini models: **Neon** (`gemini-4-neon`, the "Pro" tier) for heavy coding and a
 - Dashboard from mocks checked with the Playwright MCP (ui-qa): header, filters, 5 KPIs, 4 drawn charts, SQL drawer, Lens toggle, URL persistence of `?lens=statistical`; no console errors
 - W2 setup: `API.md` gains "Wave 2 pins" (fixture shapes binding, dashboard semantics, Stat Lab vocabulary, hypothesis result shapes). Ownership moves: L-FE-LENS takes `DashboardGrid`/`KpiStrip`, L-FE-LAB takes `App.tsx` and `state/**`, L-BIQ may add to `sql/02_semantic_views.sql`, L-API may add test fixtures
 - Dispatched: L-BIQ, L-FE-LENS, L-FE-LAB. L-API follows the L-BIQ merge (it builds on `bi_queries.py`)
+
+### L-BIQ — 2026-12-04 — Gemini 4 Neon (Antigravity)
+- Delivered:
+  - `sql/02_semantic_views.sql` (additive only): added `monthly_spend` to `vw_campaign_performance`, added `quarter`, `tenure_days`, and `campaign_name` to `vw_sessions`, and added `vw_dataset_row_counts` so every query stays strictly on `vw_*` views.
+  - `sql/03_audit_queries.sql`: 6 named, filter-parameterized audit queries (`promo_share_by_tier`, `wholesale_quarter_summary`, `mobile_vs_desktop_latency_daily`, `promo_confounding_frame`, `monthly_conversion_audit`, `campaign_conversion_audit`) loaded in Python (compatible with `enable_external_access=False`).
+  - `backend/app/services/bi_queries.py` (pure functions, no FastAPI imports; percent in percent, money in USD, latency in ms):
+    - `QueryResult(frame, trace)`: frozen result dataclass returning a `DataFrame` and `SqlTrace` entries (`{"label", "sql", "params"}`) with `?` placeholders and JSON-safe params.
+    - `build_filter_clause(filters, *, alias="", date_col="date", extra_conditions=(), extra_params=(), include_where=True)`: turns any `Filters`-like object into a parameterized `WHERE` fragment + params (empty lists = all; `date_from > date_to` raises `ValueError`).
+    - `get_filter_options(conn)`: distinct `channels`, `regions`, `devices`, non-null `tiers`, plus `date_min` and `date_max`.
+    - `get_dataset_row_counts(conn)`: base table row counts via `vw_dataset_row_counts`.
+    - `get_monthly_kpis(conn, filters)`: per-month `month`, `period`, `sessions`, `orders`, `conversion_pct`, `revenue`, `aov`, `net_margin`.
+    - `get_month_orders(conn, filters, months)`: per-order `order_id`, `month`, `period`, `date`, `gross_revenue`, `net_margin`, `is_wholesale`, `promo_code` for named months.
+    - `get_daily_series(conn, filters, *, metric="sessions", split_by_device=False)`: daily `value` for any whitelisted metric in `TIMESERIES_METRICS`, optionally split by `device`.
+    - `get_channel_monthly(conn, filters)`: per-channel × month `sessions`, `orders`, `conversion_pct`, `revenue`, `net_margin`, `spend`.
+    - `get_channel_funnel(conn, filters, *, periods=("2026-Q2", "2026-Q3"))`: per-channel × quarter plus `Overall` summary row (`is_overall`, `sessions`, `orders`, `conversion_pct`, `revenue`, `spend`); `periods=None` returns all quarters.
+    - `get_campaigns(conn, filters)`: per-campaign leaderboard (`campaign_id`, `campaign_name`, `channel`, `start_date`, `end_date`, `sessions`, `orders`, `conversion_pct`, `spend`, `revenue`, `roi`) ranked by `conversion_pct DESC`.
+    - `get_aov_quarters(conn, filters, *, periods=("2026-Q2", "2026-Q3"))`: per-quarter `orders`, `revenue`, `mean_order_value`, `median_order_value`.
+    - `get_order_values(conn, filters, *, periods=("2026-Q2", "2026-Q3"))`: per-order `gross_revenue`, `net_margin`, `is_wholesale`, `promo_code`, `promo` for selected quarters.
+    - `get_promo_summary(conn, filters)`: `SAVE20` vs `No promo` purchaser `customers` & `mean_ltv` plus order `orders` & `mean_net_margin`.
+    - `get_session_cohort(conn, filters, *, columns=None)` & `get_order_cohort(conn, filters, *, columns=None)`: whitelisted session-grain and order-grain frames covering API.md Stat Lab vocabulary plus `month`, `quarter`, `campaign_name`, `promo`, `promo_flag`, `tenure_days`, `tier`.
+    - `get_hypothesis_frame(conn, filters, *, metric, group_by, groups=None)`: whitelisted `(group, value)` frame for `POST /api/statlab/hypothesis` (auto session/order grain, non-null groups).
+    - `get_regression_frame(conn, filters, *, outcome, predictors, controls=(), family)`: whitelisted modeling frame enforcing API.md grain/family rules with boolean `promo` (`SAVE20 = True`) ready for `modeling.naive_vs_adjusted`.
+    - `get_distribution_frame(conn, filters, *, metric)`: whitelisted `(id, value)` frame ready for `distributions.*`.
+    - `load_audit_queries()`, `list_audit_queries()`, `run_audit_query(conn, name, filters)`: Python loader and whitelisted runner for `sql/03_audit_queries.sql`, plus convenience wrappers `get_promo_share_by_tier` and `get_wholesale_quarter_summary`.
+  - `backend/tests/test_bi_queries.py`: 10 tests verifying DATA_SPEC totals, monthly vs channel × month reconciliation under default/channel/device/date filters, empty frames on unknown filter values, SQL trace re-executability and views-only enforcement, SQL injection safety, non-whitelisted identifier rejections, `enable_external_access=False` read-only execution, and direct integration with `hypothesis`, `modeling`, and `distributions`.
+- Verified: `uv run python -m app.db.seed_novacart` ok (0.77s) · `uv run ruff format --check .`: "22 files already formatted" · `uv run ruff check .`: "All checks passed!" · `uv run pytest -q -rs`: "256 passed, 1 warning" (0 skipped; all 10 trap tests + 10 BI query tests green).
+- Measured (default filters on seeded `novacart.duckdb`):
+  - `2026-10` vs `2026-11` (`get_monthly_kpis` + `get_month_orders`):
+    - `2026-10`: `4,620` sessions · `600` orders · `12.9870%` conversion · `$74,146.20` revenue · `$123.58` mean AOV (median `$92.18`) · `$43,077.22` net margin (mean `$71.80`, median `$56.30`)
+    - `2026-11`: `4,480` sessions · `550` orders · `12.2768%` conversion · `$66,335.75` revenue · `$120.61` mean AOV (median `$84.68`) · `$37,747.38` net margin (mean `$68.63`, median `$49.88`)
+  - `2026-Q2` vs `2026-Q3` (`get_channel_funnel`, `get_aov_quarters`, `wholesale_quarter_summary`):
+    - Overall funnel: Q2 `14,850` sessions, `1,940` orders, `13.0640%` conv, `$12,975.00` spend → Q3 `15,500` sessions, `1,964` orders, `12.6710%` conv, `$15,709.00` spend (all 6 channels rise: Direct `12.75%→13.06%`, Email `15.81%→17.76%`, Organic Search `13.38%→13.78%`, Paid Search `13.51%→13.83%`, Paid Social `6.99%→7.28%`, Referral `14.13%→14.45%`)
+    - AOV: Q2 `1,940` orders, `$247,867.17` rev, mean `$127.77`, median `$93.30`, `0` wholesale orders → Q3 `1,964` orders, `$295,211.92` rev, mean `$150.31` (`+17.65%`), median `$89.60` (`−3.97%`), `6` wholesale orders (`$58,914.14`, `19.96%` of Q3 revenue; mean excl. wholesale `$120.68`)
+  - Promo (`get_promo_summary`, `promo_share_by_tier`): `SAVE20` `911` customers / `2,066` orders / mean LTV `$649.99` / mean net margin `$77.62` vs `No promo` `2,368` customers / `5,568` orders / mean LTV `$174.77` / mean net margin `$71.15`; promo share by tier Standard `6.02%`, Plus `13.82%`, VIP `64.37%`.
+- Deviations from brief / new deps: none (no new dependencies). Added `get_channel_monthly`, `get_hypothesis_frame`, `get_regression_frame`, and `get_distribution_frame` alongside the general cohort functions so L-API can fetch exact API.md Pin §3 slices with minimal SQL traces.
+- Open questions / follow-ups:
+  - `L-API`: every query function accepts `schemas.Filters` (or `None`) and raises `ValueError` for invalid date ranges or non-whitelisted vocabulary (map to HTTP 400 `bad_filter`). Pass `periods=None` to `get_channel_funnel` / `get_aov_quarters` / `get_order_values` if dynamic non-Q2/Q3 date ranges should compare other quarters.

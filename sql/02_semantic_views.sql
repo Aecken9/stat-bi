@@ -110,6 +110,7 @@ campaign_spend AS (
         c.channel,
         c.start_date,
         c.end_date,
+        CAST(c.monthly_spend AS DOUBLE) AS monthly_spend,
         CAST(c.monthly_spend AS DOUBLE)
         * (date_diff('month', date_trunc('month', c.start_date), date_trunc('month', c.end_date)) + 1)
             AS spend
@@ -130,7 +131,8 @@ SELECT
     CASE
         WHEN cs.spend > 0 THEN (COALESCE(sa.revenue, 0.0) - cs.spend) / cs.spend
         ELSE 0.0
-    END AS roi
+    END AS roi,
+    cs.monthly_spend
 FROM campaign_spend AS cs
 LEFT JOIN session_agg AS sa
     ON sa.campaign_id = cs.campaign_id
@@ -224,10 +226,26 @@ SELECT
     o.discount_amount,
     o.promo_code,
     o.cogs,
-    o.net_margin
+    o.net_margin,
+    strftime(s.session_ts, '%Y') || '-Q' || CAST(quarter(s.session_ts) AS VARCHAR) AS quarter,
+    date_diff('day', c.signup_date, DATE '2026-11-30') AS tenure_days,
+    camp.campaign_name
 FROM main.fact_sessions AS s
 LEFT JOIN main.dim_customers AS c
     ON c.customer_id = s.customer_id
 LEFT JOIN main.fact_orders AS o
     ON o.session_id = s.session_id
+LEFT JOIN main.dim_campaigns AS camp
+    ON camp.campaign_id = s.campaign_id
 ORDER BY s.session_id;
+
+CREATE OR REPLACE VIEW main.vw_dataset_row_counts AS
+SELECT 'dim_customers' AS table_name, COUNT(*) AS row_count FROM main.dim_customers
+UNION ALL
+SELECT 'dim_campaigns' AS table_name, COUNT(*) AS row_count FROM main.dim_campaigns
+UNION ALL
+SELECT 'dim_products' AS table_name, COUNT(*) AS row_count FROM main.dim_products
+UNION ALL
+SELECT 'fact_sessions' AS table_name, COUNT(*) AS row_count FROM main.fact_sessions
+UNION ALL
+SELECT 'fact_orders' AS table_name, COUNT(*) AS row_count FROM main.fact_orders;

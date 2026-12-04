@@ -1,0 +1,1415 @@
+"""Governed, parameterized BI query layer over the NovaCart semantic views.
+
+All SQL for dashboard cards, Stat Lab cohorts, and blindspot audits lives here (and in
+``sql/03_audit_queries.sql``). Every query reads only governed ``vw_*`` semantic views,
+never base tables directly, and every public query function returns a :class:`QueryResult`
+carrying both the resulting :class:`pandas.DataFrame` and the exact ``SqlTrace`` entries
+(``{"label", "sql", "params"}``) executed against DuckDB.
+
+Conventions (``docs/contracts/API.md``):
+- Percent columns (``*_pct``) are expressed in percent (``12.0`` means 12%).
+- Monetary columns (``revenue``, ``net_margin``, ``aov``, ``spend``, ``gross_revenue``,
+  ``mean_order_value``, ``median_order_value``, ``mean_ltv``, ``mean_net_margin``) are in USD.
+- Latency columns (``checkout_latency_ms``, ``avg_checkout_latency_ms``) are in milliseconds.
+- Every identifier (metric, column, group_by, audit query name) is validated against a
+  module-level whitelist; every user-supplied value is bound via ``?`` parameters.
+- No FastAPI imports live in this module.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import functools
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import pandas as pd
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SQL_DIR = REPO_ROOT / "sql"
+AUDIT_QUERIES_PATH = SQL_DIR / "03_audit_queries.sql"
+
+_ALIAS_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
+_QUARTER_RE = re.compile(r"^\d{4}-Q[1-4]$")
+_VALID_DATE_COLS = frozenset({"date", "month", "order_ts", "session_ts"})
+
+# --- Public vocabularies (API.md Wave 2 pins §3) --------------------------------------------
+
+BASE_TABLES: tuple[str, ...] = (
+    "dim_customers",
+    "dim_campaigns",
+    "dim_products",
+    "fact_sessions",
+    "fact_orders",
+)
+
+TIMESERIES_METRICS: tuple[str, ...] = (
+    "sessions",
+    "orders",
+    "conversion_pct",
+    "revenue",
+    "net_margin",
+    "aov",
+    "checkout_latency_ms",
+)
+
+_TIMESERIES_METRIC_SQL: dict[str, str] = {
+    "sessions": "CAST(COUNT(session_id) AS DOUBLE)",
+    "orders": "CAST(COUNT(order_id) AS DOUBLE)",
+    "conversion_pct": "COALESCE(100.0 * COUNT(order_id) / NULLIF(COUNT(session_id), 0), 0.0)",
+    "revenue": "COALESCE(SUM(CAST(gross_revenue AS DOUBLE)), 0.0)",
+    "net_margin": "COALESCE(SUM(CAST(net_margin AS DOUBLE)), 0.0)",
+    "aov": "SUM(CAST(gross_revenue AS DOUBLE)) / NULLIF(COUNT(order_id), 0)",
+    "checkout_latency_ms": "AVG(CAST(checkout_latency_ms AS DOUBLE))",
+}
+
+HYPOTHESIS_METRICS: dict[str, str] = {
+    "converted": "session",
+    "checkout_latency_ms": "session",
+    "gross_revenue": "order",
+    "net_margin": "order",
+}
+
+_HYPOTHESIS_METRIC_SQL: dict[str, str] = {
+    "converted": "CAST(converted AS INTEGER)",
+    "checkout_latency_ms": "CAST(checkout_latency_ms AS DOUBLE)",
+    "gross_revenue": "CAST(gross_revenue AS DOUBLE)",
+    "net_margin": "CAST(net_margin AS DOUBLE)",
+}
+
+HYPOTHESIS_GROUP_BY: tuple[str, ...] = (
+    "month",
+    "quarter",
+    "channel",
+    "region",
+    "device",
+    "tier",
+    "promo",
+    "campaign_name",
+)
+
+_GROUP_BY_SQL: dict[str, str] = {
+    "month": "strftime(month, '%Y-%m')",
+    "quarter": "quarter",
+    "channel": "channel",
+    "region": "region",
+    "device": "device",
+    "tier": "tier",
+    "promo": "CASE WHEN promo_code = 'SAVE20' THEN 'SAVE20' ELSE 'none' END",
+    "campaign_name": "campaign_name",
+}
+
+# outcome -> (grain, allowed_family)
+REGRESSION_OUTCOMES: dict[str, tuple[str, str]] = {
+    "net_margin": ("order", "ols"),
+    "gross_revenue": ("order", "ols"),
+    "converted": ("session", "logit"),
+}
+
+REGRESSION_ORDER_FEATURES: tuple[str, ...] = (
+    "promo",
+    "tenure_days",
+    "tier",
+    "channel",
+    "device",
+    "region",
+    "is_wholesale",
+)
+
+REGRESSION_SESSION_FEATURES: tuple[str, ...] = (
+    "tenure_days",
+    "tier",
+    "channel",
+    "device",
+    "region",
+)
+
+_REGRESSION_COL_SQL: dict[str, str] = {
+    "net_margin": "CAST(net_margin AS DOUBLE) AS net_margin",
+    "gross_revenue": "CAST(gross_revenue AS DOUBLE) AS gross_revenue",
+    "converted": "CAST(converted AS INTEGER) AS converted",
+    "promo": "COALESCE(promo_code = 'SAVE20', FALSE) AS promo",
+    "tenure_days": "tenure_days",
+    "tier": "tier",
+    "channel": "channel",
+    "device": "device",
+    "region": "region",
+    "is_wholesale": "is_wholesale",
+}
+
+DISTRIBUTION_METRICS: dict[str, str] = {
+    "gross_revenue": "order",
+    "net_margin": "order",
+    "checkout_latency_ms": "session",
+}
+
+_DISTRIBUTION_COL_SQL: dict[str, str] = {
+    "gross_revenue": "CAST(gross_revenue AS DOUBLE)",
+    "net_margin": "CAST(net_margin AS DOUBLE)",
+    "checkout_latency_ms": "CAST(checkout_latency_ms AS DOUBLE)",
+}
+
+_SESSION_COHORT_COL_SQL: dict[str, str] = {
+    "session_id": "session_id",
+    "date": "date",
+    "month": "strftime(month, '%Y-%m') AS month",
+    "quarter": "quarter",
+    "channel": "channel",
+    "region": "region",
+    "device": "device",
+    "tier": "tier",
+    "tenure_days": "tenure_days",
+    "campaign_name": "campaign_name",
+    "promo": "CASE WHEN promo_code = 'SAVE20' THEN 'SAVE20' ELSE 'none' END AS promo",
+    "promo_flag": "COALESCE(promo_code = 'SAVE20', FALSE) AS promo_flag",
+    "checkout_latency_ms": "CAST(checkout_latency_ms AS DOUBLE) AS checkout_latency_ms",
+    "converted": "converted",
+}
+SESSION_COHORT_COLUMNS: tuple[str, ...] = tuple(_SESSION_COHORT_COL_SQL)
+
+_ORDER_COHORT_COL_SQL: dict[str, str] = {
+    "order_id": "order_id",
+    "session_id": "session_id",
+    "customer_id": "customer_id",
+    "date": "date",
+    "month": "strftime(month, '%Y-%m') AS month",
+    "quarter": "quarter",
+    "channel": "channel",
+    "region": "region",
+    "device": "device",
+    "tier": "tier",
+    "tenure_days": "tenure_days",
+    "campaign_name": "campaign_name",
+    "promo": "CASE WHEN promo_code = 'SAVE20' THEN 'SAVE20' ELSE 'none' END AS promo",
+    "promo_flag": "COALESCE(promo_code = 'SAVE20', FALSE) AS promo_flag",
+    "is_wholesale": "is_wholesale",
+    "gross_revenue": "CAST(gross_revenue AS DOUBLE) AS gross_revenue",
+    "net_margin": "CAST(net_margin AS DOUBLE) AS net_margin",
+}
+ORDER_COHORT_COLUMNS: tuple[str, ...] = tuple(_ORDER_COHORT_COL_SQL)
+
+
+# --- Result type ----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class QueryResult:
+    """Result of a governed BI query.
+
+    Attributes
+    ----------
+    frame:
+        Result rows as a :class:`pandas.DataFrame`.
+    trace:
+        List of ``{"label": str, "sql": str, "params": list[Any]}`` dicts matching
+        ``app.schemas.SqlTraceEntry``. Each ``sql`` is the exact parameterized SQL executed
+        against DuckDB with ``?`` placeholders and JSON-safe ``params``.
+    """
+
+    frame: pd.DataFrame
+    trace: list[dict[str, Any]]
+
+
+# --- Internal parsing & execution helpers ---------------------------------------------------
+
+
+def _parse_date(value: dt.date | dt.datetime | str | None, field_name: str) -> dt.date | None:
+    if value is None:
+        return None
+    if isinstance(value, dt.datetime):
+        return value.date()
+    if isinstance(value, dt.date):
+        return value
+    if isinstance(value, str):
+        try:
+            return dt.date.fromisoformat(value)
+        except ValueError as exc:
+            raise ValueError(f"Invalid ISO date for {field_name}: {value!r}") from exc
+    raise ValueError(f"Invalid date type for {field_name}: {type(value).__name__}")
+
+
+def _parse_month(value: str | dt.date | dt.datetime) -> str:
+    """Normalize a month specifier ('YYYY-MM' or date) to first-of-month ISO 'YYYY-MM-01'."""
+    if isinstance(value, dt.datetime):
+        return value.date().replace(day=1).isoformat()
+    if isinstance(value, dt.date):
+        return value.replace(day=1).isoformat()
+    if isinstance(value, str):
+        if _MONTH_RE.fullmatch(value):
+            parsed = dt.date.fromisoformat(f"{value}-01")
+            return parsed.isoformat()
+        try:
+            parsed = dt.date.fromisoformat(value)
+            return parsed.replace(day=1).isoformat()
+        except ValueError as exc:
+            raise ValueError(f"Invalid month specifier (expected YYYY-MM): {value!r}") from exc
+    raise ValueError(f"Invalid month specifier type: {type(value).__name__}")
+
+
+def _validate_quarters(periods: Sequence[str]) -> list[str]:
+    if not periods:
+        raise ValueError("periods must be non-empty when provided")
+    validated: list[str] = []
+    for period in periods:
+        if not isinstance(period, str) or not _QUARTER_RE.fullmatch(period):
+            raise ValueError(f"Invalid quarter specifier (expected YYYY-Q#): {period!r}")
+        if period not in validated:
+            validated.append(period)
+    return validated
+
+
+def _dedupe_str_list(values: Sequence[Any] | None, field_name: str) -> list[str]:
+    if values is None:
+        return []
+    if isinstance(values, (str, bytes)):
+        raise ValueError(f"{field_name} must be a sequence of strings, not a single string")
+    result: list[str] = []
+    for item in values:
+        text = str(item)
+        if text not in result:
+            result.append(text)
+    return result
+
+
+def _extract_filters(
+    filters: Any,
+) -> tuple[dt.date | None, dt.date | None, list[str], list[str], list[str], list[str]]:
+    if filters is None:
+        return None, None, [], [], [], []
+    if isinstance(filters, dict):
+        get = filters.get
+    else:
+
+        def get(name: str, default: Any = None) -> Any:
+            return getattr(filters, name, default)
+
+    date_from = _parse_date(get("date_from"), "date_from")
+    date_to = _parse_date(get("date_to"), "date_to")
+    if date_from is not None and date_to is not None and date_from > date_to:
+        raise ValueError(
+            f"date_from ({date_from.isoformat()}) must be on or before "
+            f"date_to ({date_to.isoformat()})"
+        )
+    channels = _dedupe_str_list(get("channels"), "channels")
+    regions = _dedupe_str_list(get("regions"), "regions")
+    devices = _dedupe_str_list(get("devices"), "devices")
+    tiers = _dedupe_str_list(get("tiers"), "tiers")
+    return date_from, date_to, channels, regions, devices, tiers
+
+
+def _run_query(
+    conn: duckdb.DuckDBPyConnection,
+    label: str,
+    sql: str,
+    params: Sequence[Any] = (),
+) -> QueryResult:
+    cleaned_sql = "\n".join(line.rstrip() for line in sql.strip().splitlines())
+    param_list = list(params)
+    frame = conn.execute(cleaned_sql, param_list).df()
+    return QueryResult(
+        frame=frame,
+        trace=[{"label": label, "sql": cleaned_sql, "params": param_list}],
+    )
+
+
+# --- Filter clause builder ------------------------------------------------------------------
+
+
+def build_filter_clause(
+    filters: Any = None,
+    *,
+    alias: str = "",
+    date_col: str = "date",
+    extra_conditions: Sequence[str] = (),
+    extra_params: Sequence[Any] = (),
+    include_where: bool = True,
+) -> tuple[str, list[Any]]:
+    """Build a parameterized SQL ``WHERE`` clause and bound parameter list from a Filters object.
+
+    Accepts ``None``, ``app.schemas.Filters``, a ``dict``, or any object exposing optional
+    attributes ``date_from``, ``date_to``, ``channels``, ``regions``, ``devices``, ``tiers``.
+    Empty or ``None`` lists mean "all" (no predicate added). Raises :class:`ValueError` if
+    ``date_from > date_to`` or if ``alias`` / ``date_col`` fail validation.
+
+    Returns
+    -------
+    tuple[str, list[Any]]
+        ``(clause_sql, params)``. When ``include_where`` is ``True`` (default), ``clause_sql``
+        starts with ``"WHERE "`` if any predicates exist, or is ``""`` otherwise. When
+        ``include_where`` is ``False``, ``clause_sql`` is the bare ``" AND "``-joined predicate
+        expression (or ``""``).
+    """
+    if alias and not _ALIAS_RE.fullmatch(alias):
+        raise ValueError(f"Invalid SQL table alias: {alias!r}")
+    if date_col not in _VALID_DATE_COLS:
+        raise ValueError(f"Unsupported date column: {date_col!r}")
+
+    prefix = f"{alias}." if alias else ""
+    date_from, date_to, channels, regions, devices, tiers = _extract_filters(filters)
+
+    conditions: list[str] = list(extra_conditions)
+    params: list[Any] = list(extra_params)
+
+    if date_from is not None:
+        conditions.append(f"{prefix}{date_col} >= CAST(? AS DATE)")
+        params.append(date_from.isoformat())
+    if date_to is not None:
+        conditions.append(f"{prefix}{date_col} <= CAST(? AS DATE)")
+        params.append(date_to.isoformat())
+
+    for col, values in (
+        ("channel", channels),
+        ("region", regions),
+        ("device", devices),
+        ("tier", tiers),
+    ):
+        if values:
+            placeholders = ", ".join("?" for _ in values)
+            conditions.append(f"{prefix}{col} IN ({placeholders})")
+            params.extend(values)
+
+    if not conditions:
+        return "", params
+    joined = " AND ".join(conditions)
+    return (f"WHERE {joined}" if include_where else joined), params
+
+
+# --- Metadata & dataset queries -------------------------------------------------------------
+
+
+def get_filter_options(conn: duckdb.DuckDBPyConnection) -> QueryResult:
+    """Return available filter values and date bounds from ``vw_sessions``.
+
+    Frame columns (1 row):
+    - ``channels`` (list[str]): distinct channels sorted alphabetically.
+    - ``regions`` (list[str]): distinct regions sorted alphabetically.
+    - ``devices`` (list[str]): distinct devices sorted alphabetically.
+    - ``tiers`` (list[str]): distinct non-null customer tiers sorted alphabetically.
+    - ``date_min`` (datetime64 / date): earliest session date.
+    - ``date_max`` (datetime64 / date): latest session date.
+    """
+    sql = """
+SELECT
+    COALESCE(list(DISTINCT channel ORDER BY channel), []) AS channels,
+    COALESCE(list(DISTINCT region ORDER BY region), []) AS regions,
+    COALESCE(list(DISTINCT device ORDER BY device), []) AS devices,
+    COALESCE(list(DISTINCT tier ORDER BY tier) FILTER (WHERE tier IS NOT NULL), []) AS tiers,
+    MIN(date) AS date_min,
+    MAX(date) AS date_max
+FROM vw_sessions
+"""
+    result = _run_query(conn, "Filter options", sql)
+    frame = result.frame.copy()
+    for col in ("channels", "regions", "devices", "tiers"):
+        frame[col] = frame[col].map(lambda v: list(v) if v is not None else [])
+    return QueryResult(frame=frame, trace=result.trace)
+
+
+def get_dataset_row_counts(conn: duckdb.DuckDBPyConnection) -> QueryResult:
+    """Return row counts per NovaCart base table via ``vw_dataset_row_counts``.
+
+    Frame columns (one row per base table):
+    - ``table_name`` (str): base table name.
+    - ``row_count`` (int): number of rows in that table.
+    """
+    sql = """
+SELECT
+    table_name,
+    CAST(row_count AS BIGINT) AS row_count
+FROM vw_dataset_row_counts
+ORDER BY table_name
+"""
+    return _run_query(conn, "Dataset row counts", sql)
+
+
+# --- Dashboard KPI & trend queries ----------------------------------------------------------
+
+
+def get_monthly_kpis(conn: duckdb.DuckDBPyConnection, filters: Any = None) -> QueryResult:
+    """Return monthly KPI and trend aggregates from ``vw_sessions``.
+
+    Serves both the KPI strip (latest vs previous full calendar month) and the Trend chart.
+
+    Frame columns (one row per calendar month with matching sessions, ordered by ``month``):
+    - ``month`` (date): first day of the calendar month.
+    - ``period`` (str): ``"YYYY-MM"`` label.
+    - ``sessions`` (int): session count.
+    - ``orders`` (int): order count.
+    - ``conversion_pct`` (float): conversion rate in percent (``12.0`` = 12%).
+    - ``revenue`` (float): total gross revenue in USD.
+    - ``aov`` (float): average order value in USD (``0.0`` when ``orders == 0``).
+    - ``net_margin`` (float): total net margin in USD.
+    """
+    where_sql, params = build_filter_clause(filters)
+    sql = f"""
+SELECT
+    month,
+    strftime(month, '%Y-%m') AS period,
+    CAST(COUNT(session_id) AS BIGINT) AS sessions,
+    CAST(COUNT(order_id) AS BIGINT) AS orders,
+    COALESCE(100.0 * COUNT(order_id) / NULLIF(COUNT(session_id), 0), 0.0) AS conversion_pct,
+    COALESCE(SUM(CAST(gross_revenue AS DOUBLE)), 0.0) AS revenue,
+    COALESCE(SUM(CAST(gross_revenue AS DOUBLE)) / NULLIF(COUNT(order_id), 0), 0.0) AS aov,
+    COALESCE(SUM(CAST(net_margin AS DOUBLE)), 0.0) AS net_margin
+FROM vw_sessions
+{where_sql}
+GROUP BY month
+ORDER BY month
+"""
+    return _run_query(conn, "Monthly KPIs and trend", sql, params)
+
+
+def get_month_orders(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any,
+    months: Sequence[str | dt.date],
+) -> QueryResult:
+    """Return per-order values for the named calendar months (for KPI CIs and tests).
+
+    Parameters
+    ----------
+    months:
+        Non-empty sequence of month strings (``"YYYY-MM"``) or :class:`datetime.date` objects
+        (e.g. ``("2026-10", "2026-11")``).
+
+    Frame columns (one row per order in the named months matching ``filters``):
+    - ``order_id`` (int)
+    - ``month`` (date): first day of the month.
+    - ``period`` (str): ``"YYYY-MM"`` label.
+    - ``date`` (date): session/order date.
+    - ``gross_revenue`` (float): gross order value in USD.
+    - ``net_margin`` (float): net margin in USD.
+    - ``is_wholesale`` (bool): whether the customer is a wholesale account.
+    - ``promo_code`` (str | None): promo code applied, if any.
+    """
+    if not months:
+        raise ValueError("months must be non-empty")
+    normalized = list(dict.fromkeys(_parse_month(m) for m in months))
+    placeholders = ", ".join("CAST(? AS DATE)" for _ in normalized)
+    where_sql, params = build_filter_clause(
+        filters,
+        extra_conditions=["order_id IS NOT NULL", f"month IN ({placeholders})"],
+        extra_params=normalized,
+    )
+    sql = f"""
+SELECT
+    order_id,
+    month,
+    strftime(month, '%Y-%m') AS period,
+    date,
+    CAST(gross_revenue AS DOUBLE) AS gross_revenue,
+    CAST(net_margin AS DOUBLE) AS net_margin,
+    is_wholesale,
+    promo_code
+FROM vw_sessions
+{where_sql}
+ORDER BY month, order_id
+"""
+    return _run_query(conn, "Order values for selected months", sql, params)
+
+
+def get_daily_series(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any = None,
+    *,
+    metric: str = "sessions",
+    split_by_device: bool = False,
+) -> QueryResult:
+    """Return a daily time series for one whitelisted metric, optionally split by device.
+
+    Parameters
+    ----------
+    metric:
+        One of :data:`TIMESERIES_METRICS` (``sessions``, ``orders``, ``conversion_pct``,
+        ``revenue``, ``net_margin``, ``aov``, ``checkout_latency_ms``). Raises
+        :class:`ValueError` for any other metric name.
+    split_by_device:
+        When ``True``, returns one row per ``(date, device)`` instead of per ``date``.
+
+    Frame columns:
+    - ``date`` (date)
+    - ``device`` (str, only when ``split_by_device=True``)
+    - ``value`` (float): metric value in its native units (count, percent for
+      ``conversion_pct``, USD for ``revenue``/``net_margin``/``aov``, milliseconds for
+      ``checkout_latency_ms``).
+    """
+    if metric not in _TIMESERIES_METRIC_SQL:
+        raise ValueError(
+            f"Unsupported timeseries metric {metric!r}; allowed: {', '.join(TIMESERIES_METRICS)}"
+        )
+    metric_expr = _TIMESERIES_METRIC_SQL[metric]
+    where_sql, params = build_filter_clause(filters)
+    if split_by_device:
+        sql = f"""
+SELECT
+    date,
+    device,
+    {metric_expr} AS value
+FROM vw_sessions
+{where_sql}
+GROUP BY date, device
+ORDER BY date, device
+"""
+        label = f"Daily {metric} by device"
+    else:
+        sql = f"""
+SELECT
+    date,
+    {metric_expr} AS value
+FROM vw_sessions
+{where_sql}
+GROUP BY date
+ORDER BY date
+"""
+        label = f"Daily {metric}"
+    return _run_query(conn, label, sql, params)
+
+
+# --- Channel & campaign queries -------------------------------------------------------------
+
+
+def get_channel_monthly(conn: duckdb.DuckDBPyConnection, filters: Any = None) -> QueryResult:
+    """Return channel × month sessions, orders, revenue, net margin, and spend.
+
+    Frame columns (one row per matched ``(channel, month)``):
+    - ``channel`` (str)
+    - ``month`` (date): first day of month.
+    - ``period`` (str): ``"YYYY-MM"`` label.
+    - ``sessions`` (int)
+    - ``orders`` (int)
+    - ``conversion_pct`` (float): percent (``12.0`` = 12%).
+    - ``revenue`` (float): USD.
+    - ``net_margin`` (float): USD.
+    - ``spend`` (float): USD (channel-month campaign spend from ``vw_channel_funnel``).
+    """
+    where_sql, session_params = build_filter_clause(filters)
+    date_from, date_to, channels, _regions, _devices, _tiers = _extract_filters(filters)
+
+    spend_conds: list[str] = []
+    spend_params: list[Any] = []
+    if date_from is not None:
+        spend_conds.append("month >= CAST(date_trunc('month', CAST(? AS DATE)) AS DATE)")
+        spend_params.append(date_from.isoformat())
+    if date_to is not None:
+        spend_conds.append("month <= CAST(date_trunc('month', CAST(? AS DATE)) AS DATE)")
+        spend_params.append(date_to.isoformat())
+    if channels:
+        placeholders = ", ".join("?" for _ in channels)
+        spend_conds.append(f"channel IN ({placeholders})")
+        spend_params.extend(channels)
+    spend_where = f"WHERE {' AND '.join(spend_conds)}" if spend_conds else ""
+
+    sql = f"""
+WITH session_agg AS (
+    SELECT
+        channel,
+        month,
+        CAST(COUNT(session_id) AS BIGINT) AS sessions,
+        CAST(COUNT(order_id) AS BIGINT) AS orders,
+        COALESCE(SUM(CAST(gross_revenue AS DOUBLE)), 0.0) AS revenue,
+        COALESCE(SUM(CAST(net_margin AS DOUBLE)), 0.0) AS net_margin
+    FROM vw_sessions
+    {where_sql}
+    GROUP BY channel, month
+),
+spend_agg AS (
+    SELECT
+        channel,
+        month,
+        COALESCE(SUM(CAST(spend AS DOUBLE)), 0.0) AS spend
+    FROM vw_channel_funnel
+    {spend_where}
+    GROUP BY channel, month
+)
+SELECT
+    sa.channel,
+    sa.month,
+    strftime(sa.month, '%Y-%m') AS period,
+    sa.sessions,
+    sa.orders,
+    COALESCE(100.0 * sa.orders / NULLIF(sa.sessions, 0), 0.0) AS conversion_pct,
+    sa.revenue,
+    sa.net_margin,
+    COALESCE(sp.spend, 0.0) AS spend
+FROM session_agg AS sa
+LEFT JOIN spend_agg AS sp
+    ON sp.channel = sa.channel
+    AND sp.month = sa.month
+ORDER BY sa.month, sa.channel
+"""
+    return _run_query(
+        conn,
+        "Channel funnel by month",
+        sql,
+        [*session_params, *spend_params],
+    )
+
+
+def get_channel_funnel(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any = None,
+    *,
+    periods: Sequence[str] | None = ("2026-Q2", "2026-Q3"),
+) -> QueryResult:
+    """Return channel × quarter funnel totals plus the ``Overall`` summary row per quarter.
+
+    Parameters
+    ----------
+    periods:
+        Quarter labels (``"YYYY-Q#"``) to include. Defaults to ``("2026-Q2", "2026-Q3")``.
+        Pass ``None`` to include every quarter present in the filtered range.
+
+    Frame columns:
+    - ``channel`` (str): channel name, or ``"Overall"`` for the period summary row.
+    - ``quarter`` (str): ``"YYYY-Q#"`` label.
+    - ``is_overall`` (bool): ``False`` for channel rows, ``True`` for ``"Overall"``.
+    - ``sessions`` (int)
+    - ``orders`` (int)
+    - ``conversion_pct`` (float): conversion rate in percent (``12.0`` = 12%).
+    - ``revenue`` (float): USD.
+    - ``spend`` (float): USD (summed from ``vw_channel_funnel`` over matching months).
+    """
+    validated_periods = _validate_quarters(periods) if periods is not None else None
+
+    extra_conds: list[str] = []
+    extra_params: list[Any] = []
+    if validated_periods is not None:
+        q_placeholders = ", ".join("?" for _ in validated_periods)
+        extra_conds.append(f"quarter IN ({q_placeholders})")
+        extra_params.extend(validated_periods)
+
+    where_sql, session_params = build_filter_clause(
+        filters,
+        extra_conditions=extra_conds,
+        extra_params=extra_params,
+    )
+
+    date_from, date_to, channels, _regions, _devices, _tiers = _extract_filters(filters)
+    spend_conds: list[str] = []
+    spend_params: list[Any] = []
+    if date_from is not None:
+        spend_conds.append("month >= CAST(date_trunc('month', CAST(? AS DATE)) AS DATE)")
+        spend_params.append(date_from.isoformat())
+    if date_to is not None:
+        spend_conds.append("month <= CAST(date_trunc('month', CAST(? AS DATE)) AS DATE)")
+        spend_params.append(date_to.isoformat())
+    if channels:
+        c_placeholders = ", ".join("?" for _ in channels)
+        spend_conds.append(f"channel IN ({c_placeholders})")
+        spend_params.extend(channels)
+    if validated_periods is not None:
+        q_placeholders = ", ".join("?" for _ in validated_periods)
+        spend_conds.append(
+            f"(strftime(month, '%Y') || '-Q' || CAST(quarter(month) AS VARCHAR))"
+            f" IN ({q_placeholders})"
+        )
+        spend_params.extend(validated_periods)
+    spend_where = f"WHERE {' AND '.join(spend_conds)}" if spend_conds else ""
+
+    sql = f"""
+WITH session_agg AS (
+    SELECT
+        channel,
+        quarter,
+        CAST(COUNT(session_id) AS BIGINT) AS sessions,
+        CAST(COUNT(order_id) AS BIGINT) AS orders,
+        COALESCE(SUM(CAST(gross_revenue AS DOUBLE)), 0.0) AS revenue
+    FROM vw_sessions
+    {where_sql}
+    GROUP BY channel, quarter
+),
+spend_agg AS (
+    SELECT
+        channel,
+        strftime(month, '%Y') || '-Q' || CAST(quarter(month) AS VARCHAR) AS quarter,
+        COALESCE(SUM(CAST(spend AS DOUBLE)), 0.0) AS spend
+    FROM vw_channel_funnel
+    {spend_where}
+    GROUP BY channel, strftime(month, '%Y') || '-Q' || CAST(quarter(month) AS VARCHAR)
+),
+per_channel AS (
+    SELECT
+        sa.channel,
+        sa.quarter,
+        FALSE AS is_overall,
+        sa.sessions,
+        sa.orders,
+        COALESCE(100.0 * sa.orders / NULLIF(sa.sessions, 0), 0.0) AS conversion_pct,
+        sa.revenue,
+        COALESCE(sp.spend, 0.0) AS spend
+    FROM session_agg AS sa
+    LEFT JOIN spend_agg AS sp
+        ON sp.channel = sa.channel
+        AND sp.quarter = sa.quarter
+),
+overall AS (
+    SELECT
+        'Overall' AS channel,
+        quarter,
+        TRUE AS is_overall,
+        CAST(SUM(sessions) AS BIGINT) AS sessions,
+        CAST(SUM(orders) AS BIGINT) AS orders,
+        COALESCE(100.0 * SUM(orders) / NULLIF(SUM(sessions), 0), 0.0) AS conversion_pct,
+        COALESCE(SUM(revenue), 0.0) AS revenue,
+        COALESCE(SUM(spend), 0.0) AS spend
+    FROM per_channel
+    GROUP BY quarter
+)
+SELECT
+    channel,
+    quarter,
+    is_overall,
+    sessions,
+    orders,
+    conversion_pct,
+    revenue,
+    spend
+FROM per_channel
+UNION ALL
+SELECT
+    channel,
+    quarter,
+    is_overall,
+    sessions,
+    orders,
+    conversion_pct,
+    revenue,
+    spend
+FROM overall
+ORDER BY is_overall ASC, channel ASC, quarter ASC
+"""
+    return _run_query(
+        conn,
+        "Channel funnel by quarter",
+        sql,
+        [*session_params, *spend_params],
+    )
+
+
+def get_campaigns(conn: duckdb.DuckDBPyConnection, filters: Any = None) -> QueryResult:
+    """Return per-campaign performance leaderboard ranked by conversion rate descending.
+
+    Frame columns (one row per campaign with matching attributed sessions):
+    - ``campaign_id`` (int)
+    - ``campaign_name`` (str)
+    - ``channel`` (str)
+    - ``start_date`` (date)
+    - ``end_date`` (date)
+    - ``sessions`` (int)
+    - ``orders`` (int)
+    - ``conversion_pct`` (float): percent (``12.0`` = 12%).
+    - ``spend`` (float): USD (campaign spend across months overlapping the date filter).
+    - ``revenue`` (float): USD.
+    - ``roi`` (float): ratio ``(revenue - spend) / spend`` (``0.0`` when ``spend == 0``).
+    """
+    where_sql, session_params = build_filter_clause(
+        filters,
+        extra_conditions=["campaign_id IS NOT NULL"],
+    )
+    date_from, date_to, _channels, _regions, _devices, _tiers = _extract_filters(filters)
+
+    spend_params: list[Any] = []
+    if date_from is None and date_to is None:
+        spend_expr = "CAST(cp.spend AS DOUBLE)"
+    else:
+        if date_from is not None:
+            start_expr = "GREATEST(cp.start_date, CAST(? AS DATE))"
+            spend_params.append(date_from.isoformat())
+        else:
+            start_expr = "cp.start_date"
+        if date_to is not None:
+            end_expr = "LEAST(cp.end_date, CAST(? AS DATE))"
+            spend_params.append(date_to.isoformat())
+        else:
+            end_expr = "cp.end_date"
+        # Repeat bound params for the two occurrences of start_expr / end_expr in the CASE.
+        if date_from is not None:
+            spend_params.append(date_from.isoformat())
+        if date_to is not None:
+            spend_params.append(date_to.isoformat())
+        spend_expr = (
+            f"CASE WHEN {start_expr} <= {end_expr} "
+            f"THEN CAST(cp.monthly_spend AS DOUBLE) "
+            f"* (date_diff('month', date_trunc('month', {start_expr}), "
+            f"date_trunc('month', {end_expr})) + 1) "
+            f"ELSE 0.0 END"
+        )
+
+    sql = f"""
+WITH session_agg AS (
+    SELECT
+        campaign_id,
+        CAST(COUNT(session_id) AS BIGINT) AS sessions,
+        CAST(COUNT(order_id) AS BIGINT) AS orders,
+        COALESCE(SUM(CAST(gross_revenue AS DOUBLE)), 0.0) AS revenue
+    FROM vw_sessions
+    {where_sql}
+    GROUP BY campaign_id
+),
+campaign_metrics AS (
+    SELECT
+        cp.campaign_id,
+        cp.campaign_name,
+        cp.channel,
+        cp.start_date,
+        cp.end_date,
+        sa.sessions,
+        sa.orders,
+        COALESCE(100.0 * sa.orders / NULLIF(sa.sessions, 0), 0.0) AS conversion_pct,
+        {spend_expr} AS spend,
+        sa.revenue
+    FROM session_agg AS sa
+    INNER JOIN vw_campaign_performance AS cp
+        ON cp.campaign_id = sa.campaign_id
+)
+SELECT
+    campaign_id,
+    campaign_name,
+    channel,
+    start_date,
+    end_date,
+    sessions,
+    orders,
+    conversion_pct,
+    spend,
+    revenue,
+    CASE WHEN spend > 0 THEN (revenue - spend) / spend ELSE 0.0 END AS roi
+FROM campaign_metrics
+ORDER BY conversion_pct DESC, campaign_id ASC
+"""
+    return _run_query(
+        conn,
+        "Campaign leaderboard",
+        sql,
+        [*session_params, *spend_params],
+    )
+
+
+# --- AOV & promo queries --------------------------------------------------------------------
+
+
+def get_aov_quarters(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any = None,
+    *,
+    periods: Sequence[str] | None = ("2026-Q2", "2026-Q3"),
+) -> QueryResult:
+    """Return quarterly order counts, revenue, mean and median order values (USD).
+
+    Parameters
+    ----------
+    periods:
+        Quarter labels (``"YYYY-Q#"``) to include. Defaults to ``("2026-Q2", "2026-Q3")``.
+        Pass ``None`` for all quarters in the filtered range.
+
+    Frame columns:
+    - ``period`` (str): ``"YYYY-Q#"`` label.
+    - ``orders`` (int)
+    - ``revenue`` (float): total gross revenue in USD.
+    - ``mean_order_value`` (float): mean ``gross_revenue`` in USD.
+    - ``median_order_value`` (float): median ``gross_revenue`` in USD.
+    """
+    extra_conds = ["order_id IS NOT NULL"]
+    extra_params: list[Any] = []
+    if periods is not None:
+        validated = _validate_quarters(periods)
+        placeholders = ", ".join("?" for _ in validated)
+        extra_conds.append(f"quarter IN ({placeholders})")
+        extra_params.extend(validated)
+
+    where_sql, params = build_filter_clause(
+        filters,
+        extra_conditions=extra_conds,
+        extra_params=extra_params,
+    )
+    sql = f"""
+SELECT
+    quarter AS period,
+    CAST(COUNT(order_id) AS BIGINT) AS orders,
+    COALESCE(SUM(CAST(gross_revenue AS DOUBLE)), 0.0) AS revenue,
+    AVG(CAST(gross_revenue AS DOUBLE)) AS mean_order_value,
+    MEDIAN(CAST(gross_revenue AS DOUBLE)) AS median_order_value
+FROM vw_sessions
+{where_sql}
+GROUP BY quarter
+ORDER BY quarter
+"""
+    return _run_query(conn, "Quarterly AOV summary", sql, params)
+
+
+def get_order_values(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any = None,
+    *,
+    periods: Sequence[str] | None = ("2026-Q2", "2026-Q3"),
+) -> QueryResult:
+    """Return per-order values and wholesale flags for quarterly AOV overlays.
+
+    Parameters
+    ----------
+    periods:
+        Quarter labels (``"YYYY-Q#"``) to include. Defaults to ``("2026-Q2", "2026-Q3")``.
+        Pass ``None`` for all quarters in the filtered range.
+
+    Frame columns (one row per matching order):
+    - ``order_id`` (int)
+    - ``period`` (str): quarter label ``"YYYY-Q#"``.
+    - ``month`` (str): ``"YYYY-MM"``.
+    - ``date`` (date)
+    - ``gross_revenue`` (float): USD.
+    - ``net_margin`` (float): USD.
+    - ``is_wholesale`` (bool)
+    - ``promo_code`` (str | None)
+    - ``promo`` (bool): ``True`` iff ``promo_code == 'SAVE20'``.
+    """
+    extra_conds = ["order_id IS NOT NULL"]
+    extra_params: list[Any] = []
+    if periods is not None:
+        validated = _validate_quarters(periods)
+        placeholders = ", ".join("?" for _ in validated)
+        extra_conds.append(f"quarter IN ({placeholders})")
+        extra_params.extend(validated)
+
+    where_sql, params = build_filter_clause(
+        filters,
+        extra_conditions=extra_conds,
+        extra_params=extra_params,
+    )
+    sql = f"""
+SELECT
+    order_id,
+    quarter AS period,
+    strftime(month, '%Y-%m') AS month,
+    date,
+    CAST(gross_revenue AS DOUBLE) AS gross_revenue,
+    CAST(net_margin AS DOUBLE) AS net_margin,
+    is_wholesale,
+    promo_code,
+    COALESCE(promo_code = 'SAVE20', FALSE) AS promo
+FROM vw_sessions
+{where_sql}
+ORDER BY quarter, order_id
+"""
+    return _run_query(conn, "Order values by quarter", sql, params)
+
+
+def get_promo_summary(conn: duckdb.DuckDBPyConnection, filters: Any = None) -> QueryResult:
+    """Return SAVE20 vs non-promo customer LTV and order net-margin comparison.
+
+    Follows ``docs/contracts/DATA_SPEC.md`` T5 and ``frontend/src/mocks/dashboard-chart-aov.json``:
+    - ``customers`` and ``mean_ltv`` group purchasing customers by whether they placed at least
+      one ``SAVE20`` order within the filtered orders.
+    - ``orders`` and ``mean_net_margin`` group orders by whether the order used ``SAVE20``.
+
+    Frame columns (up to 2 rows: ``"SAVE20"`` then ``"No promo"``):
+    - ``group`` (str): ``"SAVE20"`` or ``"No promo"``.
+    - ``customers`` (int): distinct purchasing customers in that group.
+    - ``orders`` (int): order count in that group.
+    - ``mean_ltv`` (float): mean customer lifetime gross revenue (within filters) in USD.
+    - ``mean_net_margin`` (float): mean per-order net margin in USD.
+    """
+    where_sql, params = build_filter_clause(
+        filters,
+        extra_conditions=["order_id IS NOT NULL"],
+    )
+    sql = f"""
+WITH filtered_orders AS (
+    SELECT
+        order_id,
+        customer_id,
+        CAST(gross_revenue AS DOUBLE) AS gross_revenue,
+        CAST(net_margin AS DOUBLE) AS net_margin,
+        COALESCE(promo_code = 'SAVE20', FALSE) AS is_promo
+    FROM vw_sessions
+    {where_sql}
+),
+customer_ltv AS (
+    SELECT
+        customer_id,
+        BOOL_OR(is_promo) AS used_promo,
+        SUM(gross_revenue) AS ltv
+    FROM filtered_orders
+    GROUP BY customer_id
+),
+customer_agg AS (
+    SELECT
+        CASE WHEN used_promo THEN 'SAVE20' ELSE 'No promo' END AS grp,
+        CAST(COUNT(*) AS BIGINT) AS customers,
+        AVG(ltv) AS mean_ltv
+    FROM customer_ltv
+    GROUP BY used_promo
+),
+order_agg AS (
+    SELECT
+        CASE WHEN is_promo THEN 'SAVE20' ELSE 'No promo' END AS grp,
+        CAST(COUNT(*) AS BIGINT) AS orders,
+        AVG(net_margin) AS mean_net_margin
+    FROM filtered_orders
+    GROUP BY is_promo
+)
+SELECT
+    COALESCE(c.grp, o.grp) AS "group",
+    COALESCE(c.customers, 0) AS customers,
+    COALESCE(o.orders, 0) AS orders,
+    COALESCE(c.mean_ltv, 0.0) AS mean_ltv,
+    COALESCE(o.mean_net_margin, 0.0) AS mean_net_margin
+FROM customer_agg AS c
+FULL OUTER JOIN order_agg AS o
+    ON o.grp = c.grp
+ORDER BY CASE WHEN COALESCE(c.grp, o.grp) = 'SAVE20' THEN 0 ELSE 1 END
+"""
+    return _run_query(conn, "Promo vs non-promo LTV and margin", sql, params)
+
+
+# --- Stat Lab cohort & module frame queries -------------------------------------------------
+
+
+def get_session_cohort(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any = None,
+    *,
+    columns: Sequence[str] | None = None,
+) -> QueryResult:
+    """Return a session-grain cohort frame restricted to :data:`SESSION_COHORT_COLUMNS`.
+
+    Columns (all returned when ``columns=None``):
+    ``session_id``, ``date``, ``month`` (``"YYYY-MM"``), ``quarter`` (``"YYYY-Q#"``),
+    ``channel``, ``region``, ``device``, ``tier``, ``tenure_days``, ``campaign_name``,
+    ``promo`` (``"SAVE20"``/``"none"``), ``promo_flag`` (bool), ``checkout_latency_ms`` (ms),
+    ``converted`` (bool).
+    """
+    selected = SESSION_COHORT_COLUMNS if columns is None else tuple(dict.fromkeys(columns))
+    if not selected:
+        raise ValueError("columns must be non-empty when provided")
+    unknown = [col for col in selected if col not in _SESSION_COHORT_COL_SQL]
+    if unknown:
+        raise ValueError(
+            f"Unsupported session cohort column(s): {', '.join(repr(c) for c in unknown)}"
+        )
+
+    select_list = ",\n    ".join(_SESSION_COHORT_COL_SQL[col] for col in selected)
+    where_sql, params = build_filter_clause(filters)
+    sql = f"""
+SELECT
+    {select_list}
+FROM vw_sessions
+{where_sql}
+ORDER BY session_id
+"""
+    return _run_query(conn, "Session-grain cohort", sql, params)
+
+
+def get_order_cohort(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any = None,
+    *,
+    columns: Sequence[str] | None = None,
+) -> QueryResult:
+    """Return an order-grain cohort frame restricted to :data:`ORDER_COHORT_COLUMNS`.
+
+    Columns (all returned when ``columns=None``):
+    ``order_id``, ``session_id``, ``customer_id``, ``date``, ``month`` (``"YYYY-MM"``),
+    ``quarter`` (``"YYYY-Q#"``), ``channel``, ``region``, ``device``, ``tier``,
+    ``tenure_days``, ``campaign_name``, ``promo`` (``"SAVE20"``/``"none"``),
+    ``promo_flag`` (bool), ``is_wholesale`` (bool), ``gross_revenue`` (USD),
+    ``net_margin`` (USD).
+    """
+    selected = ORDER_COHORT_COLUMNS if columns is None else tuple(dict.fromkeys(columns))
+    if not selected:
+        raise ValueError("columns must be non-empty when provided")
+    unknown = [col for col in selected if col not in _ORDER_COHORT_COL_SQL]
+    if unknown:
+        raise ValueError(
+            f"Unsupported order cohort column(s): {', '.join(repr(c) for c in unknown)}"
+        )
+
+    select_list = ",\n    ".join(_ORDER_COHORT_COL_SQL[col] for col in selected)
+    where_sql, params = build_filter_clause(
+        filters,
+        extra_conditions=["order_id IS NOT NULL"],
+    )
+    sql = f"""
+SELECT
+    {select_list}
+FROM vw_sessions
+{where_sql}
+ORDER BY order_id
+"""
+    return _run_query(conn, "Order-grain cohort", sql, params)
+
+
+def get_hypothesis_frame(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any = None,
+    *,
+    metric: str,
+    group_by: str,
+    groups: Sequence[str] | None = None,
+) -> QueryResult:
+    """Return ``(group, value)`` rows for ``POST /api/statlab/hypothesis``.
+
+    Validates ``metric`` against :data:`HYPOTHESIS_METRICS` and ``group_by`` against
+    :data:`HYPOTHESIS_GROUP_BY` (raises :class:`ValueError` otherwise). Automatically selects
+    session grain for ``converted`` / ``checkout_latency_ms`` and order grain for
+    ``gross_revenue`` / ``net_margin``. Rows with a ``NULL`` group value are excluded.
+
+    Frame columns:
+    - ``group`` (str): group label (e.g. ``"2026-10"``, ``"2026-Q3"``, ``"SAVE20"``).
+    - ``value`` (int | float): ``0``/``1`` for ``converted``, milliseconds for
+      ``checkout_latency_ms``, USD for ``gross_revenue`` / ``net_margin``.
+    """
+    if metric not in HYPOTHESIS_METRICS:
+        raise ValueError(
+            f"Unsupported hypothesis metric {metric!r}; allowed: {', '.join(HYPOTHESIS_METRICS)}"
+        )
+    if group_by not in _GROUP_BY_SQL:
+        raise ValueError(
+            f"Unsupported hypothesis group_by {group_by!r}; "
+            f"allowed: {', '.join(HYPOTHESIS_GROUP_BY)}"
+        )
+    group_pair: list[str] | None = None
+    if groups is not None:
+        if isinstance(groups, (str, bytes)) or len(groups) != 2:
+            raise ValueError("groups must be a 2-element sequence when provided")
+        group_pair = [str(groups[0]), str(groups[1])]
+
+    grain = HYPOTHESIS_METRICS[metric]
+    group_expr = _GROUP_BY_SQL[group_by]
+    metric_expr = _HYPOTHESIS_METRIC_SQL[metric]
+
+    extra_conds: list[str] = []
+    extra_params: list[Any] = []
+    if grain == "order":
+        extra_conds.append("order_id IS NOT NULL")
+    extra_conds.append(f"({group_expr}) IS NOT NULL")
+    if group_pair is not None:
+        extra_conds.append(f"({group_expr}) IN (?, ?)")
+        extra_params.extend(group_pair)
+
+    where_sql, params = build_filter_clause(
+        filters,
+        extra_conditions=extra_conds,
+        extra_params=extra_params,
+    )
+    order_col = "order_id" if grain == "order" else "session_id"
+    sql = f"""
+SELECT
+    {group_expr} AS "group",
+    {metric_expr} AS value
+FROM vw_sessions
+{where_sql}
+ORDER BY {order_col}
+"""
+    return _run_query(conn, f"Hypothesis cohort: {metric} by {group_by}", sql, params)
+
+
+def get_regression_frame(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any = None,
+    *,
+    outcome: str,
+    predictors: Sequence[str],
+    controls: Sequence[str] = (),
+    family: str,
+) -> QueryResult:
+    """Return a modeling frame ready for ``services.modeling.naive_vs_adjusted``.
+
+    Enforces ``API.md`` Pin §3:
+    - ``outcome`` in :data:`REGRESSION_OUTCOMES` and ``family`` matches the outcome's allowed
+      family (``ols`` for ``net_margin``/``gross_revenue``; ``logit`` for ``converted``).
+    - ``predictors`` non-empty; every feature in ``predictors`` and ``controls`` is whitelisted
+      for that outcome's grain (``promo`` and ``is_wholesale`` are order-grain only).
+    - ``promo`` is emitted as boolean (``SAVE20 = True``) so ``modeling.naive_vs_adjusted``
+      produces the term ``"promo"``.
+    """
+    if outcome not in REGRESSION_OUTCOMES:
+        raise ValueError(
+            f"Unsupported regression outcome {outcome!r}; allowed: {', '.join(REGRESSION_OUTCOMES)}"
+        )
+    grain, expected_family = REGRESSION_OUTCOMES[outcome]
+    if family != expected_family:
+        raise ValueError(f"Outcome {outcome!r} requires family={expected_family!r}, got {family!r}")
+    if not predictors:
+        raise ValueError("predictors must be non-empty")
+
+    allowed_features = (
+        REGRESSION_ORDER_FEATURES if grain == "order" else REGRESSION_SESSION_FEATURES
+    )
+    allowed_set = set(allowed_features)
+    for role, names in (("predictor", predictors), ("control", controls)):
+        bad = [name for name in names if name not in allowed_set]
+        if bad:
+            raise ValueError(
+                f"Unsupported {role}(s) for {outcome!r}: {', '.join(repr(b) for b in bad)}; "
+                f"allowed: {', '.join(allowed_features)}"
+            )
+
+    selected = list(dict.fromkeys([outcome, *predictors, *controls]))
+    select_list = ",\n    ".join(_REGRESSION_COL_SQL[col] for col in selected)
+    extra_conds = ["order_id IS NOT NULL"] if grain == "order" else []
+    order_col = "order_id" if grain == "order" else "session_id"
+    where_sql, params = build_filter_clause(filters, extra_conditions=extra_conds)
+    sql = f"""
+SELECT
+    {select_list}
+FROM vw_sessions
+{where_sql}
+ORDER BY {order_col}
+"""
+    return _run_query(conn, f"Regression frame: {outcome} ({family})", sql, params)
+
+
+def get_distribution_frame(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any = None,
+    *,
+    metric: str,
+) -> QueryResult:
+    """Return ``(id, value)`` rows for ``POST /api/statlab/distribution``.
+
+    Validates ``metric`` against :data:`DISTRIBUTION_METRICS` (``gross_revenue``,
+    ``net_margin``, ``checkout_latency_ms``). Raises :class:`ValueError` otherwise.
+
+    Frame columns:
+    - ``id`` (int): ``order_id`` for order-grain metrics, ``session_id`` for
+      ``checkout_latency_ms``.
+    - ``value`` (float): USD for ``gross_revenue``/``net_margin``, milliseconds for
+      ``checkout_latency_ms``.
+    """
+    if metric not in DISTRIBUTION_METRICS:
+        raise ValueError(
+            f"Unsupported distribution metric {metric!r}; "
+            f"allowed: {', '.join(DISTRIBUTION_METRICS)}"
+        )
+    grain = DISTRIBUTION_METRICS[metric]
+    id_col = "order_id" if grain == "order" else "session_id"
+    metric_expr = _DISTRIBUTION_COL_SQL[metric]
+    extra_conds = ["order_id IS NOT NULL"] if grain == "order" else []
+    where_sql, params = build_filter_clause(filters, extra_conditions=extra_conds)
+    sql = f"""
+SELECT
+    {id_col} AS id,
+    {metric_expr} AS value
+FROM vw_sessions
+{where_sql}
+ORDER BY {id_col}
+"""
+    return _run_query(conn, f"Distribution values: {metric}", sql, params)
+
+
+# --- Blindspot audit queries (loaded from sql/03_audit_queries.sql) -------------------------
+
+
+@functools.lru_cache(maxsize=1)
+def load_audit_queries() -> dict[str, tuple[str, str]]:
+    """Load named audit queries from ``sql/03_audit_queries.sql`` using Python file I/O.
+
+    Returns a mapping ``{name: (label, sql_template)}``. Uses Python file I/O rather than
+    DuckDB filesystem functions because read-only connections disable external access.
+    """
+    text = AUDIT_QUERIES_PATH.read_text(encoding="utf-8")
+    queries: dict[str, tuple[str, str]] = {}
+    current_name: str | None = None
+    current_label: str | None = None
+    current_lines: list[str] = []
+
+    def flush() -> None:
+        nonlocal current_name, current_label, current_lines
+        if current_name is None:
+            return
+        body = "\n".join(current_lines).strip().rstrip(";").strip()
+        if not body:
+            raise ValueError(f"Audit query {current_name!r} has an empty SQL body")
+        queries[current_name] = (current_label or current_name, body)
+        current_name = None
+        current_label = None
+        current_lines = []
+
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("-- name:"):
+            flush()
+            current_name = stripped.removeprefix("-- name:").strip()
+            if not current_name:
+                raise ValueError("Encountered empty '-- name:' header in 03_audit_queries.sql")
+            if current_name in queries:
+                raise ValueError(f"Duplicate audit query name {current_name!r}")
+        elif current_name is not None and stripped.startswith("-- label:"):
+            current_label = stripped.removeprefix("-- label:").strip()
+        elif current_name is not None:
+            current_lines.append(line)
+
+    flush()
+    return queries
+
+
+def list_audit_queries() -> tuple[str, ...]:
+    """Return the tuple of whitelisted named audit query IDs in ``sql/03_audit_queries.sql``."""
+    return tuple(load_audit_queries())
+
+
+def run_audit_query(
+    conn: duckdb.DuckDBPyConnection,
+    name: str,
+    filters: Any = None,
+) -> QueryResult:
+    """Execute a whitelisted named audit query from ``sql/03_audit_queries.sql`` with filters.
+
+    Raises :class:`ValueError` if ``name`` is not defined in ``sql/03_audit_queries.sql`` or
+    if ``filters`` is invalid (e.g. ``date_from > date_to``).
+    """
+    catalog = load_audit_queries()
+    if name not in catalog:
+        raise ValueError(f"Unknown audit query {name!r}; allowed: {', '.join(sorted(catalog))}")
+    label, template = catalog[name]
+
+    has_where_marker = "/* WHERE */" in template
+    has_and_marker = "/* AND_FILTERS */" in template
+    if has_where_marker and has_and_marker:
+        raise ValueError(f"Audit query {name!r} must use at most one filter marker")
+
+    if has_where_marker:
+        where_sql, params = build_filter_clause(filters, include_where=True)
+        sql = template.replace("/* WHERE */", where_sql)
+    elif has_and_marker:
+        pred_sql, params = build_filter_clause(filters, include_where=False)
+        replacement = f"AND {pred_sql}" if pred_sql else ""
+        sql = template.replace("/* AND_FILTERS */", replacement)
+    else:
+        _extract_filters(filters)
+        sql, params = template, []
+
+    # Collapse blank lines left behind when a filter marker expands to "".
+    sql = "\n".join(line for line in sql.splitlines() if line.strip())
+    return _run_query(conn, label, sql, params)
+
+
+def get_promo_share_by_tier(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any = None,
+) -> QueryResult:
+    """Return SAVE20 order share per customer tier (via ``promo_share_by_tier`` audit query).
+
+    Frame columns: ``tier`` (str), ``orders`` (int), ``promo_orders`` (int),
+    ``promo_share_pct`` (float, percent).
+    """
+    return run_audit_query(conn, "promo_share_by_tier", filters)
+
+
+def get_wholesale_quarter_summary(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any = None,
+) -> QueryResult:
+    """Return per-quarter wholesale vs retail AOV summary (via ``wholesale_quarter_summary``).
+
+    Frame columns: ``quarter`` (str), ``total_orders`` (int), ``wholesale_orders`` (int),
+    ``total_revenue`` (float, USD), ``wholesale_revenue`` (float, USD),
+    ``wholesale_revenue_share_pct`` (float, percent), ``mean_all`` (float, USD),
+    ``median_all`` (float, USD), ``mean_excl_wholesale`` (float, USD).
+    """
+    return run_audit_query(conn, "wholesale_quarter_summary", filters)
