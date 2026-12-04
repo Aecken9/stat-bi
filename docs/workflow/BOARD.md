@@ -6,8 +6,9 @@ The orchestrator owns this file. Lane agents may only (a) flip their own row's *
 
 Provider key: **C** = Claude Code (Pro) · **G** = Gemini via Antigravity (Google AI Pro). Model is a default;
 the orchestrator may override it in the brief.
-Gemini models: **Neon** (`gemini-4-neon`, the "Pro" tier) for heavy coding and all reviews; **Hydrogen**
-(`gemini-4-hydrogen`, the "Flash" tier) for lighter tasks. When in doubt, use Neon.
+Gemini models: from Wave 3 on (user, 2026-12-04), Gemini **lanes** run on **Hydrogen** (`gemini-4-hydrogen`,
+the "Flash" tier). **Neon** (`gemini-4-neon`, the "Pro" tier) stays for cross-provider reviews and for fix passes
+on the W2 lanes already running on it.
 
 ## Waves
 | Wave | Lanes running in parallel | Gate to the next wave |
@@ -33,7 +34,7 @@ Gemini models: **Neon** (`gemini-4-neon`, the "Pro" tier) for heavy coding and a
 | L-FE-LAB | W2 | G / Neon | `frontend/src/components/StatLab/**`, `frontend/src/App.tsx`, `frontend/src/state/**`, `docs/img/w2-lab-*.png` | L-FE-SHELL | `briefs/W2-L-FE-LAB.md` | doing |
 | L-CSV | W3 | C / Sonnet | `backend/app/services/profiler.py`, `backend/app/routers/datasets.py`, `frontend/src/components/CsvUploadModal.tsx` | L-API | write at W2 gate | todo |
 | L-TOUR | W3 | G / Hydrogen | `frontend/src/components/GuidedTour.tsx`, `frontend/src/tour/**` | L-FE-LENS, L-FE-LAB | write at W2 gate | todo |
-| L-DOCS | W3 | G / Neon | `README.md`, `docs/methodology.md`, `docs/architecture.md`, `docs/img/**` | W2 done | write at W2 gate | todo |
+| L-DOCS | W3 | G / Hydrogen | `README.md`, `docs/methodology.md`, `docs/architecture.md`, `docs/img/**` | W2 done | write at W2 gate | todo |
 | L-E2E | W3 | C / Sonnet | `e2e/**`, `playwright.config.ts` | W2 done | write at W2 gate | todo |
 | L-POLISH | W4 | G / Hydrogen | assigned per finding | W3 done | write at W3 gate | todo |
 
