@@ -17,7 +17,6 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from app.schemas import Changepoint
 from app.services import InsufficientDataError, finite_values
 from app.services.distributions import describe
 from app.services.hypothesis import compare_two_groups, wilson_ci
@@ -199,20 +198,6 @@ class LatencyShift:
     recovered: bool  # a later shift took the level back down by at least half of this one
 
 
-def _lesser_pieces(shifts: list[Changepoint], days: int) -> set[int]:
-    """Positions of the shifts that have a larger one in the same direction under `days` away."""
-    return {
-        i
-        for i, shift in enumerate(shifts)
-        if any(
-            abs((other.date - shift.date).days) < days
-            and other.magnitude * shift.magnitude > 0
-            and abs(other.magnitude) > abs(shift.magnitude)
-            for other in shifts
-        )
-    }
-
-
 def latency_shifts(
     latency: pd.DataFrame,
     span: tuple[dt.date, dt.date] | None = None,
@@ -227,9 +212,7 @@ def latency_shifts(
 
     The shifts are those the Stat Lab's `analyze_timeseries` finds on daily data (STL, then CUSUM
     on the seasonally adjusted series, then least-squares dating), without the forecast it also
-    fits, with one exception. The engine accepts no two shifts closer than its minimum segment, so
-    two that re-dating has brought closer than that, in the same direction, are pieces of one
-    transition: only the larger is reported here.
+    fits.
     """
     period, _, block, min_segment = FREQUENCIES["D"]
     found = []
@@ -250,13 +233,12 @@ def latency_shifts(
         except InsufficientDataError:
             continue
         shifts, main = result.changepoints, result.interpretation.details.statistics
-        pieces = _lesser_pieces(shifts, min_segment)
         previous = level.index[0]
         for i, shift in enumerate(shifts):
             at = pd.Timestamp(shift.date)
             before = float(level[(level.index >= previous) & (level.index < at)].mean())
             previous = at
-            if not before > 0 or i in pieces or (since is not None and shift.date < since):
+            if not before > 0 or shift.magnitude == 0 or (since is not None and shift.date < since):
                 continue
             relative = 100 * shift.magnitude / before
             if shift.magnitude == main.get("shift"):

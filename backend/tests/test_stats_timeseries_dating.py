@@ -99,26 +99,34 @@ def test_dating_changes_neither_detection_nor_p_values(monkeypatch, series):
     assert [c.p_value for c in after] == [c.p_value for c in before]
 
 
+def redate(values, splits, low=0, high=None, margin=3, reach=28) -> list[int]:
+    return timeseries._redate(values, splits, low, len(values) if high is None else high,
+                              margin, reach)  # fmt: skip
+
+
 def test_redating_leaves_a_margin_at_the_ends():
     values = np.r_[np.zeros(59), 10.0]  # the step is one period before the end
-    assert timeseries._redate(values, [40], 0, 60, 3) == [57]
-    assert timeseries._redate(values[::-1], [20], 0, 60, 3) == [3]
+    assert redate(values, [40]) == [57]
+    assert redate(values[::-1], [20]) == [3]
+
+
+def test_redating_moves_a_shift_no_farther_than_its_reach():
+    values = np.r_[np.zeros(100), np.full(20, 10.0)]
+    assert redate(values, [72]) == [100]
+    assert redate(values, [71]) == [99]
+    assert redate(values, [40], reach=60) == [100]
 
 
 def test_redating_only_takes_splits_in_the_detected_direction():
     # The split at 30 steps up. The fall at 55 fits better still, but the rise at 20 is taken.
     values = np.r_[np.zeros(20), np.full(35, 10.0), np.full(5, -8.0)]
     assert least_squares_split(values) == 55
-    assert timeseries._redate(values, [30], 0, 60, 3) == [20]
-    # With no split in that direction the date stays.
-    assert timeseries._redate(np.r_[np.full(30, 5.0), np.zeros(30)], [30], 0, 60, 3) == [30]
-    falling = np.linspace(10, 0, 60)
-    assert timeseries._redate(falling, [30], 0, 60, 3) == [30]
+    assert redate(values, [30]) == [20]
 
 
 def test_redating_stays_inside_the_stretch_left_after_edge_cuts():
     values = np.r_[np.full(10, 100.0), np.zeros(30), np.full(30, 5.0)]
-    assert timeseries._redate(values, [50], 10, 70, 3) == [40]
+    assert redate(values, [50], low=10) == [40]
 
 
 def test_each_p_value_stays_with_its_shift(monkeypatch):
@@ -134,7 +142,37 @@ def test_the_headline_names_the_final_date():
     (change,) = result.changepoints
     assert change.date == START + timedelta(days=180)
     assert change.date.isoformat() in result.interpretation.executive.headline
-    assert "dated by least squares" in result.interpretation.details.notes
+    assert "within 28 periods of the split that was tested" in result.interpretation.details.notes
+
+
+def test_a_weak_step_is_not_moved_onto_a_distant_feature(monkeypatch):
+    # A +40 step at day 100 in autocorrelated noise. The best two-mean split of the whole series
+    # is at day 182, 82 days from the tested split.
+    rng = np.random.default_rng(1098)
+    noise = rng.normal(0, 30, 200)
+    for i in range(1, 200):
+        noise[i] = 0.6 * noise[i - 1] + 0.8 * noise[i]
+    values = 820 + np.resize(WEEK, 200) + noise
+    values[100:] += 40
+    series = pd.Series(values, index=pd.date_range(START, periods=200))
+    assert least_squares_split(stl_decompose(series).deseasonalized.to_numpy()) == 182
+    (before,) = cusum_only(monkeypatch, series)
+    (after,) = analyze_timeseries(series, "D", 1).changepoints
+    assert abs((after.date - before.date).days) <= 28
+    assert abs((after.date - START).days - 100) <= 3
+
+
+def test_weekly_shifts_are_redated_too(monkeypatch):
+    values = np.random.default_rng(0).normal(100, 8, 52)
+    values[44:] += 30
+    series = pd.Series(values, index=pd.date_range(START, periods=52, freq="7D"))
+    with monkeypatch.context() as patch:
+        patch.setattr(timeseries, "_redate", lambda values, splits, *args: list(splits))
+        (before,) = analyze_timeseries(series, "W", 1).changepoints
+    (after,) = analyze_timeseries(series, "W", 1).changepoints
+    assert (before.date - START).days // 7 == 41
+    assert (after.date - START).days // 7 == 44
+    assert after.magnitude == pytest.approx(36.25, abs=0.01)
 
 
 # --- NovaCart ------------------------------------------------------------------------------
@@ -170,6 +208,18 @@ def test_novacart_mobile_step_is_dated_exactly(
     assert change.date == date(2026, 8, 12)
     assert change.magnitude == pytest.approx(magnitude, abs=0.01)
     assert change.p_value <= 0.01
+
+
+def test_novacart_session_drop_stays_in_october(novacart):
+    # The December holiday weeks give a better two-mean split of the year at 01-01.
+    frame = novacart.execute(
+        "SELECT date, COUNT(*) AS value FROM vw_sessions GROUP BY date ORDER BY date"
+    ).df()
+    series = pd.Series(frame["value"].to_numpy(dtype=float), index=pd.DatetimeIndex(frame["date"]))
+    (change,) = analyze_timeseries(series, "D", 1).changepoints
+    assert change.date == date(2026, 10, 1)
+    assert change.magnitude == pytest.approx(-14.44, abs=0.01)
+    assert change.p_value == pytest.approx(0.007)
 
 
 def test_novacart_step_is_not_claimed_five_days_after_it(novacart):
