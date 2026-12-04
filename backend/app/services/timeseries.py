@@ -29,7 +29,7 @@ EDGE_ALPHA = 0.05  # a break too close to an end is only ever reported as "possi
 TRIM_ALPHA = 0.2  # a pinned peak this unusual is cut off, so it cannot hide interior shifts
 DATING_MARGIN = 3  # fewest periods a re-dated shift leaves between itself and an end or shift
 DATING_REACH = 2  # farthest a shift is re-dated from its CUSUM split, in minimum segments
-DATING_ROUNDS = 10  # most passes of re-dating over the changepoints; they settle in two or three
+DATING_ROUNDS = 10  # most passes of re-dating over the changepoints; they settle well before
 # Per frequency: STL period, forecast season (1 = none), CUSUM block and minimum segment.
 FREQUENCIES = {"D": (7, 7, 7, 14), "W": (4, 1, 4, 6)}
 
@@ -550,7 +550,8 @@ def cusum_changepoints(
             f"{n_perm} seeded permutations of {block_length}-period blocks; acceptance needs "
             f"p <= {alpha:g} and a shift of at least {min_shift_sd:g} noise standard deviations. "
             "Accepted shifts are then dated by least squares between their neighbours, within "
-            f"{DATING_REACH * min_segment} periods of the split that was tested."
+            f"{DATING_REACH * min_segment} periods of the split that was tested; "
+            "p-values refer to that split."
             + ("" if level is not None else " Shift sizes refer to the series supplied.")
         ),
     )

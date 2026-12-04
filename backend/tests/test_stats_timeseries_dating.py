@@ -142,7 +142,8 @@ def test_the_headline_names_the_final_date():
     (change,) = result.changepoints
     assert change.date == START + timedelta(days=180)
     assert change.date.isoformat() in result.interpretation.executive.headline
-    assert "within 28 periods of the split that was tested" in result.interpretation.details.notes
+    notes = result.interpretation.details.notes
+    assert "within 28 periods of the split that was tested; p-values refer to that split" in notes
 
 
 def test_a_weak_step_is_not_moved_onto_a_distant_feature(monkeypatch):
