@@ -1,6 +1,7 @@
 """The four Stat Lab modules, for NovaCart (API.md Wave 2 pin 3) and uploads (Wave 3 pin 3)."""
 
 import datetime as dt
+from contextlib import nullcontext
 from typing import Any
 
 import pandas as pd
@@ -15,6 +16,7 @@ from app.routers.common import (
     daily_series,
     date_range,
     open_lab,
+    with_note,
     with_statistics,
 )
 from app.schemas import (
@@ -46,8 +48,10 @@ from app.services.timeseries import analyze_timeseries
 BINARY_METRIC = "converted"
 NO_SESSIONS = "no sessions match these filters"
 NO_ROWS = "no rows match these filters"
-# Resampled values per upload comparison: large groups get fewer bootstrap draws.
+# Resampled values per continuous upload comparison: large groups get fewer bootstrap draws.
 BOOTSTRAP_BUDGET = 200_000_000
+BOOTSTRAP_DRAWS, MIN_BOOTSTRAP_DRAWS = 5000, 500
+MAX_OUTLIERS = 1000  # an upload's outlier list is cut to the largest values
 ADDITIVE_METRICS = ("sessions", "orders", "revenue", "net_margin")  # a quiet day is a true zero
 # Ratio metric -> (numerator column, weight column, scale), for summing days into weeks.
 WEEKLY_RATIOS = {
@@ -157,19 +161,24 @@ def statlab_hypothesis(body: HypothesisRequest, db: Db) -> Any:
                 f"{name!r} has {len(s)}" for name, s in zip(body.groups, samples, strict=True)
             )
             raise InsufficientDataError(f"each group needs at least {MIN_N} observations; {sizes}")
-        options: dict[str, Any] = {}
-        if queries.upload is not None:  # an upload can be far larger than NovaCart
+        draws = BOOTSTRAP_DRAWS
+        # An upload can be far larger than NovaCart; 0/1 data resample cheaply as counts.
+        if queries.upload is not None and not all(s.isin((0, 1)).all() for s in samples):
             size = sum(len(s) for s in samples)
-            options["n_boot"] = min(5000, max(500, BOOTSTRAP_BUDGET // size))
+            draws = min(draws, max(MIN_BOOTSTRAP_DRAWS, BOOTSTRAP_BUDGET // size))
         comparison = compare_two_groups(
             samples[0].to_numpy(),
             samples[1].to_numpy(),
             names=(body.groups[0], body.groups[1]),
             alpha=body.alpha,
-            **options,
+            n_boot=draws,
         )
         result, charts = comparison.as_api_result(), comparison.as_api_charts()
         interpretation = comparison.interpretation
+        if draws < BOOTSTRAP_DRAWS:
+            interpretation = with_note(
+                interpretation, f"The bootstrap uses {draws:,} resamples because of the size."
+            )
     return {
         "result": result,
         "interpretation": interpretation,
@@ -203,7 +212,10 @@ def statlab_regression(body: RegressionRequest, db: Db) -> Any:
             body.filters,
             columns=[outcome, *inputs],
         )
-    with MODEL_LOCK:
+        profiler.check_regression_frame(frame, [outcome, *inputs])
+    # The lock guards the logit fit's warning capture; a large upload's OLS must not hold it.
+    unguarded = queries.upload is not None and body.family == "ols"
+    with nullcontext() if unguarded else MODEL_LOCK:
         models = naive_vs_adjusted(frame, body.outcome, body.predictors, body.controls, body.family)
     promo_share = {}  # a NovaCart chart; uploads have no promo or tier
     if queries.upload is None:
@@ -300,8 +312,9 @@ def statlab_timeseries(body: TimeseriesRequest, db: Db) -> Any:
         analysis = analyze_timeseries(series, body.freq, body.horizon)
     interpretation = analysis.interpretation
     if queries.upload is not None and body.metric != profiler.ROWS_METRIC:
-        interpretation = interpretation.model_copy(deep=True)
-        interpretation.details.notes += f" Each period is the mean of {body.metric} over its rows."
+        interpretation = with_note(
+            interpretation, f"Each period is the mean of {body.metric} over its rows."
+        )
     elif queries.upload is None and body.metric == LATENCY_METRIC:
         interpretation = with_statistics(
             interpretation, shift_ms=interpretation.details.statistics.get("shift")
@@ -330,19 +343,28 @@ def statlab_distribution(body: DistributionRequest, db: Db) -> Any:
         )
     if frame.empty:
         raise InsufficientDataError("no observations match these filters")
+    ids = frame["id"].to_numpy()
+    if queries.upload is not None:
+        profiler.check_spread(frame["value"], body.metric)
+        ids = profiler.safe_ids(frame["id"])
     values = frame["value"].to_numpy(dtype=float)
     description = describe(values, body.trim_pct)
     histogram, kde, qq = histogram_payload(values), kde_payload(values), qq_payload(values)
-    outliers = iqr_outliers(values, frame["id"].to_numpy())
+    outliers = iqr_outliers(values, ids)
+    listed = outliers.outliers
+    interpretation = with_statistics(description.interpretation, iqr_fence=outliers.upper_fence)
+    if queries.upload is not None and len(listed) > MAX_OUTLIERS:
+        interpretation = with_note(
+            interpretation, f"Of {len(listed):,} outliers the {MAX_OUTLIERS:,} largest are listed."
+        )
+        listed = listed[:MAX_OUTLIERS]
     return {
         "summary": description.summary,
         "histogram": {"bin_edges": histogram.bin_edges, "counts": histogram.counts},
         "kde": {"x": kde.x, "density": kde.density},
         "qq": {"theoretical": qq.theoretical, "sample": qq.sample},
-        "outliers": outliers.outliers,
+        "outliers": listed,
         "sensitivity": trim_sensitivity(values).points,
-        "interpretation": with_statistics(
-            description.interpretation, iqr_fence=outliers.upper_fence
-        ),
+        "interpretation": interpretation,
         "sql": queries.sql,
     }

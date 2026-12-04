@@ -165,16 +165,91 @@ def test_multiple_comparisons_numbers(lens):
     found = of_kind(lens, "multiple_comparisons")
     assert set(found) == {"g"}  # h has only two groups
     p = welch_each_against_rest(CRAFTED["g"], CRAFTED["x"])
+    del p["C"]  # 29 rows: too few to test
     q = benjamini_hochberg(list(p.values()))
     assert min(q) > 0.05 and found["g"]["severity"] == "info"
+    assert "once 2 are tested" in found["g"]["title"]
     assert found["g"]["evidence"] == pytest.approx(
         {
-            "groups_tested": 3,
+            "groups_tested": 2,
+            "groups_skipped": 1,
             "significant_after_bh": 0,
             "min_p_value": min(p.values()),
             "min_q_value": min(q),
         }
     )
+
+
+def small_groups_table(metric: list, groups: list) -> str:
+    return to_csv({"v": metric, "g": groups})
+
+
+def test_a_tiny_constant_group_cannot_look_certain(csv_api):
+    won = [i % 2 for i in range(1000)] + [0, 0]
+    ch = [["A", "A", "B", "B"][i % 4] for i in range(1000)] + ["C", "C"]
+    dataset = csv_api.upload(small_groups_table(won, ch))["dataset_id"]
+    check = of_kind(overview(csv_api, dataset), "multiple_comparisons")["g"]
+    assert check["severity"] == "info" and check["evidence"]["groups_skipped"] == 1
+    assert check["evidence"]["min_p_value"] > 0.5
+
+
+def test_rare_events_need_enough_expected_ones(csv_api):
+    won = [int(i % 20 == 0) for i in range(240)]  # 5%: a group of 60 expects 3 ones
+    dataset = csv_api.upload(small_groups_table(won, ["a", "b", "c", "d"] * 60))["dataset_id"]
+    assert of_kind(overview(csv_api, dataset), "multiple_comparisons") == {}
+
+
+def test_groups_without_spread_are_not_tested(csv_api):
+    values = [100.5] * 50 + [0.5] * 100
+    groups = ["A"] * 50 + ["B"] * 50 + ["C"] * 50
+    dataset = csv_api.upload(small_groups_table(values, groups))["dataset_id"]
+    assert of_kind(overview(csv_api, dataset), "multiple_comparisons") == {}
+
+
+def test_a_skew_title_does_not_contradict_mean_and_median(csv_api):
+    values = [0.0] * 40 + [10.0] * 60 + [100.0]
+    dataset = csv_api.upload(to_csv({"v": values}))["dataset_id"]
+    check = of_kind(overview(csv_api, dataset), "skew")["v"]
+    assert check["evidence"]["mean"] < check["evidence"]["median"]
+    assert check["title"] == "v has a long tail of extreme values"
+
+
+def test_timestamps_count_distinct_instants(csv_api):
+    stamps = [f"2026-01-{i % 5 + 1:02d} 00:{i:02d}:00" for i in range(40)]
+    body = csv_api.upload(to_csv({"at": stamps, "v": [1.5] * 40}))
+    assert body["columns"][0]["n_unique"] == 40
+
+
+def test_a_zoned_sentinel_past_the_calendar_is_missing(csv_api):
+    text = (
+        "at,v\n9999-12-31 23:00:00-05:00,1\n2026-03-05 00:10:00+00:00,2\n"
+        "2026-03-06 00:10:00+00:00,2\n"
+    )
+    body = csv_api.upload(text)
+    assert body["columns"][0]["n_missing"] == 1
+    card = overview(csv_api, body["dataset_id"])["cards"][0]
+    assert card["max"] == "2026-03-06"
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        ["1e-200", "0.0"] * 40,  # squares underflow
+        ["1e-170", *["0.0"] * 79],
+        ["1e17", "100000000000000016"] * 40,  # a spread below double precision
+        [f"{i % 5}e59" for i in range(80)],  # large but representable
+    ],
+)
+def test_extreme_magnitudes_never_break_a_preset(csv_api, values):
+    text = to_csv({"v": values, "h": [["a", "b", "c"][i % 3] for i in range(80)]})
+    dataset = csv_api.upload(text)["dataset_id"]
+    for check in overview(csv_api, dataset)["checks"]:
+        run_preset(csv_api, check["investigate"])
+    body = {"filters": {"dataset": dataset}, "metric": "v", "trim_pct": 0}
+    response = csv_api.client.post("/api/statlab/distribution", json=body)
+    assert response.status_code in (200, 422), response.text
+    if response.status_code == 200:
+        assert None not in response.json()["summary"].values()
 
 
 def test_every_preset_runs(shared_csv_api, lens):

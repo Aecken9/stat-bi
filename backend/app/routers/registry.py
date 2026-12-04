@@ -57,6 +57,10 @@ def _sidecar(dataset: str) -> Path:
     return get_uploads_dir() / f"{dataset}.json"
 
 
+def _partial(dataset: str) -> Path:
+    return _sidecar(dataset).with_suffix(".json.tmp")
+
+
 def find(dataset: str) -> Upload | None:
     """The stored upload with this id, or None."""
     if not _ID_RE.fullmatch(dataset) or not dataset_path(dataset).is_file():
@@ -115,11 +119,28 @@ def _load(path: Path, table: str, seed: str) -> str:
     raise UploadRejected("This file has been uploaded too many times.")
 
 
-def _profile(dataset: str, table: str) -> TableProfile:
+def _unsplit(names: list[str], source: Path) -> bool:
+    """One column holding an unquoted header with delimiters: the loader gave up on splitting.
+
+    This is what a file with ragged rows turns into.
+    """
+    if len(names) != 1 or not any(d in names[0] for d in ",;\t|"):
+        return False
+    with source.open(encoding="utf-8-sig") as handle:
+        first = next((line for line in handle if line.strip()), "")
+    return not first.lstrip().startswith('"')
+
+
+def _profile(dataset: str, table: str, source: Path) -> TableProfile:
     with db_session(dataset) as conn:
         dtypes = upload_queries.get_column_types(conn, table)
         if len(dtypes) > MAX_COLUMNS:
             raise UploadRejected(f"The file has more than {MAX_COLUMNS} columns.")
+        if _unsplit(list(dtypes), source):
+            raise UploadRejected(
+                "The rows do not all have the same fields as the header, so no columns could be "
+                "told apart."
+            )
         if looks_headerless(list(dtypes)):
             raise UploadRejected(
                 "The first row looks like data, not column names. Add a header row."
@@ -129,7 +150,7 @@ def _profile(dataset: str, table: str) -> TableProfile:
 
 
 def _remove(dataset: str) -> None:
-    for path in (_sidecar(dataset), dataset_path(dataset)):
+    for path in (_sidecar(dataset), _partial(dataset), dataset_path(dataset)):
         path.unlink(missing_ok=True)
 
 
@@ -154,9 +175,9 @@ def create(source: BinaryIO, raw_name: str | None) -> Upload:
                     )
                 raise UploadRejected(message) from error
             try:
-                upload = Upload(dataset, name, _profile(dataset, table))
+                upload = Upload(dataset, name, _profile(dataset, table, temp_path))
                 record = {"name": name, "profile": upload.profile.to_dict()}
-                partial = _sidecar(dataset).with_suffix(".json.tmp")
+                partial = _partial(dataset)
                 partial.write_text(json.dumps(record), encoding="utf-8")
                 os.replace(partial, _sidecar(dataset))
             except BaseException:

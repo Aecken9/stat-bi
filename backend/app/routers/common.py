@@ -184,6 +184,13 @@ def daily_series(
     return series if fill is None else series.fillna(fill)
 
 
+def with_note(interpretation: Interpretation, note: str) -> Interpretation:
+    """A copy with a sentence added to `details.notes`."""
+    copy = interpretation.model_copy(deep=True)
+    copy.details.notes = f"{copy.details.notes} {note}".strip()
+    return copy
+
+
 def with_statistics(interpretation: Interpretation, **extra: float | None) -> Interpretation:
     """A copy with extra `details.statistics` entries (the names the fixtures use)."""
     copy = interpretation.model_copy(deep=True)

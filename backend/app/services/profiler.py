@@ -41,6 +41,10 @@ GROUP_VALUES = (2, 50)  # distinct values a categorical column needs to group or
 COMPARISON_GROUPS = (3, 20)  # distinct values for the multiple-comparisons check
 TOP_VALUES = 10
 SMALL_N = 30
+MIN_EXPECTED = 5  # 0/1 metrics: expected ones and zeros for the Welch approximation to hold
+RELATIVE_SPREAD = 1e-12  # a smaller range, relative to the values, is below double precision
+DESIGN_BUDGET = 2e10  # rows x terms^3, the cost of a regression with its VIFs
+MAX_SAFE_INTEGER = 2**53  # the largest integer a browser holds exactly
 SKEW_WARN, SKEW_CRITICAL = 1.0, 3.0
 MISSING_FLAG_PCT, MISSING_WARN_PCT = 1.0, 10.0
 FDR_Q = 0.05
@@ -231,6 +235,11 @@ def regression_terms(
             )
     if len({outcome, *names}) != len(names) + 1:
         raise ValueError("outcome, predictors and controls must be distinct columns")
+    for name in names:
+        if allowed[name].role == "categorical":
+            clash = next((n for n in names if n != name and n.startswith(f"{name}[")), None)
+            if clash is not None:
+                raise ValueError(f"column {clash!r} reads like a level of {name!r}; rename it")
     if "Intercept" in (outcome, *names):
         raise ValueError("a column named 'Intercept' cannot be used in a regression; rename it")
     return target, [allowed[name] for name in names]
@@ -335,6 +344,45 @@ def novacart_options() -> StatLabOptionsResponse:
     )
 
 
+# --- Model inputs ---------------------------------------------------------------------------
+
+
+def below_precision(low: float, high: float) -> bool:
+    """Distinct values so close together, for their size, that moments are rounding noise."""
+    return 0 < high - low <= RELATIVE_SPREAD * max(abs(low), abs(high))
+
+
+def check_spread(values: pd.Series, name: str) -> None:
+    present = values.dropna()
+    if len(present) and below_precision(float(present.min()), float(present.max())):
+        raise InsufficientDataError(f"{name!r} differs only in its last digits; nothing to analyse")
+
+
+def check_regression_frame(frame: pd.DataFrame, columns: Sequence[ColumnProfile]) -> None:
+    """Refuse a regression that doubles cannot resolve or that would run for minutes."""
+    terms = 1
+    for column in columns:
+        if column.role == "numeric":
+            check_spread(frame[column.name], column.name)
+        terms += 1 if column.role == "numeric" else max(column.n_unique - 1, 1)
+    if len(frame) * terms**3 > DESIGN_BUDGET:
+        raise ValueError(
+            f"this model ({len(frame):,} rows, up to {terms} terms) is too large; use fewer or "
+            "smaller categorical columns, or narrow the dates"
+        )
+
+
+def safe_ids(ids: pd.Series) -> np.ndarray:
+    """Row ids as they can be sent: integers a browser would round become text."""
+    if (
+        ids.dtype.kind in "iu"
+        and len(ids)
+        and max(abs(int(ids.min())), int(ids.max())) > (MAX_SAFE_INTEGER)
+    ):
+        return ids.astype(str).to_numpy()
+    return ids.to_numpy()
+
+
 # --- Time series ----------------------------------------------------------------------------
 
 
@@ -407,7 +455,7 @@ def numeric_card(column: str, values: pd.Series) -> NumericCard:
         }
     if n >= 2:
         summary["sd"] = float(present.std(ddof=1))
-    if n >= MIN_VALUES:
+    if n >= MIN_VALUES and not below_precision(summary["min"], summary["max"]):
         summary["skew"] = 0.0 if np.ptp(present) == 0 else float(stats.skew(present))
     for key in ("mean", "median", "sd", "min", "max", "skew"):
         value = summary.get(key)
@@ -552,10 +600,15 @@ def _comparison_preset(
     return _preset(inputs, "hypothesis", params | {"groups": [first, second]})
 
 
+def _describable(summary: NumericSummary) -> bool:
+    """Whether the distribution module accepts the column."""
+    return summary.n >= MIN_VALUES and not below_precision(summary.min, summary.max)
+
+
 def _fallback_preset(inputs: CheckInputs) -> StatLabPreset | None:
     """Something runnable when the natural preset is not: a distribution, else the row count."""
     for column in inputs.profile.numeric:
-        if inputs.summaries[column.name].n >= MIN_VALUES:
+        if _describable(inputs.summaries[column.name]):
             return _preset(inputs, "distribution", {"metric": column.name, "trim_pct": 0})
     if MIN_SERIES_DAYS <= inputs.date_span <= MAX_PERIODS:
         return _preset(inputs, "timeseries", {"metric": ROWS_METRIC, "freq": "D"})
@@ -572,7 +625,7 @@ def _skew_checks(inputs: CheckInputs) -> list[OverviewCheck]:
     for column in inputs.profile.numeric:
         summary = inputs.summaries[column.name]
         skew = summary.skew
-        if skew is None or abs(skew) <= SKEW_WARN or summary.mean is None:
+        if skew is None or abs(skew) <= SKEW_WARN or not _describable(summary):
             continue
         name = column.name
         side = "right" if skew > 0 else "left"
@@ -585,8 +638,11 @@ def _skew_checks(inputs: CheckInputs) -> list[OverviewCheck]:
                 "group can swing its rate. Quote the counts next to the rate."
             )
         else:
-            direction = "up" if skew > 0 else "down"
-            title = f"The average {name} is pulled {direction} by a few extreme values"
+            if (summary.mean - summary.median) * skew > 0:
+                direction = "up" if skew > 0 else "down"
+                title = f"The average {name} is pulled {direction} by a few extreme values"
+            else:  # a long tail on one side of a lopsided bulk
+                title = f"{name} has a long tail of extreme values"
             message = (
                 f"{name} is strongly {side}-skewed (skew {skew:.2f}): the mean is "
                 f"{format_number(summary.mean)} and the median {format_number(summary.median)}. "
@@ -643,7 +699,7 @@ def _missing_checks(inputs: CheckInputs) -> list[OverviewCheck]:
             continue
         name = column.name
         preset = None
-        if column.role == "numeric" and inputs.summaries[name].n >= MIN_VALUES:
+        if column.role == "numeric" and _describable(inputs.summaries[name]):
             preset = _preset(inputs, "distribution", {"metric": name, "trim_pct": 0})
         elif column.role == "categorical":
             preset = _comparison_preset(inputs, name, 0)
@@ -663,18 +719,25 @@ def _missing_checks(inputs: CheckInputs) -> list[OverviewCheck]:
 
 
 def welch_against_rest(frame: pd.DataFrame, metric: str) -> dict[str, float]:
-    """Two-sided Welch p-value of each group against all other rows.
+    """Two-sided Welch p-value of each group against all other rows, where Welch holds.
 
-    `frame` has `group` and `metric` columns. Groups or remainders under two values, and
-    comparisons where neither side varies, are not tests and are left out.
+    `frame` has `group` and `metric` columns. A comparison is left out when the group or the rest
+    has under 30 values or does not vary, or, for a 0/1 metric, expects under 5 ones or zeros:
+    there the t approximation can report near-certainty from noise.
     """
     rows = frame.dropna(subset=["group", metric])
     groups = rows["group"].astype(str).to_numpy()
     values = rows[metric].to_numpy(dtype=float)
+    rare = 0.0
+    if values.size and np.isin(values, (0.0, 1.0)).all():
+        rare = min(float(values.mean()), 1 - float(values.mean()))
     p_values = {}
     for name in sorted(set(groups)):
         inside, outside = values[groups == name], values[groups != name]
-        if min(inside.size, outside.size) < 2 or (np.ptp(inside) == 0 and np.ptp(outside) == 0):
+        smallest = min(inside.size, outside.size)
+        if smallest < SMALL_N or (rare and smallest * rare < MIN_EXPECTED):
+            continue
+        if any(below_precision(s.min(), s.max()) or np.ptp(s) == 0 for s in (inside, outside)):
             continue
         p = float(stats.ttest_ind(inside, outside, equal_var=False).pvalue)
         if math.isfinite(p):
@@ -698,15 +761,20 @@ def _multiple_comparison_checks(inputs: CheckInputs) -> list[OverviewCheck]:
         names = list(p_values)
         adjusted = bh_fdr([p_values[n] for n in names], FDR_Q)
         tested, significant = adjusted.n_tests, adjusted.n_rejected
+        skipped = column.n_unique - tested
         standout = min(names, key=lambda n: p_values[n])
         min_p, min_q = p_values[standout], min(q for q in adjusted.q_values if q is not None)
         if significant:
             title = f"{significant} of {tested} {column.name} groups differ in {metric}"
             outcome = f"{significant} remain significant (min q = {min_q:.2g})"
         else:
-            title = f"No {column.name} group stands out once all {tested} are tested"
+            scope = f"once {tested} are tested" if skipped else f"once all {tested} are tested"
+            title = f"No {column.name} group stands out {scope}"
             outcome = f"none is significant (min q = {min_q:.2g})"
         preset = _comparison_preset(inputs, column.name, 0, standout) or _fallback_preset(inputs)
+        untested = ""
+        if skipped:
+            untested = f" Not tested, having too few or unvarying values: {skipped} of the groups."
         found += _check(
             preset,
             kind="multiple_comparisons",
@@ -716,10 +784,11 @@ def _multiple_comparison_checks(inputs: CheckInputs) -> list[OverviewCheck]:
             message=(
                 f"Comparing {metric} in each of {tested} {column.name} groups with the rest: the "
                 f"smallest raw {format_p(min_p)} ({standout}), and after Benjamini-Hochberg "
-                f"correction {outcome}."
+                f"correction {outcome}.{untested}"
             ),
             evidence={
                 "groups_tested": tested,
+                "groups_skipped": skipped,
                 "significant_after_bh": significant,
                 "min_p_value": min_p,
                 "min_q_value": min_q,

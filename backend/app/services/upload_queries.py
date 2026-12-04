@@ -21,7 +21,9 @@ from app.services.profiler import (
     is_fraction_type,
 )
 
-MAGNITUDE_LIMIT = "1e100"  # beyond this, sums of squares overflow; treated as missing
+# Fourth powers (kurtosis) overflow or vanish outside these: larger magnitudes are treated as
+# missing, smaller ones as zero.
+LARGEST, SMALLEST = "1e60", "1e-60"
 
 
 def quote(identifier: str) -> str:
@@ -35,7 +37,10 @@ def _table(table: str) -> str:
 def number_sql(column: ColumnProfile) -> str:
     """The column as a finite DOUBLE, else NULL."""
     value = f"CAST({quote(column.name)} AS DOUBLE)"
-    return f"CASE WHEN isfinite({value}) AND abs({value}) < {MAGNITUDE_LIMIT} THEN {value} END"
+    return (
+        f"CASE WHEN abs({value}) < {SMALLEST} THEN 0.0 "
+        f"WHEN isfinite({value}) AND abs({value}) < {LARGEST} THEN {value} END"
+    )
 
 
 def date_sql(name: str, dtype: str) -> str:
@@ -43,7 +48,7 @@ def date_sql(name: str, dtype: str) -> str:
     source = quote(name)
     local = f"{source} AT TIME ZONE 'UTC'" if "TIME ZONE" in dtype.upper() else source
     day = f"CAST({local} AS DATE)"
-    return f"CASE WHEN isfinite({source}) AND year({source}) BETWEEN 1 AND 9999 THEN {day} END"
+    return f"CASE WHEN isfinite({source}) AND year({day}) BETWEEN 1 AND 9999 THEN {day} END"
 
 
 def text_sql(column: ColumnProfile) -> str:
@@ -91,14 +96,16 @@ def get_profile_frame(
 ) -> pd.DataFrame:
     """Every column as the profiler reads it.
 
-    Fractions as finite doubles, dates as dates, and everything else (integers included, so large
-    ids stay distinct) as text.
+    Fractions as finite doubles and everything else (integers included, so large ids stay
+    distinct) as text; a date outside the supported years is NULL.
     """
     selected = []
     for name, dtype in dtypes.items():
         column = ColumnProfile(name, dtype, "numeric", 0, 0)
-        if is_date_type(dtype):
-            expression = date_sql(name, dtype)
+        if is_date_type(dtype):  # text keeps timestamps distinct; unusable dates are missing
+            expression = (
+                f"CASE WHEN ({date_sql(name, dtype)}) IS NOT NULL THEN {text_sql(column)} END"
+            )
         elif is_fraction_type(dtype):
             expression = number_sql(column)
         else:
@@ -194,7 +201,7 @@ def get_hypothesis_frame(
         expression = (
             f"strftime({day}, '%Y-%m')"
             if part == "month"
-            else f"CAST(year({day}) AS VARCHAR) || '-Q' || CAST(quarter({day}) AS VARCHAR)"
+            else f"strftime({day}, '%Y') || '-Q' || CAST(quarter({day}) AS VARCHAR)"
         )
     value = number_sql(metric)
     where, params = _where(profile, filters, [f"{expression} IS NOT NULL", f"{value} IS NOT NULL"])
@@ -251,18 +258,21 @@ def get_distribution_frame(
 ) -> QueryResult:
     """`id, value` for rows with a value. The id is the first id column, else the row number."""
     key = next((c for c in profile.columns if c.role == "id"), None)
-    names = {c.name.lower() for c in profile.columns}
+    source = _table(profile.table)
     if key is not None:
         # Narrow integers stay numbers; wider ones and names are sent as text.
         exact = key.dtype.upper() in ("TINYINT", "SMALLINT", "INTEGER", "BIGINT")
         identifier = quote(key.name) if exact else text_sql(key)
-    elif "rowid" not in names:
-        identifier = "rowid + 1"
-    else:
-        identifier = "row_number() OVER ()"
+    else:  # numbered before any filtering, under a name no column has
+        names = {c.name.lower() for c in profile.columns}
+        number = "row_no"
+        while number in names:
+            number += "_"
+        identifier = quote(number)
+        source = f"(SELECT row_number() OVER () AS {identifier}, * FROM {source})"
     value = number_sql(metric)
-    where, params = _where(profile, filters, [f"{value} IS NOT NULL"])
-    sql = f"SELECT {identifier} AS id, {value} AS value FROM {_table(profile.table)}{where}"
+    where, params = _where(profile, filters, [f"({value}) IS NOT NULL"])
+    sql = f"SELECT {identifier} AS id, {value} AS value FROM {source}{where}"
     return _run(conn, f"Distribution: {metric.name}", sql, params)
 
 

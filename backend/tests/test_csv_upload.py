@@ -148,6 +148,21 @@ def test_headerless_detection(names, headerless):
     assert looks_headerless(names) is headerless
 
 
+@pytest.mark.parametrize(
+    "content",
+    ["a,b,c\n1,2,3\n4,5\n6,7,8\n", "a,b\n" + "1,2\n" * 5 + "3,4,5\n" + "6,7\n" * 5],
+)
+def test_ragged_rows_are_not_swallowed_into_one_column(csv_api, content):
+    message = error(csv_api.send(content), 400, "upload_invalid")
+    assert "same fields" in message
+    assert datasets_left(csv_api.data_dir) == []
+
+
+def test_a_single_quoted_header_may_hold_a_comma(csv_api):
+    body = csv_api.upload('"price, usd"\n1.5\n2.5\n')
+    assert [c["name"] for c in body["columns"]] == ["price, usd"]
+
+
 def test_too_many_columns_are_refused(csv_api, monkeypatch):
     monkeypatch.setattr(registry, "MAX_COLUMNS", 3)
     message = error(csv_api.send("a,b,c,d\n1,2,3,4\n"), 400, "upload_invalid")

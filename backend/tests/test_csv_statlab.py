@@ -374,11 +374,85 @@ def test_distribution_numbers_and_outliers_by_id(csv_api):
     assert body["outliers"] == [{"id": "k99", "value": 1000.0}]
 
 
-@pytest.mark.parametrize("name", ["label", "rowid"])  # `rowid` hides DuckDB's own row ids
+@pytest.mark.parametrize("name", ["label", "rowid", "row_no"])
 def test_outliers_fall_back_to_the_row_number(csv_api, name):
     values = [1, 2] * 20 + [500] + [1, 2] * 5
     text = to_csv({name: ["z"] * len(values), "v": values})
     assert distribution(csv_api, text, "v")["outliers"] == [{"id": 41, "value": 500.0}]
+
+
+def test_row_numbers_count_the_files_rows_despite_blanks_and_filters(csv_api):
+    values = [""] * 10 + [1, 2] * 20 + [500]
+    days = ["2025-12-01"] * 10 + ["2026-01-01"] * 41
+    dataset = csv_api.upload(to_csv({"rowid": ["z"] * 51, "d": days, "v": values}))["dataset_id"]
+    filters = {"dataset": dataset, "date_from": "2026-01-01"}
+    body = {"filters": filters, "metric": "v", "trim_pct": 0}
+    response = csv_api.client.post("/api/statlab/distribution", json=body)
+    assert response.json()["outliers"] == [{"id": 51, "value": 500.0}]
+
+
+def test_ids_a_browser_would_round_are_text(csv_api):
+    values = [1, 2] * 20 + [500]
+    keys = [9007199254740993 + i for i in range(41)]
+    body = distribution(csv_api, to_csv({"k": keys, "v": values}), "v")
+    assert body["outliers"] == [{"id": "9007199254741033", "value": 500.0}]
+
+
+def test_a_long_outlier_list_keeps_the_largest(csv_api, monkeypatch):
+    monkeypatch.setattr("app.routers.statlab.MAX_OUTLIERS", 3)
+    values = [1, 2] * 40 + [500, 900, 700, 800, 600]
+    body = distribution(csv_api, to_csv({"v": values}), "v")
+    assert [o["value"] for o in body["outliers"]] == [900.0, 800.0, 700.0]
+    assert "5 outliers" in body["interpretation"]["details"]["notes"]
+
+
+def test_large_continuous_comparisons_use_fewer_resamples_and_say_so(lab, monkeypatch):
+    monkeypatch.setattr("app.routers.statlab.BOOTSTRAP_BUDGET", 200_000)
+    body = lab("hypothesis", metric="y", group_by="segment", groups=["a", "b"])
+    assert sum(body["charts"]["bootstrap_diff"]["counts"]) == 1000
+    assert "1,000 resamples" in body["interpretation"]["details"]["notes"]
+    binary = lab("hypothesis", metric="won", group_by="segment", groups=["a", "d"])
+    assert sum(binary["charts"]["bootstrap_diff_pp"]["counts"]) == 5000
+
+
+def test_a_two_proportion_comparison_matches_the_pooled_z(lab):
+    result = lab("hypothesis", metric="won", group_by="segment", groups=["a", "d"])["result"]
+    won, segment = column("won"), column("segment")
+    k = np.array([won[segment == s].sum() for s in "ad"])
+    pooled = k.sum() / 200
+    z = (k[1] - k[0]) / 100 / np.sqrt(pooled * (1 - pooled) * (2 / 100))
+    assert result["test"] == "two_proportion_z"
+    assert result["z"] == pytest.approx(z)
+    assert result["p_value"] == pytest.approx(2 * stats.norm.sf(abs(z)))
+
+
+def test_an_oversized_model_is_refused(lab, monkeypatch):
+    monkeypatch.setattr("app.services.profiler.DESIGN_BUDGET", N * 5**3 - 1)
+    params = {"outcome": "y", "predictors": ["segment"], "controls": [], "family": "ols"}
+    small = lab("regression", status=200, **params | {"predictors": ["x"]})
+    assert small["fit"]["n"] == N
+    body = lab("regression", status=400, **params | {"controls": ["x"]})
+    assert "too large" in body["error"]["message"]
+
+
+def test_a_column_that_reads_like_a_level_is_refused(csv_api):
+    text = to_csv(
+        {
+            "y": [i % 7 + 0.5 for i in range(40)],
+            "g": ["a", "b"] * 20,
+            "g[b]": [i % 3 + 0.5 for i in range(40)],
+        }
+    )
+    dataset = csv_api.upload(text)["dataset_id"]
+    body = {
+        "filters": {"dataset": dataset},
+        "outcome": "y",
+        "predictors": ["g", "g[b]"],
+        "controls": [],
+        "family": "ols",
+    }
+    response = csv_api.client.post("/api/statlab/regression", json=body)
+    assert response.status_code == 400 and "level" in response.text
 
 
 def test_integer_ids_stay_numbers(csv_api):
