@@ -32,11 +32,11 @@ on the W2 lanes already running on it.
 | L-BIQ | W2 | G / Neon | `backend/app/services/bi_queries.py`, `sql/03_audit_queries.sql`, `backend/tests/test_bi_queries.py`, additive changes to `sql/02_semantic_views.sql` | L-DATA | `briefs/W2-L-BIQ.md` | done |
 | L-FE-LENS | W2 | G / Neon | `frontend/src/components/lens/**`, `frontend/src/charts/**`, `frontend/src/components/{DashboardGrid,KpiStrip}.tsx`, `docs/img/w2-lens-*.png` | L-FE-SHELL | `briefs/W2-L-FE-LENS.md` | done |
 | L-FE-LAB | W2 | G / Neon | `frontend/src/components/StatLab/**`, `frontend/src/App.tsx`, `frontend/src/state/**`, `docs/img/w2-lab-*.png` | L-FE-SHELL | `briefs/W2-L-FE-LAB.md` | done |
-| L-CSV-API | W3 | C / Sonnet | `backend/app/services/{profiler,upload_queries}.py`, `backend/app/routers/**`, `backend/app/main.py`, `backend/tests/test_csv_*.py`, additions to `backend/tests/conftest.py` | L-API | `briefs/W3-L-CSV-API.md` | doing |
-| L-CSV-UI | W3 | G / Hydrogen | `frontend/src/components/{CsvUploadModal.tsx,DatasetOverview/**,HeaderBar.tsx,StatLab/**}`, `frontend/src/App.tsx`, `frontend/src/state/**`, `docs/img/w3-csv-*.png` | L-FE-LAB | `briefs/W3-L-CSV-UI.md` | doing |
-| L-STATS-CP | W3 | C / Sonnet | `backend/app/services/{timeseries,blindspots}.py`, `backend/tests/test_stats_timeseries*.py`, `backend/tests/test_api_story.py` | L-API | `briefs/W3-L-STATS-CP.md` | doing |
-| L-TOUR | W3 | G / Hydrogen | `frontend/src/components/GuidedTour.tsx`, `frontend/src/tour/**`, `frontend/src/main.tsx`, `docs/img/w3-tour-*.png` | L-FE-LENS, L-FE-LAB | `briefs/W3-L-TOUR.md` | doing |
-| L-DOCS | W3 | G / Hydrogen | `README.md`, `docs/methodology.md`, `docs/architecture.md`, `docs/img/readme-*.png` | W2 done | `briefs/W3-L-DOCS.md` | doing |
+| L-CSV-API | W3 | C / Sonnet | `backend/app/services/{profiler,upload_queries}.py`, `backend/app/routers/**`, `backend/app/main.py`, `backend/tests/test_csv_*.py`, additions to `backend/tests/conftest.py` | L-API | `briefs/W3-L-CSV-API.md` | review |
+| L-CSV-UI | W3 | G / Hydrogen | `frontend/src/components/{CsvUploadModal.tsx,DatasetOverview/**,HeaderBar.tsx,StatLab/**}`, `frontend/src/App.tsx`, `frontend/src/state/**`, `docs/img/w3-csv-*.png` | L-FE-LAB | `briefs/W3-L-CSV-UI.md` | blocked |
+| L-STATS-CP | W3 | C / Sonnet | `backend/app/services/{timeseries,blindspots}.py`, `backend/tests/test_stats_timeseries*.py`, `backend/tests/test_api_story.py` | L-API | `briefs/W3-L-STATS-CP.md` | review |
+| L-TOUR | W3 | G / Hydrogen | `frontend/src/components/GuidedTour.tsx`, `frontend/src/tour/**`, `frontend/src/main.tsx`, `docs/img/w3-tour-*.png` | L-FE-LENS, L-FE-LAB | `briefs/W3-L-TOUR.md` | blocked |
+| L-DOCS | W3 | G / Hydrogen | `README.md`, `docs/methodology.md`, `docs/architecture.md`, `docs/img/readme-*.png` | W2 done | `briefs/W3-L-DOCS.md` | review |
 | L-E2E | W3 | C / Sonnet | `e2e/**`, `playwright.config.ts` | L-CSV-API, L-CSV-UI, L-TOUR | write when those merge | todo |
 | L-POLISH | W4 | G / Hydrogen | assigned per finding | W3 done | write at W3 gate | todo |
 
@@ -402,6 +402,17 @@ on the W2 lanes already running on it.
 - W3 setup: API.md "Wave 3 pins" (upload, overview, Stat Lab options); `schemas.py` gains `DatasetOverview*` and `StatLabOptionsResponse` with stub routes and 3 fixtures; `types.ts` regenerated (additive only). L-CSV split into L-CSV-API (C) and L-CSV-UI (G)
 - Dispatched: L-CSV-API, L-CSV-UI, L-TOUR, L-STATS-CP, L-DOCS. L-E2E follows the CSV and tour merges
 
+### W3 pause — 2026-12-04 — orchestrator
+Paused at the user's request: the Gemini quota is used up. Resume order is below.
+- **L-CSV-API**: PR #15 (head a0d79df). CCR #9 and #10 decided and applied on `master` (see below). Still due: the Gemini cross-review, a `stats-verifier` re-check of the review fixes, and the pin 4e change (an `id` column needs an id name). Rebase after this commit; its board edits will conflict here
+- **L-STATS-CP**: PR #16 (head 1d62c79). Card dates within 3 days of 08-12 in every cohort tried; 32 of 2,574 Stat Lab/overlay shifts still 4+ days off (mostly a step split into two changepoints). Still due: the Gemini cross-review
+- **L-DOCS**: PR #14 (head 5d00b33). Claude review LGTM; the wording fix pass (4 SHOULD, 6 NIT in the PR comment) never started on quota. Resend, then merge
+- **L-CSV-UI**, **L-TOUR**: stopped on the Gemini quota with *uncommitted* work in their worktrees (`t3-3a5b2edb…` and `t3-4a89e103…`); nothing pushed. Resume the same threads so they keep their context; L-CSV-UI must also follow Wave 3 pin 4 (pass preset params through unchanged)
+- **L-E2E**: brief still to write once L-CSV-API, L-CSV-UI and L-TOUR merge
+- CCR #9 accepted: `test_upload_stub_serves_its_fixture` becomes `test_upload_answers_with_its_model` (writes to a temp data dir). `master`: 406 passed
+- CCR #10 accepted as API.md Wave 3 pin 4 (a)–(d); (e) narrowed: the `id` role needs an id name, so all-distinct integer measures stay numeric. Fixture `datasets-upload_7f3a9c-overview.json` presets now carry `groups`; evidence gains `groups_skipped`
+- Open question from L-STATS-CP (for W4): merge or re-test two changepoints that re-dating brings within 14 days of each other
+
 ### L-POLISH backlog (collected through W2)
 - Dashboard: Stat Lab presets with a short date range (Oct–Nov, Jul–Sep) leave the channel and AOV cards on 422 `insufficient_data` when the user returns; show a friendly "needs two full quarters in the date range" state instead of an error, and avoid the background refetch
 - Dashboard: in Lens, the campaign and AOV callout pills took 5–8 s to appear on a fresh load (API calls are < 0.7 s); investigate request contention
@@ -411,3 +422,4 @@ on the W2 lanes already running on it.
 - Stat Lab: the blindspot banner stays on other module tabs; the "Observed" label sits on the bootstrap histogram bars; the histogram legend is tall at 1024 px
 - Lens: promo effect axis reads "$−40" (should be "−$40"); the wholesale callout stays while outliers are excluded; AOV violin mean labels overlap at small cohorts (West + mobile)
 - KPI `delta_pct` with a zero previous value (CCR #6c)
+- Timeseries: a single step can be split into two changepoints after re-dating (30 cases in the L-STATS-CP sweep; 26 cards understate ~170 ms as 112–135 ms)

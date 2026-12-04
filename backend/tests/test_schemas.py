@@ -149,11 +149,12 @@ def test_unknown_keys_are_rejected():
         s.HealthResponse.model_validate(payload)
 
 
-def test_upload_stub_serves_its_fixture():
-    # CCR #5: the other routes are live since L-API; test_api_*.py covers them.
+def test_upload_answers_with_its_model(monkeypatch, tmp_path):
+    # CCR #5/#9: every route is live; test_api_*.py and test_csv_*.py cover the answers.
+    monkeypatch.setenv("STATLENS_DATA_DIR", str(tmp_path))
     response = call("datasets-upload")
     assert response.status_code == 200, response.text
-    assert response.json() == load("datasets-upload")
+    s.DatasetUploadResponse.model_validate(response.json())
 
 
 def test_openapi_lists_exactly_the_contract_operations():

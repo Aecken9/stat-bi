@@ -182,8 +182,8 @@ from fixtures until L-CSV-API replaces them.
 `POST /api/datasets/upload`, multipart `file`, UTF-8 CSV with a header row, at most 50 MB (larger ⇒ HTTP 413
 `upload_invalid`; unreadable, empty or binary ⇒ 400 `upload_invalid`, message never echoes server paths).
 The server picks `dataset_id` (`upload_` + 6 hex chars) and `table` (the file stem, lower-cased, non
-`[a-z0-9_]` characters replaced by `_`, prefixed `t_` if it starts with a digit). Column `role`: `id` (unique
-per row and integer or name ends in `id`), `date` (DuckDB detects DATE/TIMESTAMP), `numeric`, else
+`[a-z0-9_]` characters replaced by `_`, prefixed `t_` if it starts with a digit). Column `role`: `id` (no nulls,
+all values distinct, and the name is an id name: `id`, or ending in `_id`, `-id`, ` id` or camel-case `Id`; see pin 4e), `date` (DuckDB detects DATE/TIMESTAMP), `numeric`, else
 `categorical`. Uploads then appear in `GET /api/datasets` with `source: "upload"` and `name` = the original file name.
 
 ### 2. Overview: `POST /api/datasets/{dataset_id}/overview` with `{ lens }`
@@ -207,3 +207,14 @@ and `<date_column>:quarter`; regression outcomes = numeric columns (`logit` for 
 categorical columns; timeseries metrics = `rows` (row count per period) plus numeric columns (needs a date column,
 else empty); distribution = numeric columns. `filters` lists which global filters apply.
 The four Stat Lab endpoints accept upload datasets with this vocabulary; same error codes as NovaCart.
+
+### 4. Decisions from CCR #10 (L-CSV-API, 2026-12-04)
+a. `multiple_comparisons` tests a group only when it and the rest each have ≥ 30 values and vary; for a 0/1 metric
+   each side also needs ≥ 5 ones and ≥ 5 zeros. `evidence` adds `groups_skipped`. With fewer than 2 testable groups the
+   check is not emitted.
+b. A `hypothesis` preset on a continuous metric carries `groups` (two groups with ≥ 30 values each, per Wave 2 pin 4);
+   a binary metric's preset has no `groups`. Clients pass preset `params` through unchanged.
+c. A numeric time-series metric on an upload is the **mean** per period; `rows` is the row count per period.
+d. Regression predictors list categorical columns with 2–50 values only; `small_n` is one check per column.
+e. The `id` role needs an id *name* (pin 1). An all-distinct integer measure (revenue in whole units) stays `numeric`,
+   and a name merely ending in the letters "id" (`amount_paid`) does not count.
