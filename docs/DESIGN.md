@@ -168,3 +168,101 @@ Every Stat Lab result includes a **Dual-Audience Interpretation Card**:
 
 > The multi-agent build re-cuts these phases into parallel **waves** (see `docs/workflow/WORKFLOW.md`).
 > The phases above still describe *what* gets built; the waves describe *who builds it when*.
+
+## 6. Additions after Wave 3 (user, 2026-12-04)
+
+Two additions to the plan, refined from the user's request. Neither is built yet. Sequencing is in §6.3.
+
+### 6.1 SQL Workbench (pop-up)
+
+A full SQL editor in a large modal, opened from a **SQL** button in the header bar and from every
+SQL Inspector trace ("Open in SQL Workbench" loads that trace's query and parameters).
+
+**Layout:** a three-part modal.
+- **Header strip:** the **Data** button (dataset picker), the active dataset's name and row count, Run (Ctrl+Enter), Download CSV.
+- **Left: schema panel.** The tables and views of the active dataset, each expandable to its columns with
+  type icons (number, text, date, 0/1) and row counts. Every column has a checkbox: the checked ones form the
+  **working set**, pinned as chips above the editor so the user never has to look back at the data to remember a
+  name. Clicking a column or chip inserts its (quoted if needed) name at the cursor; "Insert SELECT" writes a
+  `SELECT <working set> FROM <table>` skeleton. A filter box narrows long column lists.
+- **Center: editor**, then **results grid** below it.
+
+**Data button:** lists every source on the site: NovaCart (governed `vw_*` views first, then base tables) and
+each uploaded CSV, with its source tag and row count. Switching the source switches the schema panel, the
+autocomplete, and the connection the query runs on.
+
+**Autocomplete:** schema-aware. After `FROM` or `JOIN` it offers the active dataset's tables and views. After
+`SELECT`, `WHERE`, `GROUP BY`, `ORDER BY` or `table.` it offers columns: working-set columns first, then the rest. It
+also offers SQL keywords and DuckDB functions. Implementation: CodeMirror 6 with `@codemirror/lang-sql`, given the
+schema from the API (a new dependency, to be noted in that lane's handoff).
+
+**Results grid:** CSV-style table with a sticky header and a type icon per column; numbers right-aligned
+with thousands separators; dates in ISO; NULL shown as a dim `NULL`; click a header to sort the shown rows; resizable
+columns; row numbers. A status line shows row count, `truncated` when the cap was hit, and elapsed time. Errors
+show DuckDB's message with the line and column.
+
+**Download:** "Download CSV" exports the **full** result, not only the shown rows. The server streams it up to an export cap, and
+the file is named `<dataset>_<yyyymmdd-hhmm>.csv`.
+
+**API (to be pinned in API.md before the lane starts):**
+- `GET /api/sql/schema/{dataset}`: tables and views, each with columns `{name, dtype, role}` and a row count.
+- `POST /api/sql/query` `{dataset, sql, limit?}`: `{columns: {name, dtype}[], rows, row_count, truncated,
+  elapsed_ms, sql: SqlTrace}`. The display cap defaults to 1,000 rows, at most 10,000.
+- `POST /api/sql/export` `{dataset, sql}`: `text/csv`, capped at 1,000,000 rows.
+
+**Safety (non-negotiable):** read-only connection with `enable_external_access=false` (as today); exactly one
+statement, and it must be a `SELECT` or `WITH … SELECT` (checked with DuckDB's own statement parser, not
+regex); no `ATTACH`, `COPY`, `PRAGMA`, `SET` or `INSTALL`/`LOAD`; a query timeout (interrupt after 10 s); and the
+row caps above. The workbench is the one place user-written SQL runs, so it needs a
+security-focused review before merge.
+
+### 6.2 Statistics: audit first, then make it the flagship
+
+The statistics are the product. Before adding anything, every statistic the app shows gets a hard review.
+
+**Phase 1: statistics audit (lane L-STATS-AUDIT, read-only plus one document).**
+Inventory every number with a test, p-value, interval, badge or "significant" label across the dashboard (both
+lenses), the blindspot cards, the Stat Lab modules and the upload overview. For each one, `docs/stats-audit.md` records:
+- **Question:** what a user would think the number answers, and what it actually answers.
+- **Estimand and sampling story:** is the quantity a census fact or an estimate? What is the population or process?
+- **Method, assumptions and checks:** whether they hold on NovaCart *and* on typical uploads.
+- **Verdict:** *keep*, *reframe* (different estimand or display), or *remove*, with the replacement.
+
+Known first item (user, 2026-12-04): **KPI intervals on monthly totals.** The Lens shows a "95% interval" around
+November's revenue, built as the t-interval of the daily mean times the number of days. November's revenue is
+a measured fact (every order is in the data), so there is no sampling uncertainty about it to report. The interval
+really describes the *underlying daily rate*, and it assumes days are independent, which weekday
+seasonality breaks. Likely reframe: an interval on the *change* versus last month, or a "typical range"
+band from history or forecast, with the test and badge kept. The audit decides.
+
+The audit is reviewed by `stats-verifier` and by the other provider, and its verdicts need the user's sign-off before any code
+changes.
+
+**Phase 2: flagship upgrades.** Candidate features, which the audit ranks by value and cost. The user picks
+the set; none is committed yet.
+- **Test Advisor:** for every test, show *why* it was chosen (decision path), the assumption checks with visuals
+  (QQ plot, variance ratio, group sizes, independence caveats), and the alternatives' results side by side.
+- **Effect sizes and practical significance everywhere:** Cohen's d / h, odds ratios, absolute and relative
+  differences, with a user-set "smallest change that matters".
+- **Power and sample-size planner:** MDE, required n, and "how long must this test run" from the data's own
+  variance.
+- **Experiment analysis:** an A/B workbench with a sample-ratio-mismatch check, CUPED variance reduction, and a
+  peeking simulator showing how repeated looks inflate false positives (with sequential / alpha-spending fixes).
+- **Bayesian view** beside the frequentist one for rates: posterior, P(B > A), expected loss.
+- **Visual inference:** permutation and bootstrap null distributions drawn live, with the observed statistic
+  marked.
+- **Multiple-comparisons playground:** the "garden of forking paths" on real segments, and BH vs Bonferroni.
+- **Regression diagnostics:** residual plots, VIF, Cook's distance, and the confounding story drawn as a DAG
+  (promo × customer tier).
+- **Forecasting with prediction intervals:** the honest home for an interval on revenue.
+- **Robust alternatives:** trimmed means, Hodges-Lehmann, and quantile comparisons for skewed money metrics.
+- **"Explain this number"** on every statistic: estimand, assumptions and a plain-language reading, in one pop-over.
+
+### 6.3 Sequencing
+
+- **W3 (in progress)** finishes as planned (CSV, tour, E2E gate).
+- **W4:** L-STATS-AUDIT (Claude) runs first; L-POLISH runs alongside it on the existing backlog, minus anything the
+  audit may change. Its output is a decision list for the user.
+- **W5:** the audit's *reframe/remove* fixes, the chosen Phase 2 upgrades (one lane each), and L-SQL-API + L-SQL-UI,
+  split like L-CSV (orchestrator pins the contract and stubs first).
+- **W6:** E2E coverage for the workbench and the new statistics, a README refresh, and a final ui-qa pass.

@@ -16,8 +16,10 @@ on the W2 lanes already running on it.
 | W0 Foundation | L-CONTRACT (C) · L-SCAFFOLD (G) | `schemas.py` + mocks + CI merged; `npm run build` and `pytest` green on master; orchestrator generates `frontend/src/api/types.ts` |
 | W1 Core | L-TRAPTEST (C, short) → L-DATA (G) · L-STATS (C) · L-FE-SHELL (G) | `test_traps.py` green; stats unit tests green; dashboard renders from mocks |
 | W2 Engine & Lens | L-API (C) · L-BIQ (G) · L-FE-LENS (G) · L-FE-LAB (G) | every endpoint live; UI switched from mocks to the real API |
-| W3 Experience | L-CSV-API (C) · L-CSV-UI (G) · L-TOUR (G) · L-STATS-CP (C) · L-DOCS (G) → L-E2E (C) | Playwright E2E green on the guided tour + CSV flow |
-| W4 Hardening | cross-review sweep (C⇄G) · L-POLISH (G) · release (orchestrator) | Phase 5 checklist in DESIGN.md §5 all ticked |
+| W3 Experience | L-CSV-API (C) · L-CSV-UI (C, was G) · L-TOUR (C, was G) · L-STATS-CP (C) · L-DOCS (G) → L-E2E (C) | Playwright E2E green on the guided tour + CSV flow |
+| W4 Audit & polish | L-STATS-AUDIT (C) · L-POLISH (C/G) | `docs/stats-audit.md` reviewed (stats-verifier + other provider) and signed off by the user; polish backlog closed |
+| W5 Flagship stats & SQL | audit fixes · chosen stats upgrades (one lane each) · L-SQL-API (C) · L-SQL-UI | DESIGN.md §6 features live; security review of the SQL Workbench passed |
+| W6 Hardening | E2E for workbench + new stats · README refresh · ui-qa sweep · release (orchestrator) | Phase 5 checklist in DESIGN.md §5 all ticked |
 
 ## Lanes
 | ID | Wave | Prov / model | Owns (may edit) | Depends on | Brief | Status |
