@@ -423,3 +423,47 @@ Paused at the user's request: the Gemini quota is used up. Resume order is below
 - Lens: promo effect axis reads "$−40" (should be "−$40"); the wholesale callout stays while outliers are excluded; AOV violin mean labels overlap at small cohorts (West + mobile)
 - KPI `delta_pct` with a zero previous value (CCR #6c)
 - Timeseries: a single step can be split into two changepoints after re-dating (30 cases in the L-STATS-CP sweep; 26 cards understate ~170 ms as 112–135 ms)
+
+### L-STATS-CP — 2026-12-04 — Claude / Sonnet 5.5
+- Delivered:
+  - `backend/app/services/timeseries.py`: each accepted CUSUM split is re-dated by least squares (two means) on the deseasonalized series between its neighbours, same direction only, at least 3 periods from them and at most 2 minimum segments (28 days, 12 weeks) from the tested split. Detection and p-values are unchanged; magnitudes are taken at the final dates. No signature change
+  - `backend/app/services/blindspots.py`: the "first 7 days must show half the step" rule is gone (`STEP_CHECK_DAYS`, `STEP_CHECK_SHARE` removed; nothing imported them). Card and overlay report the Stat Lab's shifts, filtered as before (`since`, 10%, recovered)
+  - Tests: new `backend/tests/test_stats_timeseries_dating.py`; `test_api_story.py` now expects 08-12 where it expected no card
+  - Cause: the CUSUM split stays 14 days from a segment's ends and |S_k| favours the middle, so a late or early step was dated toward the middle
+- Verified (`origin/master` at 60a1e02): `uv run python -m app.db.seed_novacart` ok · `uv run python -m pytest -q -rs`: 441 passed, 1 warning, none skipped (`pytest.exe` is blocked here by Application Control) · `uv run ruff check .`: "All checks passed!" · `ruff format --check .`: "34 files already formatted"
+- Measured: mobile latency step of 08-12, 34 cohorts (all, 6 regions, 3 tiers, 6 channels, 18 tier × region). "Shown" counts upward shifts over 40 ms within 45 days of 08-12 (cards: one per case). Before = 60a1e02. Shift count and p-values matched in all 3,196 cases
+
+  Range ends (dataset start to 08-13…09-30 daily, 10-15, 10-31, 11-30; 1,768 cases):
+
+  | Surface | Shown | Exact | 1–3 days off | 4–7 | >7 | Cases with none |
+  |---|---|---|---|---|---|---|
+  | Stat Lab before | 1478 | 838 (56.7%) | 309 | 130 | 201 | 307 |
+  | Stat Lab after | 1489 | 1373 (92.2%) | 88 | 24 | 4 | 305 |
+  | Overlay before | 1258 | 838 (66.6%) | 309 | 88 | 23 | 527 |
+  | Overlay after | 1489 | 1373 (92.2%) | 88 | 24 | 4 | 305 |
+  | Card before | 1236 | 838 (67.8%) | 309 | 88 | 1 | 532 |
+  | Card after | 1461 | 1373 (94.0%) | 88 | 0 | 0 | 307 |
+
+  Range starts (07-01…08-11 daily to dataset end; 1,428 cases):
+
+  | Surface | Shown | Exact | 1–3 days off | 4–7 | >7 | Cases with none |
+  |---|---|---|---|---|---|---|
+  | Stat Lab and overlay before | 1085 | 266 (24.5%) | 591 | 209 | 19 | 347 |
+  | Stat Lab and overlay after | 1085 | 1015 (93.5%) | 66 | 4 | 0 | 347 |
+  | Card before | 1078 | 266 (24.7%) | 591 | 209 | 12 | 350 |
+  | Card after | 1081 | 1015 (93.9%) | 66 | 0 | 0 | 347 |
+
+  - Unfiltered card: first shown for `date_to` 08-18, dated 08-12 (before: none to 08-21, 08-08/08-09 for 08-22…08-25)
+  - Default numbers unchanged: 08-12, +170.44 ms, +20.80%, p 0.001
+- Target "no shown step more than 3 days off": **met for the card** (0 of 2,542), **not fully for the Stat Lab and overlay**: 32 shifts of 2,574 are 4 or more days off, all 46–68 ms and none on a card
+  - 30 are a second, smaller shift beside the step (dated within 3 days): the engine accepted two changepoints for one step (VIP × West, Plus × Southeast, VIP × Northeast). Removing them means changing detection. The 4 over 7 days are Plus × Southeast reading 08-29
+  - 2 are the only shift shown: VIP × Northeast, `date_to` 08-23/08-24, reads 08-08 (before: 07-27)
+  - Where the step is split, the card carries only the larger part: 26 cards read 112–135 ms of about 170
+- Review: `stats-verifier` on 7d1959b found 1 BLOCKER (re-dating was unbounded: the default `sessions` series moved its 10-01 drop to 01-01 with the old p-value) and that a rule I had added, hiding the smaller of two close shifts, dropped genuine steps; `cross-reviewer`: no blockers, 3 SHOULD. Fixed with the 28-day bound, by removing that rule, and in the direction tests. `stats-verifier` re-check on 82e22a8: no BLOCKER or SHOULD; its p-value wording NIT is fixed in 2e87a62. `cross-reviewer` did not re-run after the fixes
+- Deviations from brief / new deps: no new deps. The two constants above were removed, not kept
+- Open questions / follow-ups:
+  - Orchestrator: decide whether detection should merge or re-test shifts that re-dating brings closer than the minimum segment (the 30 split-step cases, and the understated cards)
+  - Re-dating is not better everywhere. Weak step mid-series (+40 on noise sd 30, day 100 of 200, 200 seeds): share over 7 days off goes from 27% to 31% with AR(1) 0.6 noise and from 7% to 9% with independent noise. Steps near an end gain far more (+90 at day 20: exact 36% → 87%; at day 180: 31% → 79%)
+  - Weekly West latency now reads week 08-17, not 08-10 (which holds only part of the new level)
+  - Detection is unchanged, so a step in the last few days is still not accepted. Existing engine behaviour seen on synthetic data: after cutting off an edge break it can accept a 1–2% shift elsewhere
+  - Cross-provider (Gemini) review of the PR is still due
