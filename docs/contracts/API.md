@@ -105,3 +105,58 @@ with the channel fixture.
 | `statlab-hypothesis` | `{ test, reason, groups: {name, n, successes, rate_pct, ci_low, ci_high}[], diff_pp, relative_lift_pct, ci_low, ci_high, z, p_value, alpha, significant, cohens_h, power, mde_pp }`; differences are second group minus first, `ci_low`/`ci_high` of `diff_pp` in points | `charts: { group_rates, bootstrap_diff_pp: {bin_edges, counts} }` |
 | `statlab-regression` | | `charts: { promo_share_pct_by_tier, residuals: {fitted, resid} }` |
 | `statlab-distribution` | | `histogram: {bin_edges, counts}` (last bin is an overflow bin above the 99th percentile), `kde: {x, density}`, `qq: {theoretical, sample}`. `trimmed_mean` and `sensitivity[].mean` cut `trim_pct` from **each** tail; `outliers` are above the upper 1.5 × IQR fence |
+
+## Wave 2 pins (orchestrator, 2026-12-04)
+These make the v1 open types concrete enough for the real API and the frontend to meet without waiting
+on each other. Changes go through a Contract Change Request in BOARD.md as before.
+
+### 1. Fixture shapes are binding
+For `novacart`, every real response carries **every key of its fixture**, at the same nesting, with the
+same JSON type (number, string, boolean, array, object, or null where the fixture has null). Extra keys
+are allowed. Array lengths and values differ with the data. L-API tests check this key-by-key against
+`frontend/src/mocks/*.json`. The frontend may rely on any fixture key.
+Exception: `statlab-hypothesis` for continuous metrics and for multi-group requests (sections 3 and 4).
+
+### 2. Dashboard semantics
+- **Lens:** with `lens: "traditional"`, `kpi.lens` and `lens_overlay` are omitted; with `"statistical"` they are present.
+- **KPI period:** "latest" is the last full calendar month inside the filtered date range; "previous" is
+  the month before it. Default filters ⇒ 2026-11 vs 2026-10. Fewer than two months in range ⇒ `insufficient_data`.
+- **KPI badge:** `signal` when the latest-vs-previous test has p < 0.05, else `noise`; `warning` is for
+  a KPI whose n is too small to test (`p_value` then 1.0).
+- **Filters:** omitted or empty lists mean "all". Unknown filter values are not errors; they just match
+  nothing. `date_from > date_to` ⇒ `bad_filter`. Dates filter the session date (an order shares its session's date).
+- **`options`** on chart requests is ignored in v1. The "Exclude top 1%" toggle and the Top 10 / All 18
+  toggle are client-side, from data already in the response.
+- **Datasets in Wave 2:** only `novacart` is served; any other id ⇒ `dataset_not_found` (404). Uploads arrive in Wave 3 (L-CSV).
+- **Blindspots:** computed for the request's filters; a blindspot appears only when its condition holds
+  on that data. With default filters all 7 kinds appear.
+
+### 3. Stat Lab vocabulary (`novacart`)
+Unknown values ⇒ HTTP 400 `bad_filter`. Too little data ⇒ HTTP 422 `insufficient_data`.
+
+| Module | Field | Allowed values |
+|---|---|---|
+| hypothesis | `metric` | `converted` (per session, binary) · `checkout_latency_ms` (per session) · `gross_revenue`, `net_margin` (per order) |
+| hypothesis | `group_by` | `month` (`"2026-10"`) · `quarter` (`"2026-Q3"`) · `channel` · `region` · `device` · `tier` · `promo` (`"SAVE20"` / `"none"`) · `campaign_name` |
+| regression | `outcome` | `net_margin`, `gross_revenue` (per order, `family: "ols"`) · `converted` (per session, `family: "logit"`) |
+| regression | `predictors`, `controls` | `promo`, `tenure_days`, `tier`, `channel`, `device`, `region`, `is_wholesale` (per-order outcomes only for `promo` and `is_wholesale`) |
+| timeseries | `metric` | `sessions`, `orders`, `conversion_pct`, `revenue`, `net_margin`, `aov`, `checkout_latency_ms` (use `filters.devices` to pick mobile) |
+| distribution | `metric` | `gross_revenue`, `net_margin`, `checkout_latency_ms` |
+
+Categorical predictors are dummy-coded with the most frequent level as reference; a `Coef.term` reads
+`tier[VIP]`, `promo` (SAVE20 = 1) and so on. A wrong `family` for the outcome ⇒ `bad_filter`.
+
+### 4. Hypothesis `result` shapes
+- **Two groups, binary metric:** the fixture shape (`two_proportion_z`).
+- **Two groups, continuous metric** (`welch_t` or `mann_whitney_u`): `{ test, reason, estimand, groups:
+  {name, n, mean, median, sd, ci_low, ci_high}[], diff, relative_lift_pct, ci_low, ci_high, t | u, df,
+  p_value, alpha, significant, cohens_d | rank_biserial, power, mde, mde_units }`; `diff` is in metric
+  units (second group minus first). `charts` is `{ group_summaries, bootstrap_diff: {bin_edges, counts} }`.
+  Any of `relative_lift_pct`, the statistic, `df`, `p_value`, the effect size, `power`, `mde` may be null.
+  This is exactly `ComparisonResult.as_api_result()` / `as_api_charts()` in `services/hypothesis.py`.
+- **`groups` omitted** (requires a binary metric; otherwise `bad_filter`): each group against the pooled
+  rate of all groups, BH-FDR at `alpha`: `{ test: "bh_fdr_vs_pooled", reason, pooled_rate_pct, alpha,
+  n_significant, groups: {name, n, successes, rate_pct, ci_low, ci_high, shrunk_pct, p_value, q_value,
+  significant}[] }`, groups sorted by `rate_pct` descending; `shrunk_pct` is the beta-binomial EB estimate
+  (`services/modeling.py`). `charts` is `{ funnel: {n, lo95_pct, hi95_pct, lo998_pct, hi998_pct} }`
+  (same as the campaigns `lens_overlay.funnel`).

@@ -27,10 +27,10 @@ Gemini models: **Neon** (`gemini-4-neon`, the "Pro" tier) for heavy coding and a
 | L-DATA | W1 | G / Neon | `sql/**`, `backend/app/db/**` | L-TRAPTEST | `briefs/W1-L-DATA.md` | done |
 | L-STATS | W1 | C / Sonnet | `backend/app/services/{__init__,hypothesis,modeling,timeseries,distributions,interpret}.py`, `backend/tests/test_stats_*.py` | L-CONTRACT | `briefs/W1-L-STATS.md` | done |
 | L-FE-SHELL | W1 | G / Neon | `frontend/src/components/{HeaderBar,KpiStrip,DashboardGrid,SqlDrawer}*`, `frontend/src/App.tsx`, `frontend/src/state/**`, `frontend/package.json`, `frontend/package-lock.json`, `docs/img/w1-*.png` | L-SCAFFOLD | `briefs/W1-L-FE-SHELL.md` | done |
-| L-API | W2 | C / Sonnet | `backend/app/main.py`, `backend/app/routers/**`, `backend/app/services/blindspots.py`, `backend/tests/test_api_*.py` | L-DATA, L-STATS | write at W1 gate | todo |
-| L-BIQ | W2 | G / Neon | `backend/app/services/bi_queries.py`, `sql/03_audit_queries.sql`, `backend/tests/test_bi_queries.py` | L-DATA | write at W1 gate | todo |
-| L-FE-LENS | W2 | G / Neon | `frontend/src/components/lens/**`, `frontend/src/charts/**` | L-FE-SHELL | write at W1 gate | todo |
-| L-FE-LAB | W2 | G / Neon | `frontend/src/components/StatLab/**` | L-FE-SHELL | write at W1 gate | todo |
+| L-API | W2 | C / Sonnet | `backend/app/main.py`, `backend/app/routers/**`, `backend/app/services/blindspots.py`, `backend/tests/test_api_*.py`, additions to `backend/tests/conftest.py` | L-BIQ, L-STATS | `briefs/W2-L-API.md` | todo |
+| L-BIQ | W2 | G / Neon | `backend/app/services/bi_queries.py`, `sql/03_audit_queries.sql`, `backend/tests/test_bi_queries.py`, additive changes to `sql/02_semantic_views.sql` | L-DATA | `briefs/W2-L-BIQ.md` | doing |
+| L-FE-LENS | W2 | G / Neon | `frontend/src/components/lens/**`, `frontend/src/charts/**`, `frontend/src/components/{DashboardGrid,KpiStrip}.tsx`, `docs/img/w2-lens-*.png` | L-FE-SHELL | `briefs/W2-L-FE-LENS.md` | doing |
+| L-FE-LAB | W2 | G / Neon | `frontend/src/components/StatLab/**`, `frontend/src/App.tsx`, `frontend/src/state/**`, `docs/img/w2-lab-*.png` | L-FE-SHELL | `briefs/W2-L-FE-LAB.md` | doing |
 | L-CSV | W3 | C / Sonnet | `backend/app/services/profiler.py`, `backend/app/routers/datasets.py`, `frontend/src/components/CsvUploadModal.tsx` | L-API | write at W2 gate | todo |
 | L-TOUR | W3 | G / Hydrogen | `frontend/src/components/GuidedTour.tsx`, `frontend/src/tour/**` | L-FE-LENS, L-FE-LAB | write at W2 gate | todo |
 | L-DOCS | W3 | G / Neon | `README.md`, `docs/methodology.md`, `docs/architecture.md`, `docs/img/**` | W2 done | write at W2 gate | todo |
@@ -200,3 +200,10 @@ Gemini models: **Neon** (`gemini-4-neon`, the "Pro" tier) for heavy coding and a
 - **PAUSED at the user's request.** Next, when the user says continue: run the W1 gate on master, then write the W2 briefs. Nothing in W2 is dispatched.
 - For the W2 briefs: use `vw_sessions` for filtered queries; map `InvalidUploadError` to `upload_invalid` without echoing its message (it can contain server paths); the campaign leaderboard ranks by conversion (the small-sample pilot does not top ROI).
 - Known data limits, no trap depends on them: daily session volume steps down on 2026-10-01 (about -14 per day, p=.007); every customer signed up before the 12-month window, so there are no new customers during the year.
+
+### W1 gate — 2026-12-04 — orchestrator: PASSED
+- Merged: PR #6 (L-TRAPTEST), PR #7 (L-FE-SHELL), PR #8 (L-STATS), PR #9 (L-DATA); `master` at 9f765c1, CI green
+- Verified on `master`: seed build ok · `pytest -q -m traps -rs`: 10 passed, 0 skipped · `pytest -q`: 246 passed · ruff check and format clean · `npm ci`, `npm run lint`, `npm run build`, `VITE_USE_MOCKS=1 npm run build` ok
+- Dashboard from mocks checked with the Playwright MCP (ui-qa): header, filters, 5 KPIs, 4 drawn charts, SQL drawer, Lens toggle, URL persistence of `?lens=statistical`; no console errors
+- W2 setup: `API.md` gains "Wave 2 pins" (fixture shapes binding, dashboard semantics, Stat Lab vocabulary, hypothesis result shapes). Ownership moves: L-FE-LENS takes `DashboardGrid`/`KpiStrip`, L-FE-LAB takes `App.tsx` and `state/**`, L-BIQ may add to `sql/02_semantic_views.sql`, L-API may add test fixtures
+- Dispatched: L-BIQ, L-FE-LENS, L-FE-LAB. L-API follows the L-BIQ merge (it builds on `bi_queries.py`)
