@@ -14,9 +14,13 @@ export function ChannelLensBanner({
   if (!overlay) return null;
 
   const kitagawa = overlay.kitagawa;
+  const channelsWithShares = overlay.channels.filter(
+    (c): c is typeof c & { q2_share_pct: number; q3_share_pct: number } =>
+      c.q2_share_pct !== null && c.q3_share_pct !== null,
+  );
   const biggestShareMover =
-    overlay.channels.length > 0
-      ? [...overlay.channels].sort(
+    channelsWithShares.length > 0
+      ? [...channelsWithShares].sort(
           (a, b) =>
             Math.abs(b.q3_share_pct - b.q2_share_pct) -
             Math.abs(a.q3_share_pct - a.q2_share_pct),

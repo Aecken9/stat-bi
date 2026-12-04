@@ -1,6 +1,6 @@
 import {
-  computeAovQuarterSummaries,
   computeNaivePromoMarginDiff,
+  type QuarterComputedSummary,
 } from '../../charts/lensBuilders';
 import {
   formatPValue,
@@ -15,12 +15,14 @@ export function AovLensBanner({
   view,
   excludeTop1Pct,
   onToggleExcludeTop1Pct,
+  summaries,
 }: {
   data: AovChartData;
   overlay: AovLensOverlay | null;
   view: 'quarters' | 'promo';
   excludeTop1Pct: boolean;
   onToggleExcludeTop1Pct: () => void;
+  summaries: QuarterComputedSummary[];
 }) {
   if (!overlay) return null;
 
@@ -54,20 +56,19 @@ export function AovLensBanner({
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <div className="rounded-sm border border-warning/30 bg-warning-subtle/70 px-2.5 py-1.5">
             <div className="text-[10px] font-medium uppercase tracking-wide text-warning">
-              Naive BI (Unadjusted)
+              Naive (group mean difference)
             </div>
             <div className="mt-0.5 tabular-nums text-xs font-semibold text-ink">
               {formatSignedUsd(naive.diff)} / order margin
             </div>
             <div className="tabular-nums text-[10px] text-ink-secondary">
-              LTV ${naive.promoLtv.toFixed(0)} vs ${naive.baseLtv.toFixed(0)}{' '}
-              (VIP bias)
+              Mean LTV ${naive.promoLtv.toFixed(0)} vs ${naive.baseLtv.toFixed(0)}
             </div>
           </div>
 
           <div className="rounded-sm border border-critical/30 bg-surface px-2.5 py-1.5">
             <div className="text-[10px] font-medium uppercase tracking-wide text-critical">
-              Adjusted (Controlling Tier + Tenure)
+              Adjusted (OLS)
             </div>
             <div className="mt-0.5 tabular-nums text-xs font-semibold text-critical">
               {formatSignedUsd(adjusted.estimate)} / order margin
@@ -82,10 +83,16 @@ export function AovLensBanner({
     );
   }
 
-  const summaries = computeAovQuarterSummaries(overlay, excludeTop1Pct);
   if (summaries.length === 0) return null;
 
-  const totalWholesale = overlay.wholesale_values.length;
+  const matchedWholesale = summaries.reduce(
+    (sum, s) => sum + s.wholesale.length,
+    0,
+  );
+  const excludedWholesale = summaries.reduce(
+    (sum, s) => sum + (s.wholesale.length - s.wholesaleActive.length),
+    0,
+  );
   const totalExcluded = summaries.reduce(
     (sum, s) => sum + s.active.excludedCount,
     0,
@@ -124,25 +131,26 @@ export function AovLensBanner({
           <span>Exclude Top 1% Outliers</span>
         </button>
 
-        {totalWholesale > 0 && (
-          <span
-            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 tabular-nums text-[10px] font-medium ${
-              excludeTop1Pct
-                ? 'border-signal/30 bg-signal-subtle text-signal'
-                : 'border-critical/25 bg-critical-subtle text-critical'
-            }`}
-          >
-            <span aria-hidden="true">{excludeTop1Pct ? '○' : '●'}</span>
-            {excludeTop1Pct
-              ? `${totalExcluded} top-1% orders excluded (incl. ${totalWholesale} wholesale)`
-              : `${totalWholesale} wholesale outliers marked`}
+        {excludeTop1Pct ? (
+          <span className="inline-flex items-center gap-1 rounded-full border border-signal/30 bg-signal-subtle px-2 py-0.5 tabular-nums text-[10px] font-medium text-signal">
+            <span aria-hidden="true">○</span>
+            {excludedWholesale > 0
+              ? `${totalExcluded} top-1% orders excluded (incl. ${excludedWholesale} wholesale)`
+              : `${totalExcluded} top-1% orders excluded`}
           </span>
-        )}
+        ) : matchedWholesale > 0 ? (
+          <span className="inline-flex items-center gap-1 rounded-full border border-critical/25 bg-critical-subtle px-2 py-0.5 tabular-nums text-[10px] font-medium text-critical">
+            <span aria-hidden="true">●</span>
+            {matchedWholesale} wholesale outliers marked
+          </span>
+        ) : null}
       </div>
 
       <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
         {summaries.map((s) => {
-          const isExtremeSkew = s.skew !== null && Math.abs(s.skew) >= 3;
+          const displayedSkew = s.activeSkew;
+          const isExtremeSkew =
+            displayedSkew !== null && Math.abs(displayedSkew) >= 3;
           const meanShift = s.active.mean - s.full.mean;
           return (
             <div
@@ -152,15 +160,21 @@ export function AovLensBanner({
               <div>
                 <div className="flex items-center gap-1.5">
                   <span className="font-semibold text-ink">{s.period}</span>
-                  {s.skew !== null && (
+                  {displayedSkew !== null && (
                     <span
+                      data-skew-chip={s.period}
+                      title={
+                        excludeTop1Pct && s.fullSkew !== null
+                          ? `Skewness after excluding top 1% (was ${s.fullSkew.toFixed(2)} before trim)`
+                          : 'Sample skewness (Fisher γ₁)'
+                      }
                       className={`rounded-sm px-1.5 py-0.5 font-mono text-[10px] font-medium ${
                         isExtremeSkew
                           ? 'bg-warning-subtle text-warning'
                           : 'bg-surface-muted text-ink-secondary'
                       }`}
                     >
-                      skew γ₁ = {s.skew.toFixed(2)}
+                      skew γ₁ = {displayedSkew.toFixed(2)}
                     </span>
                   )}
                 </div>

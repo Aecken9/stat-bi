@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Data, Layout } from 'plotly.js';
 import type { components } from '../api/types';
 import { PlotlyChart } from '../charts/PlotlyChart';
@@ -7,12 +7,14 @@ import {
   buildCampaignsLensChart,
   buildChannelLensChart,
   buildTrendLensChart,
+  computeAovQuarterSummaries,
   type CampaignLensMode,
 } from '../charts/lensBuilders';
 import { useDashboardStore } from '../state/lens';
 import { theme } from '../theme';
 import {
   AovLensBanner,
+  arrayMax,
   BlindspotPanel,
   CampaignsLensBanner,
   ChannelLensBanner,
@@ -54,6 +56,18 @@ export interface DashboardGridProps {
   renderLensOverlay?: (chartId: ChartId, response: ChartResponse) => ReactNode;
 }
 
+function fmtOptInt(val: number | null): string {
+  return val !== null ? Math.round(val).toLocaleString() : 'n/a';
+}
+
+function fmtOptUsd(val: number | null): string {
+  return val !== null ? `$${Math.round(val).toLocaleString()}` : 'n/a';
+}
+
+function fmtOptUsd2(val: number | null): string {
+  return val !== null ? `$${val.toFixed(2)}` : 'n/a';
+}
+
 /* -------------------------------------------------------------------------- */
 /* Traditional BI chart builders (unchanged in Traditional BI mode)           */
 /* -------------------------------------------------------------------------- */
@@ -66,7 +80,11 @@ function buildTraditionalTrendChart(data: TrendChartData): {
   const periods = points.map((p) => p.period);
   const conversion = points.map((p) => p.conversion_pct);
   const sessions = points.map((p) => p.sessions);
-  const customdata = points.map((p) => [p.orders, p.revenue, p.aov]);
+  const customdata = points.map((p) => [
+    fmtOptInt(p.orders),
+    fmtOptUsd(p.revenue),
+    fmtOptUsd2(p.aov),
+  ]);
 
   // Sessions bars sit on the base `y` axis (right) so the Conversion line on
   // overlaying `y2` (left) renders cleanly in front of the bars.
@@ -92,7 +110,7 @@ function buildTraditionalTrendChart(data: TrendChartData): {
       line: { color: theme.colors.chartPalette[0], width: 2.5 },
       marker: { color: theme.colors.chartPalette[0], size: 6 },
       hovertemplate:
-        '<b>%{x}</b><br>Conversion: %{y:.2f}%<br>Orders: %{customdata[0]:,}<br>Revenue: $%{customdata[1]:,.0f}<extra></extra>',
+        '<b>%{x}</b><br>Conversion: %{y:.2f}%<br>Orders: %{customdata[0]}<br>Revenue: %{customdata[1]}<extra></extra>',
     },
   ];
 
@@ -137,8 +155,16 @@ function buildTraditionalChannelChart(data: ChannelChartData): {
   const categories = rows.map((r) => r.channel);
   const firstRates = rows.map((r) => r.q2.conversion_pct);
   const secondRates = rows.map((r) => r.q3.conversion_pct);
-  const firstMeta = rows.map((r) => [r.q2.orders, r.q2.sessions, r.q2.spend]);
-  const secondMeta = rows.map((r) => [r.q3.orders, r.q3.sessions, r.q3.spend]);
+  const firstMeta = rows.map((r) => [
+    fmtOptInt(r.q2.orders),
+    fmtOptInt(r.q2.sessions),
+    fmtOptUsd(r.q2.spend),
+  ]);
+  const secondMeta = rows.map((r) => [
+    fmtOptInt(r.q3.orders),
+    fmtOptInt(r.q3.sessions),
+    fmtOptUsd(r.q3.spend),
+  ]);
 
   let overallNote: string | null = null;
   if (data.overall) {
@@ -146,14 +172,14 @@ function buildTraditionalChannelChart(data: ChannelChartData): {
     firstRates.push(data.overall.q2.conversion_pct);
     secondRates.push(data.overall.q3.conversion_pct);
     firstMeta.push([
-      data.overall.q2.orders,
-      data.overall.q2.sessions,
-      data.overall.q2.spend,
+      fmtOptInt(data.overall.q2.orders),
+      fmtOptInt(data.overall.q2.sessions),
+      fmtOptUsd(data.overall.q2.spend),
     ]);
     secondMeta.push([
-      data.overall.q3.orders,
-      data.overall.q3.sessions,
-      data.overall.q3.spend,
+      fmtOptInt(data.overall.q3.orders),
+      fmtOptInt(data.overall.q3.sessions),
+      fmtOptUsd(data.overall.q3.spend),
     ]);
     const diffPp =
       data.overall.q3.conversion_pct - data.overall.q2.conversion_pct;
@@ -168,7 +194,7 @@ function buildTraditionalChannelChart(data: ChannelChartData): {
       y: firstRates,
       customdata: firstMeta,
       marker: { color: theme.colors.chartPalette[4] },
-      hovertemplate: `<b>%{x} (${firstPeriod})</b><br>Conversion: %{y:.2f}%<br>Orders / Sessions: %{customdata[0]:,} / %{customdata[1]:,}<br>Spend: $%{customdata[2]:,.0f}<extra></extra>`,
+      hovertemplate: `<b>%{x} (${firstPeriod})</b><br>Conversion: %{y:.2f}%<br>Orders / Sessions: %{customdata[0]} / %{customdata[1]}<br>Spend: %{customdata[2]}<extra></extra>`,
     },
     {
       type: 'bar',
@@ -177,7 +203,7 @@ function buildTraditionalChannelChart(data: ChannelChartData): {
       y: secondRates,
       customdata: secondMeta,
       marker: { color: theme.colors.chartPalette[0] },
-      hovertemplate: `<b>%{x} (${secondPeriod})</b><br>Conversion: %{y:.2f}%<br>Orders / Sessions: %{customdata[0]:,} / %{customdata[1]:,}<br>Spend: $%{customdata[2]:,.0f}<extra></extra>`,
+      hovertemplate: `<b>%{x} (${secondPeriod})</b><br>Conversion: %{y:.2f}%<br>Orders / Sessions: %{customdata[0]} / %{customdata[1]}<br>Spend: %{customdata[2]}<extra></extra>`,
     },
   ];
 
@@ -215,10 +241,10 @@ function buildTraditionalCampaignsChart(
   const rates = visible.map((r) => r.conversion_pct);
   const customdata = visible.map((r) => [
     r.channel,
-    r.orders,
-    r.sessions,
-    r.spend !== null ? `$${Math.round(r.spend).toLocaleString()}` : 'n/a',
-    r.revenue,
+    fmtOptInt(r.orders),
+    r.sessions.toLocaleString(),
+    fmtOptUsd(r.spend),
+    fmtOptUsd(r.revenue),
     r.roi !== null
       ? `${r.roi >= 0 ? '+' : ''}${(r.roi * 100).toFixed(1)}%`
       : 'n/a',
@@ -242,11 +268,11 @@ function buildTraditionalCampaignsChart(
       cliponaxis: false,
       marker: { color: theme.colors.chartPalette[1] },
       hovertemplate:
-        '<b>%{y}</b> (%{customdata[0]})<br>Conversion: %{x:.2f}%<br>Orders / Sessions: %{customdata[1]:,} / %{customdata[2]:,}<br>Spend: %{customdata[3]} · ROI: %{customdata[5]}<extra></extra>',
+        '<b>%{y}</b> (%{customdata[0]})<br>Conversion: %{x:.2f}%<br>Orders / Sessions: %{customdata[1]} / %{customdata[2]}<br>Spend: %{customdata[3]} · ROI: %{customdata[5]}<extra></extra>',
     },
   ];
 
-  const maxRate = rates.length > 0 ? Math.max(...rates) : 30;
+  const maxRate = rates.length > 0 ? arrayMax(rates, 30) : 30;
 
   const layout: Partial<Layout> = {
     xaxis: {
@@ -281,9 +307,9 @@ function buildTraditionalAovChart(
     const groups = promo.map((p) => p.group);
     const ltv = promo.map((p) => p.mean_ltv);
     const customdata = promo.map((p) => [
-      p.customers,
-      p.orders,
-      p.mean_net_margin,
+      fmtOptInt(p.customers),
+      fmtOptInt(p.orders),
+      fmtOptUsd2(p.mean_net_margin),
     ]);
 
     const traces: Data[] = [
@@ -299,14 +325,18 @@ function buildTraditionalAovChart(
         cliponaxis: false,
         marker: { color: theme.colors.chartPalette[2] },
         hovertemplate:
-          '<b>%{x}</b><br>Mean LTV: $%{y:,.2f}<br>Mean Net Margin / Order: $%{customdata[2]:.2f}<br>Customers: %{customdata[0]:,} · Orders: %{customdata[1]:,}<extra></extra>',
+          '<b>%{x}</b><br>Mean LTV: $%{y:,.2f}<br>Mean Net Margin / Order: %{customdata[2]}<br>Customers: %{customdata[0]} · Orders: %{customdata[1]}<extra></extra>',
       },
     ];
 
-    const maxVal = ltv.length > 0 ? Math.max(...ltv) : 550;
+    const maxVal = ltv.length > 0 ? arrayMax(ltv, 550) : 550;
+    const marginRows = promo.filter(
+      (row): row is typeof row & { mean_net_margin: number } =>
+        row.mean_net_margin !== null,
+    );
     const summaryNote =
-      promo.length > 0
-        ? `Margin: ${promo
+      marginRows.length > 0
+        ? `Margin: ${marginRows
             .map((row) => `${row.group} $${row.mean_net_margin.toFixed(2)}`)
             .join(' vs. ')}`
         : null;
@@ -330,7 +360,10 @@ function buildTraditionalAovChart(
   const quarters = data.quarters;
   const periods = quarters.map((q) => q.period);
   const means = quarters.map((q) => q.mean_order_value);
-  const customdata = quarters.map((q) => [q.orders, q.revenue]);
+  const customdata = quarters.map((q) => [
+    fmtOptInt(q.orders),
+    fmtOptUsd(q.revenue),
+  ]);
 
   let summaryNote: string | null = null;
   if (quarters.length >= 2) {
@@ -350,7 +383,7 @@ function buildTraditionalAovChart(
       ? `Mean order value (${periods[0]} vs ${periods[periods.length - 1]})`
       : 'Quarterly mean order value';
 
-  const maxMean = means.length > 0 ? Math.max(...means) : 160;
+  const maxMean = means.length > 0 ? arrayMax(means, 160) : 160;
 
   const traces: Data[] = [
     {
@@ -365,7 +398,7 @@ function buildTraditionalAovChart(
       cliponaxis: false,
       marker: { color: theme.colors.chartPalette[0] },
       hovertemplate:
-        '<b>%{x}</b><br>Mean AOV: $%{y:,.2f}<br>Orders: %{customdata[0]:,}<br>Revenue: $%{customdata[1]:,.0f}<extra></extra>',
+        '<b>%{x}</b><br>Mean AOV: $%{y:,.2f}<br>Orders: %{customdata[0]}<br>Revenue: %{customdata[1]}<extra></extra>',
     },
   ];
 
@@ -386,6 +419,33 @@ function buildTraditionalAovChart(
 }
 
 /* -------------------------------------------------------------------------- */
+/* Lens overlay loading skeleton (prevents layout jump when toggling to Lens) */
+/* -------------------------------------------------------------------------- */
+
+const LENS_SKELETON_HEIGHT: Record<ChartId, string> = {
+  trend: 'h-[66px]',
+  channel: 'h-[144px]',
+  campaigns: 'h-[82px]',
+  aov: 'h-[118px]',
+};
+
+function LensOverlaySkeleton({ chartId }: { chartId: ChartId }) {
+  return (
+    <div
+      data-lens-skeleton={chartId}
+      aria-label="Loading Statistical Lens overlay"
+      className={`flex ${LENS_SKELETON_HEIGHT[chartId]} animate-pulse flex-col justify-center gap-2 rounded-md border border-border bg-surface-subtle px-3 py-2.5`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="h-3.5 w-36 rounded bg-surface-muted" />
+        <div className="h-3.5 w-28 rounded bg-surface-muted" />
+      </div>
+      <div className="h-3 w-3/4 rounded bg-surface-muted" />
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
 /* Card Shell                                                                 */
 /* -------------------------------------------------------------------------- */
 
@@ -396,9 +456,11 @@ interface CardShellProps {
   summaryNote?: string | null;
   headerControls?: ReactNode;
   lensBanner?: ReactNode;
+  hasLensOverlay: boolean;
   slot: ChartSlotState;
   blindspots: Blindspot[];
   isStatistical: boolean;
+  chartHeightPx: number;
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
   onInvestigate?: (preset: StatLabPreset) => void;
   renderBlindspotSlot?: (chartId: ChartId, items: Blindspot[]) => ReactNode;
@@ -413,9 +475,11 @@ function ChartCardShell({
   summaryNote,
   headerControls,
   lensBanner,
+  hasLensOverlay,
   slot,
   blindspots,
   isStatistical,
+  chartHeightPx,
   onInspectSql,
   onInvestigate,
   renderBlindspotSlot,
@@ -425,13 +489,18 @@ function ChartCardShell({
   const response = slot.data;
   const sql = response?.sql ?? [];
   const isRefetching = slot.loading && response !== null;
+  const awaitingLensOverlay = isStatistical && slot.loading && !hasLensOverlay;
   const sqlDisabled = slot.loading || Boolean(slot.error) || sql.length === 0;
 
   const overlayContent =
-    isStatistical && response && !slot.error
-      ? renderLensOverlay
-        ? renderLensOverlay(chartId, response)
-        : lensBanner
+    isStatistical && !slot.error
+      ? awaitingLensOverlay
+        ? <LensOverlaySkeleton chartId={chartId} />
+        : response
+          ? renderLensOverlay
+            ? renderLensOverlay(chartId, response)
+            : lensBanner
+          : null
       : null;
 
   return (
@@ -505,7 +574,7 @@ function ChartCardShell({
           ))}
       </div>
 
-      {/* Statistical Lens Overlay Controls & Readout */}
+      {/* Statistical Lens Overlay Controls & Readout (or loading skeleton) */}
       {overlayContent && (
         <div data-slot="lens-overlay" data-chart-id={chartId} className="mt-3">
           {overlayContent}
@@ -516,16 +585,22 @@ function ChartCardShell({
         {slot.error ? (
           <div
             role="alert"
-            className="flex h-[260px] flex-col items-center justify-center rounded-md border border-critical/25 bg-critical-subtle/60 px-4 text-center"
+            style={{ height: `${chartHeightPx}px` }}
+            className="flex flex-col items-center justify-center rounded-md border border-critical/25 bg-critical-subtle/60 px-4 text-center"
           >
             <p className="text-xs font-semibold text-critical">
               Unable to load {title}
             </p>
             <p className="mt-1 text-xs text-ink-secondary">{slot.error}</p>
           </div>
-        ) : slot.loading && !response ? (
-          <div className="flex h-[260px] animate-pulse items-center justify-center rounded-md bg-surface-muted/60 text-xs text-ink-muted">
-            Loading chart data…
+        ) : (slot.loading && !response) || awaitingLensOverlay ? (
+          <div
+            style={{ height: `${chartHeightPx}px` }}
+            className="flex animate-pulse items-center justify-center rounded-md bg-surface-muted/60 text-xs text-ink-muted"
+          >
+            {awaitingLensOverlay
+              ? 'Loading Statistical Lens view…'
+              : 'Loading chart data…'}
           </div>
         ) : (
           <div
@@ -571,79 +646,164 @@ export function DashboardGrid({
     }
   }, [isStatistical]);
 
-  const blindspotsFor = (target: ChartId) =>
-    blindspots.filter((b) => b.target === target);
-
   const trendSlot = charts.trend;
   const channelSlot = charts.channel;
   const campaignsSlot = charts.campaigns;
   const aovSlot = charts.aov;
 
-  // Defensive parsing of open ChartData and LensOverlay shapes
-  const trendData = parseTrendData(trendSlot.data?.data);
-  const trendOverlay = isStatistical
-    ? parseTrendOverlay(trendSlot.data?.lens_overlay)
-    : null;
+  const blindspotsByTarget = useMemo(
+    () => ({
+      trend: blindspots.filter((b) => b.target === 'trend'),
+      channel: blindspots.filter((b) => b.target === 'channel'),
+      campaigns: blindspots.filter((b) => b.target === 'campaigns'),
+      aov: blindspots.filter((b) => b.target === 'aov'),
+    }),
+    [blindspots],
+  );
 
-  const channelData = parseChannelData(channelSlot.data?.data);
-  const channelOverlay = isStatistical
-    ? parseChannelOverlay(channelSlot.data?.lens_overlay)
-    : null;
+  // Memoized defensive parsing of open ChartData and LensOverlay shapes
+  const trendData = useMemo(
+    () => parseTrendData(trendSlot.data?.data),
+    [trendSlot.data?.data],
+  );
+  const trendOverlay = useMemo(
+    () =>
+      isStatistical ? parseTrendOverlay(trendSlot.data?.lens_overlay) : null,
+    [isStatistical, trendSlot.data?.lens_overlay],
+  );
 
-  const campaignsData = parseCampaignsData(campaignsSlot.data?.data);
-  const campaignsOverlay = isStatistical
-    ? parseCampaignsOverlay(campaignsSlot.data?.lens_overlay)
-    : null;
+  const channelData = useMemo(
+    () => parseChannelData(channelSlot.data?.data),
+    [channelSlot.data?.data],
+  );
+  const channelOverlay = useMemo(
+    () =>
+      isStatistical
+        ? parseChannelOverlay(channelSlot.data?.lens_overlay)
+        : null,
+    [isStatistical, channelSlot.data?.lens_overlay],
+  );
 
-  const aovData = parseAovData(aovSlot.data?.data);
-  const aovOverlay = isStatistical
-    ? parseAovOverlay(aovSlot.data?.lens_overlay)
-    : null;
+  const campaignsData = useMemo(
+    () => parseCampaignsData(campaignsSlot.data?.data),
+    [campaignsSlot.data?.data],
+  );
+  const campaignsOverlay = useMemo(
+    () =>
+      isStatistical
+        ? parseCampaignsOverlay(campaignsSlot.data?.lens_overlay)
+        : null,
+    [isStatistical, campaignsSlot.data?.lens_overlay],
+  );
 
-  // 1. Trend plot
-  const trendPlot =
-    isStatistical && trendOverlay
-      ? buildTrendLensChart(trendData, trendOverlay)
-      : buildTraditionalTrendChart(trendData);
+  const aovData = useMemo(
+    () => parseAovData(aovSlot.data?.data),
+    [aovSlot.data?.data],
+  );
+  const aovOverlay = useMemo(
+    () => (isStatistical ? parseAovOverlay(aovSlot.data?.lens_overlay) : null),
+    [isStatistical, aovSlot.data?.lens_overlay],
+  );
 
-  // 2. Channel plot
-  const channelPlot =
-    isStatistical && channelOverlay
-      ? buildChannelLensChart(channelData, channelOverlay)
-      : buildTraditionalChannelChart(channelData);
+  // Single memoized sort/summary pass for AOV distributions shared by plot & banner
+  const aovQuarterSummaries = useMemo(
+    () => computeAovQuarterSummaries(aovOverlay, excludeTop1Pct),
+    [aovOverlay, excludeTop1Pct],
+  );
 
-  // 3. Campaigns plot
+  // 1. Trend plot (memoized)
+  const trendPlot = useMemo(
+    () =>
+      isStatistical && trendOverlay
+        ? buildTrendLensChart(trendData, trendOverlay)
+        : buildTraditionalTrendChart(trendData),
+    [isStatistical, trendData, trendOverlay],
+  );
+
+  // 2. Channel plot (memoized)
+  const channelPlot = useMemo(
+    () =>
+      isStatistical && channelOverlay
+        ? buildChannelLensChart(channelData, channelOverlay)
+        : buildTraditionalChannelChart(channelData),
+    [isStatistical, channelData, channelOverlay],
+  );
+
+  // 3. Campaigns plot (memoized)
   const campaignsLensActive = isStatistical && campaignsOverlay !== null;
-  const campaignsPlot = campaignsLensActive
-    ? buildCampaignsLensChart(
-        campaignsData,
-        campaignsOverlay,
-        campaignLensMode,
-        showAllCampaigns,
-      )
-    : {
-        ...buildTraditionalCampaignsChart(campaignsData, showAllCampaigns),
-        hasFunnel: false,
-      };
+  const campaignsPlot = useMemo(
+    () =>
+      campaignsLensActive
+        ? buildCampaignsLensChart(
+            campaignsData,
+            campaignsOverlay,
+            campaignLensMode,
+            showAllCampaigns,
+          )
+        : {
+            ...buildTraditionalCampaignsChart(campaignsData, showAllCampaigns),
+            hasFunnel: false,
+          },
+    [
+      campaignsLensActive,
+      campaignsData,
+      campaignsOverlay,
+      campaignLensMode,
+      showAllCampaigns,
+    ],
+  );
   const effectiveCampaignMode: CampaignLensMode =
-    campaignsLensActive && campaignLensMode === 'funnel' && campaignsPlot.hasFunnel
+    campaignsLensActive &&
+    campaignLensMode === 'funnel' &&
+    campaignsPlot.hasFunnel
       ? 'funnel'
       : 'shrinkage';
 
-  // 4. AOV plot
-  const aovTraditionalPlot = buildTraditionalAovChart(aovData, aovView);
-  const aovLensCandidate =
-    isStatistical && aovOverlay
-      ? buildAovLensChart(aovData, aovOverlay, aovView, excludeTop1Pct)
-      : null;
+  // 4. AOV plot (memoized)
+  const aovTraditionalPlot = useMemo(
+    () => buildTraditionalAovChart(aovData, aovView),
+    [aovData, aovView],
+  );
+  const aovLensCandidate = useMemo(
+    () =>
+      isStatistical && aovOverlay
+        ? buildAovLensChart(
+            aovData,
+            aovOverlay,
+            aovView,
+            excludeTop1Pct,
+            aovQuarterSummaries,
+          )
+        : null,
+    [isStatistical, aovData, aovOverlay, aovView, excludeTop1Pct, aovQuarterSummaries],
+  );
   const aovLensActive = Boolean(
     aovLensCandidate &&
       (aovLensCandidate.hasDistributionOverlay ||
         aovLensCandidate.hasPromoOverlay),
   );
-  const aovPlot = aovLensActive && aovLensCandidate
-    ? aovLensCandidate
-    : aovTraditionalPlot;
+  const aovPlot =
+    aovLensActive && aovLensCandidate ? aovLensCandidate : aovTraditionalPlot;
+
+  // Traditional mode preserves exact L-FE-SHELL heights (260px / 380px).
+  // In Statistical Lens mode, Trend expands to match Channel's Simpson banner height so
+  // the left card doesn't leave ~140px of empty whitespace beneath the plot.
+  const trendHeightPx = isStatistical
+    ? channelOverlay?.simpson_detected || channelSlot.loading
+      ? 352
+      : 268
+    : 260;
+  const channelHeightPx = isStatistical ? 268 : 260;
+  const campaignsHeightPx = isStatistical
+    ? effectiveCampaignMode === 'funnel'
+      ? 280
+      : showAllCampaigns
+        ? 410
+        : 280
+    : showAllCampaigns
+      ? 380
+      : 260;
+  const aovHeightPx = isStatistical ? 280 : 260;
 
   return (
     <section aria-label="Dashboard chart grid" className="space-y-3">
@@ -665,13 +825,15 @@ export function DashboardGrid({
           title="Monthly Performance Trend"
           subtitle={
             isStatistical && trendOverlay
-              ? 'Conversion rate (%) with 95% Wilson CI ribbon & structural changepoints'
+              ? 'Conversion rate (%) with 95% CI ribbon & structural changepoints'
               : 'Conversion rate (%) overlaid on monthly session volume'
           }
           lensBanner={<TrendLensBanner overlay={trendOverlay} />}
+          hasLensOverlay={trendOverlay !== null}
           slot={trendSlot}
-          blindspots={blindspotsFor('trend')}
+          blindspots={blindspotsByTarget.trend}
           isStatistical={isStatistical}
+          chartHeightPx={trendHeightPx}
           onInspectSql={onInspectSql}
           onInvestigate={onInvestigate}
           renderBlindspotSlot={renderBlindspotSlot}
@@ -681,7 +843,7 @@ export function DashboardGrid({
             key={isStatistical && trendOverlay ? 'trend-stat' : 'trend-trad'}
             data={trendPlot.traces}
             layout={trendPlot.layout}
-            heightPx={268}
+            heightPx={trendHeightPx}
           />
         </ChartCardShell>
 
@@ -698,9 +860,11 @@ export function DashboardGrid({
           lensBanner={
             <ChannelLensBanner data={channelData} overlay={channelOverlay} />
           }
+          hasLensOverlay={channelOverlay !== null}
           slot={channelSlot}
-          blindspots={blindspotsFor('channel')}
+          blindspots={blindspotsByTarget.channel}
           isStatistical={isStatistical}
+          chartHeightPx={channelHeightPx}
           onInspectSql={onInspectSql}
           onInvestigate={onInvestigate}
           renderBlindspotSlot={renderBlindspotSlot}
@@ -712,7 +876,7 @@ export function DashboardGrid({
             }
             data={channelPlot.traces}
             layout={channelPlot.layout}
-            heightPx={268}
+            heightPx={channelHeightPx}
           />
         </ChartCardShell>
 
@@ -770,9 +934,11 @@ export function DashboardGrid({
               onModeChange={setCampaignLensMode}
             />
           }
+          hasLensOverlay={campaignsOverlay !== null}
           slot={campaignsSlot}
-          blindspots={blindspotsFor('campaigns')}
+          blindspots={blindspotsByTarget.campaigns}
           isStatistical={isStatistical}
+          chartHeightPx={campaignsHeightPx}
           onInspectSql={onInspectSql}
           onInvestigate={onInvestigate}
           renderBlindspotSlot={renderBlindspotSlot}
@@ -781,18 +947,12 @@ export function DashboardGrid({
           <PlotlyChart
             key={
               campaignsLensActive
-                ? `campaigns-stat-${effectiveCampaignMode}-${showAllCampaigns ? 'all' : 'top10'}`
-                : `campaigns-trad-${showAllCampaigns ? 'all' : 'top10'}`
+                ? `campaigns-stat-${effectiveCampaignMode}`
+                : 'campaigns-trad'
             }
             data={campaignsPlot.traces}
             layout={campaignsPlot.layout}
-            heightPx={
-              effectiveCampaignMode === 'funnel'
-                ? 280
-                : showAllCampaigns
-                  ? 410
-                  : 280
-            }
+            heightPx={campaignsHeightPx}
           />
         </ChartCardShell>
 
@@ -841,25 +1001,24 @@ export function DashboardGrid({
               view={aovView}
               excludeTop1Pct={excludeTop1Pct}
               onToggleExcludeTop1Pct={() => setExcludeTop1Pct((prev) => !prev)}
+              summaries={aovQuarterSummaries}
             />
           }
+          hasLensOverlay={aovOverlay !== null}
           slot={aovSlot}
-          blindspots={blindspotsFor('aov')}
+          blindspots={blindspotsByTarget.aov}
           isStatistical={isStatistical}
+          chartHeightPx={aovHeightPx}
           onInspectSql={onInspectSql}
           onInvestigate={onInvestigate}
           renderBlindspotSlot={renderBlindspotSlot}
           renderLensOverlay={renderLensOverlay}
         >
           <PlotlyChart
-            key={
-              aovLensActive
-                ? `aov-stat-${aovView}-${excludeTop1Pct ? 'trim' : 'full'}`
-                : `aov-trad-${aovView}`
-            }
+            key={aovLensActive ? `aov-stat-${aovView}` : `aov-trad-${aovView}`}
             data={aovPlot.traces}
             layout={aovPlot.layout}
-            heightPx={280}
+            heightPx={aovHeightPx}
           />
         </ChartCardShell>
       </div>

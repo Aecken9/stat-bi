@@ -22,7 +22,7 @@ export function TrendLensBanner({
             aria-hidden="true"
             className="inline-block h-2 w-3 rounded-[2px] bg-accent/35 ring-1 ring-accent/50"
           />
-          95% Wilson CI band active
+          95% CI ribbon active
         </span>
       )}
 
