@@ -7,7 +7,6 @@ from fastapi import APIRouter
 
 from app.routers.charts import CHARTS
 from app.routers.common import (
-    MODEL_LOCK,
     Db,
     Queries,
     date_range,
@@ -58,20 +57,19 @@ def audit(queries: Queries, filters: Filters) -> list[dict[str, Any]]:
         family="ols",
     )
     latency, latency_span, latency_since = latency_history(queries, filters)
-    with MODEL_LOCK:
-        return detect_blindspots(
-            monthly=monthly,
-            months=months,
-            funnel=funnel,
-            order_values=order_values,
-            quarters=quarters,
-            campaigns=campaigns,
-            promo_orders=promo_orders,
-            latency=latency,
-            latency_span=latency_span,
-            latency_since=latency_since,
-            filters=filters.model_dump(mode="json", exclude_none=True),
-        )
+    return detect_blindspots(
+        monthly=monthly,
+        months=months,
+        funnel=funnel,
+        order_values=order_values,
+        quarters=quarters,
+        campaigns=campaigns,
+        promo_orders=promo_orders,
+        latency=latency,
+        latency_span=latency_span,
+        latency_since=latency_since,
+        filters=filters.model_dump(mode="json", exclude_none=True),
+    )
 
 
 @router.get("/api/dashboard/filter-options", **_route_options(FilterOptionsResponse))

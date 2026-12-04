@@ -43,6 +43,7 @@ from app.services.modeling import ShrinkageResult, eb_beta_binomial_shrink, naiv
 from app.services.timeseries import analyze_timeseries
 
 BINARY_METRIC = "converted"
+NO_SESSIONS = "no sessions match these filters"
 ADDITIVE_METRICS = ("sessions", "orders", "revenue", "net_margin")  # a quiet day is a true zero
 # Ratio metric -> (numerator column, weight column, scale), for summing days into weeks.
 WEEKLY_RATIOS = {
@@ -98,6 +99,8 @@ def statlab_hypothesis(body: HypothesisRequest, db: Db) -> Any:
         raise ValueError("group_by 'promo' is only valid for per-order metrics")
     if body.groups is not None and body.groups[0] == body.groups[1]:
         raise ValueError("the two groups must differ")
+    if body.groups is None and body.metric != BINARY_METRIC:
+        raise ValueError("omitting groups requires the binary metric 'converted'")
     frame = queries.run(
         bi_queries.get_hypothesis_frame,
         body.filters,
@@ -106,8 +109,6 @@ def statlab_hypothesis(body: HypothesisRequest, db: Db) -> Any:
         groups=body.groups,
     )
     if body.groups is None:
-        if body.metric != BINARY_METRIC:
-            raise ValueError("omitting groups requires the binary metric 'converted'")
         if frame.empty:
             raise InsufficientDataError("no observations match these filters")
         counts = frame.groupby("group", sort=True)["value"].agg(["sum", "size"])
@@ -192,6 +193,8 @@ def _weekly(
 
     def daily(name: str) -> pd.Series:
         frame = queries.run(bi_queries.get_daily_series, filters, metric=name)
+        if frame.empty:
+            raise InsufficientDataError(NO_SESSIONS)
         return daily_series(frame, start, end, 0.0)
 
     first = start + dt.timedelta(days=(7 - start.weekday()) % 7)
@@ -216,12 +219,14 @@ def _weekly(
 
 def series_for(queries: Queries, filters: Filters, metric: str, freq: str) -> pd.Series:
     """One value per day or complete week over the filtered range, true zeros filled in."""
+    if metric not in bi_queries.TIMESERIES_METRICS:
+        raise ValueError(f"unknown time-series metric {metric!r}")
     start, end = date_range(queries, filters)
-    frame = queries.run(bi_queries.get_daily_series, filters, metric=metric)  # checks `metric`
-    if frame.empty:
-        raise InsufficientDataError("no sessions match these filters")
     if freq == "W":
         return _weekly(queries, filters, metric, start, end)
+    frame = queries.run(bi_queries.get_daily_series, filters, metric=metric)
+    if frame.empty:
+        raise InsufficientDataError(NO_SESSIONS)
     return daily_series(frame, start, end, 0.0 if metric in ADDITIVE_METRICS else None)
 
 

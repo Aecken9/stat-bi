@@ -29,7 +29,7 @@ from app.services.modeling import (
     kitagawa_decomposition,
     naive_vs_adjusted,
 )
-from app.services.timeseries import analyze_timeseries
+from app.services.timeseries import FREQUENCIES, cusum_changepoints, stl_decompose
 
 # --- Thresholds -----------------------------------------------------------------------------
 
@@ -208,7 +208,11 @@ def latency_shifts(
     history before the window of interest and `since`, its first day, to report only the shifts
     inside it: a step shortly after the first day of a series cannot be dated correctly. Devices
     whose series is too short or too gappy to decompose contribute nothing.
+
+    The shifts are those the Stat Lab's `analyze_timeseries` finds on daily data (STL, then CUSUM
+    on the seasonally adjusted series), without the forecast it also fits.
     """
+    period, _, block, min_segment = FREQUENCIES["D"]
     found = []
     for device, group in latency.groupby("device", sort=True):
         series = pd.Series(
@@ -217,14 +221,15 @@ def latency_shifts(
         first, last = span if span is not None else (series.index[0], series.index[-1])
         series = series.reindex(pd.date_range(first, last))
         try:
-            analysis = analyze_timeseries(series, "D", 1)
+            stl = stl_decompose(series, period)
+            if len(stl.points) < 2 * min_segment:
+                continue
+            level = stl.deseasonalized
+            shifts = cusum_changepoints(
+                stl.resid, level=level, block_length=block, min_segment=min_segment
+            ).changepoints
         except InsufficientDataError:
             continue
-        shifts = analysis.changepoints
-        level = pd.Series(
-            [p.observed - p.seasonal for p in analysis.stl],
-            index=pd.DatetimeIndex([p.date for p in analysis.stl]),
-        )
         previous = level.index[0]
         for i, shift in enumerate(shifts):
             at = pd.Timestamp(shift.date)

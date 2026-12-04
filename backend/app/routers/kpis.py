@@ -100,8 +100,9 @@ def build_kpis(queries: Queries, filters: Filters, lens: Lens) -> list[dict[str,
             ]
             test = _test(samples[0], samples[1], "welch")
             interval = (values[1], values[1])
-            if test is not None:
-                interval = (max(test.groups[1].ci_low, 0.0), test.groups[1].ci_high)
+            own = _test(samples[1], samples[1], "welch")  # the latest month's own t interval
+            if own is not None:
+                interval = (max(own.groups[1].ci_low, 0.0), own.groups[1].ci_high)
             overlay = _lens(test, min(orders) >= MIN_N, interval)
             overlay["median"] = float(np.median(samples[1])) if samples[1].size else 0.0
         return _kpi("aov", "Average order value", "usd", values[0], values[1], overlay)

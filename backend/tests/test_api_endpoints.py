@@ -10,6 +10,7 @@ from scipy import stats
 from statsmodels.stats.proportion import proportion_confint
 
 from app.main import MOCKS_DIR
+from app.services import InsufficientDataError, bi_queries
 
 NOVACART = {"dataset": "novacart"}
 DEFAULT = {"filters": NOVACART, "lens": "statistical"}
@@ -443,7 +444,6 @@ ONE_MONTH = {"dataset": "novacart", "date_from": "2026-11-01"}
         ("/api/dashboard/chart/aov", {"filters": ONE_MONTH, "lens": "traditional"}),
         ("/api/dashboard/chart/channel", {"filters": NOTHING, "lens": "traditional"}),
         ("/api/dashboard/chart/aov", {"filters": NOTHING, "lens": "traditional"}),
-        ("/api/dashboard/chart/campaigns", {"filters": NOTHING, "lens": "statistical"}),
         ("/api/statlab/hypothesis", HYPOTHESIS | {"groups": ["2026-10", "2031-01"]}),
         (
             "/api/statlab/hypothesis",  # 18 sessions: fewer than the 30 a test needs
@@ -451,6 +451,7 @@ ONE_MONTH = {"dataset": "novacart", "date_from": "2026-11-01"}
         ),
         ("/api/statlab/regression", REGRESSION | {"filters": NOTHING}),
         ("/api/statlab/timeseries", TIMESERIES | {"filters": NOTHING}),
+        ("/api/statlab/timeseries", TIMESERIES | {"filters": NOTHING, "freq": "W"}),
         (
             "/api/statlab/timeseries",
             TIMESERIES | {"filters": {"dataset": "novacart", "date_from": "2026-11-20"}},
@@ -516,28 +517,95 @@ def test_an_oversized_filter_list_is_a_bad_filter(api_client):
 
 
 @pytest.mark.parametrize(
-    ("chart_id", "extra", "needs"),
+    ("chart_id", "extra"),
     [
-        ("campaigns", {"channels": ["Organic Search"]}, "at least two campaigns"),
+        ("campaigns", {"channels": ["Organic Search"]}),  # one campaign
+        ("campaigns", {"channels": ["Carrier Pigeon"]}),  # none
         (
-            "aov",
+            "aov",  # a quarter with a single order
             {
                 "channels": ["Email"],
                 "tiers": ["Standard"],
                 "regions": ["West"],
                 "devices": ["tablet"],
             },
-            "Statistical Lens",
         ),
     ],
 )
-def test_a_cohort_too_small_for_a_lens_says_what_is_missing(api_client, chart_id, extra, needs):
+def test_a_cohort_too_small_for_an_overlay_keeps_its_data(api_client, chart_id, extra):
     url = f"/api/dashboard/chart/{chart_id}"
     filters = {"dataset": "novacart"} | extra
-    assert post(api_client, url, {"filters": filters, "lens": "traditional"})["data"]
-    response = api_client.post(url, json={"filters": filters, "lens": "statistical"})
-    message = assert_error(response, 422, "insufficient_data")
-    assert needs in message and "Traditional BI" in message
+    traditional = post(api_client, url, {"filters": filters, "lens": "traditional"})
+    statistical = post(api_client, url, {"filters": filters, "lens": "statistical"})
+    assert "lens_overlay" not in statistical
+    assert rounded(statistical["data"]) == rounded(traditional["data"])
+
+
+def test_aov_without_a_promo_comparison_omits_the_overlay(api_client, monkeypatch):
+    def no_comparison(frame):
+        raise InsufficientDataError("promo is constant")
+
+    monkeypatch.setattr("app.routers.charts.promo_models", no_comparison)
+    response = post(api_client, "/api/dashboard/chart/aov", DEFAULT)
+    assert "lens_overlay" not in response
+    assert [q["period"] for q in response["data"]["quarters"]] == ["2026-Q2", "2026-Q3"]
+
+
+def test_the_order_value_interval_is_the_latest_months_own(api_client, novacart):
+    # One order in October, three in November: no test, but November has an interval.
+    filters = {
+        "dataset": "novacart",
+        "channels": ["Direct"],
+        "regions": ["Midwest"],
+        "devices": ["desktop"],
+        "tiers": ["Plus"],
+    }
+    body = {"filters": filters, "lens": "statistical"}
+    kpi = next(k for k in post(api_client, "/api/dashboard/kpis", body)["kpis"] if k["id"] == "aov")
+    november = np.array(
+        [
+            float(row[0])
+            for row in novacart.execute(
+                "SELECT gross_revenue FROM vw_sessions WHERE converted AND channel = 'Direct' "
+                "AND region = 'Midwest' AND device = 'desktop' AND tier = 'Plus' "
+                "AND date >= DATE '2026-11-01'"
+            ).fetchall()
+        ]
+    )
+    low, high = stats.t.interval(0.95, november.size - 1, november.mean(), stats.sem(november))
+    assert (november.size, kpi["lens"]["badge"], kpi["lens"]["p_value"]) == (3, "warning", 1.0)
+    assert (kpi["lens"]["ci_low"], kpi["lens"]["ci_high"]) == pytest.approx((max(low, 0.0), high))
+
+
+@pytest.mark.parametrize("metric", ["revenue", "aov", "conversion_pct"])
+def test_a_weekly_series_traces_only_the_queries_it_reads(api_client, metric):
+    body = {"filters": NOVACART, "metric": metric, "freq": "W"}
+    response = post(api_client, "/api/statlab/timeseries", body)
+    traced = [json.dumps(entry) for entry in response["sql"]]
+    expected = {"revenue": 1, "aov": 2, "conversion_pct": 2}[metric]
+    assert len(traced) == 1 + expected  # the date bounds, then one daily query per sum
+
+
+def test_date_bounds_are_queried_once_per_request(api_client, monkeypatch):
+    calls = []
+    real = bi_queries.get_filter_options
+
+    def counted(conn):
+        calls.append(1)
+        return real(conn)
+
+    monkeypatch.setattr(bi_queries, "get_filter_options", counted)
+    post(api_client, "/api/dashboard/blindspots", {"filters": NOVACART})
+    assert len(calls) == 1
+
+
+def test_a_continuous_metric_without_groups_is_rejected_before_any_query(api_client, monkeypatch):
+    def unreachable(*args, **kwargs):
+        raise AssertionError("queried")
+
+    monkeypatch.setattr(bi_queries, "get_hypothesis_frame", unreachable)
+    body = HYPOTHESIS | {"metric": "gross_revenue", "groups": None}
+    assert_error(api_client.post("/api/statlab/hypothesis", json=body), 400, "bad_filter")
 
 
 def test_an_upload_without_a_file_is_upload_invalid(api_client):

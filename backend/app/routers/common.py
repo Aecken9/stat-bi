@@ -14,7 +14,7 @@ from app.db.database import NOVACART_DATASET, db_session
 from app.schemas import Filters, Interpretation
 from app.services import bi_queries
 
-# statsmodels fits run under `warnings.catch_warnings`, which is not thread-safe.
+# The logit and ETS fits run under `warnings.catch_warnings`, which is not thread-safe.
 MODEL_LOCK = threading.RLock()
 
 LATENCY_METRIC = "checkout_latency_ms"
@@ -58,6 +58,14 @@ class Queries:
     def __init__(self, conn: duckdb.DuckDBPyConnection) -> None:
         self.conn = conn
         self.sql: list[dict[str, Any]] = []
+        self._bounds: tuple[dt.date, dt.date] | None = None
+
+    def bounds(self) -> tuple[dt.date, dt.date]:
+        """First and last day of the dataset, queried once per request."""
+        if self._bounds is None:
+            row = self.run(bi_queries.get_filter_options).iloc[0]
+            self._bounds = as_date(row["date_min"]), as_date(row["date_max"])
+        return self._bounds
 
     def run(self, query: Any, *args: Any, **kwargs: Any) -> pd.DataFrame:
         """Call a `bi_queries` function, record its trace and return its frame."""
@@ -98,8 +106,7 @@ def open_queries(db: RequestDb, body: Any) -> Queries:
 
 def date_range(queries: Queries, filters: Filters) -> tuple[dt.date, dt.date]:
     """The filtered date range, clipped to the dataset. Empty (start > end) if they miss."""
-    bounds = queries.run(bi_queries.get_filter_options).iloc[0]
-    start, end = as_date(bounds["date_min"]), as_date(bounds["date_max"])
+    start, end = queries.bounds()
     if filters.date_from is not None:
         start = max(start, filters.date_from)
     if filters.date_to is not None:

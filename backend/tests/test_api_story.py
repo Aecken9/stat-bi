@@ -10,6 +10,7 @@ from scipy import stats
 
 from app import schemas as s
 from app.services import blindspots as b
+from app.services.timeseries import analyze_timeseries
 
 NOVACART = {"dataset": "novacart"}
 STATISTICAL = {"filters": NOVACART, "lens": "statistical"}
@@ -439,6 +440,35 @@ def test_changepoint_rule_needs_a_lasting_slowdown():
     assert b.changepoint(latency(40), NOVACART) is None  # 5% is below the threshold
     assert b.changepoint(latency(160, back=160), NOVACART) is None  # it recovered
     assert b.changepoint(latency(160).head(20), NOVACART) is None  # too short
+
+
+@pytest.mark.parametrize("device", ["desktop", "mobile", "tablet"])
+def test_latency_shifts_match_the_stat_lab_analysis(novacart, device):
+    frame = novacart.execute(
+        "SELECT date, device, AVG(checkout_latency_ms) AS value FROM vw_sessions "
+        "WHERE device = ? GROUP BY ALL ORDER BY date",
+        [device],
+    ).df()
+    series = pd.Series(frame["value"].to_numpy(), index=pd.DatetimeIndex(frame["date"]))
+    expected = analyze_timeseries(series, "D", 1).changepoints
+    found = b.latency_shifts(frame)
+    assert [(s.date, s.p_value) for s in found] == [(c.date, c.p_value) for c in expected]
+    assert [s.magnitude for s in found] == pytest.approx([c.magnitude for c in expected])
+
+
+@pytest.mark.parametrize(
+    ("url", "body"),
+    [
+        ("/api/dashboard/blindspots", {"filters": NOVACART}),
+        ("/api/dashboard/chart/trend", STATISTICAL),
+    ],
+)
+def test_latency_detection_fits_no_forecast(api_client, monkeypatch, url, body):
+    def unwanted(*args, **kwargs):
+        raise AssertionError("an ETS model was fitted")
+
+    monkeypatch.setattr("app.services.timeseries.ETSModel", unwanted)
+    post(api_client, url, body)
 
 
 def test_changepoint_rule_reports_only_shifts_inside_the_window():
