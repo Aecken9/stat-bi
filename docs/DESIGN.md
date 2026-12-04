@@ -261,8 +261,8 @@ the set; none is committed yet.
 ### 6.3 Sequencing
 
 - **W3 (in progress)** finishes as planned (CSV, tour, E2E gate).
-- **W4:** L-STATS-AUDIT (Claude) runs first; L-POLISH runs alongside it on the existing backlog, minus anything the
-  audit may change. Its output is a decision list for the user.
+- **W4:** finish the dashboard first (user, 2026-12-04): L-POLISH closes the backlog and the user explores the finished
+  dashboard. Only then does L-STATS-AUDIT (Claude) run; its output is a decision list for the user.
 - **W5:** the audit's *reframe/remove* fixes, the chosen Phase 2 upgrades (one lane each), and L-SQL-API + L-SQL-UI,
   split like L-CSV (orchestrator pins the contract and stubs first).
 - **W6:** E2E coverage for the workbench and the new statistics, a README refresh, and a final ui-qa pass.
