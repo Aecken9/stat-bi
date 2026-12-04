@@ -131,11 +131,11 @@ def test_unknown_keys_are_rejected():
         s.HealthResponse.model_validate(payload)
 
 
-@pytest.mark.parametrize("name", ENDPOINTS)
-def test_stub_route_serves_its_fixture(name):
-    response = call(name)
+def test_upload_stub_serves_its_fixture():
+    # CCR #5: the other routes are live since L-API; test_api_*.py covers them.
+    response = call("datasets-upload")
     assert response.status_code == 200, response.text
-    assert response.json() == load(name)
+    assert response.json() == load("datasets-upload")
 
 
 def test_openapi_lists_exactly_the_contract_operations():

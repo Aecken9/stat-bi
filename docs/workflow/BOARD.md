@@ -323,3 +323,8 @@ on the W2 lanes already running on it.
 - L-POLISH backlog: promo effect axis reads "$−40" (should be "−$40"); the "A few wholesale orders drive the AOV surge" callout stays while outliers are excluded.
 - W2 remaining: L-API. Then the W2 gate (every endpoint live; UI on the real API).
 - **PAUSE (user, 2026-12-04):** finish L-API (review, fix pass, merge), then stop before the W2 gate until the user says continue.
+
+### Orchestrator decisions on L-API's CCRs — 2026-12-04
+- CCR #5 accepted and applied on master (`test_schemas.py`: only the upload stub is still checked against its fixture).
+- CCR #6 (a)(b) accepted (API.md pin 5); (c) nullable `delta_pct` deferred to W3/W4.
+- CCR #7 accepted: omit `lens_overlay` and keep `data` when the overlay can't be computed (API.md pin 5). The dashboard already falls back to the plain chart.

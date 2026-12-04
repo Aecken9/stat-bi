@@ -166,3 +166,9 @@ Categorical predictors are dummy-coded with the most frequent level as reference
   significant}[] }`, groups sorted by `rate_pct` descending; `shrunk_pct` is the beta-binomial EB estimate
   (`services/modeling.py`). `charts` is `{ funnel: {n, lo95_pct, hi95_pct, lo998_pct, hi998_pct} }`
   (same as the campaigns `lens_overlay.funnel`).
+
+### 5. Additions from L-API (CCR #6, #7, 2026-12-04)
+- Two-group binary `power` and `mde_pp` may be null (sparse cells fall back to Fisher's exact test).
+- `interpretation.details.statistics` is a free-form map; its keys depend on the request (for example `auc` instead of `r2` for logit fits, `shift_ms` only when a latency shift is found). The frontend shows whatever keys arrive.
+- **Lens on small cohorts:** when a chart's lens overlay can't be computed (campaigns: fewer than two campaigns; AOV: fewer than 3 orders in a quarter, or no promo comparison), the response still carries `data` and simply omits `lens_overlay`. It is not an error; Traditional data must never disappear when the lens is switched on.
+- KPI `delta_pct` with a zero previous value: deferred (stays 0 for now; tracked for Wave 3/4).
