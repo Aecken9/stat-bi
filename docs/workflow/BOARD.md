@@ -30,7 +30,7 @@ on the W2 lanes already running on it.
 | L-FE-SHELL | W1 | G / Neon | `frontend/src/components/{HeaderBar,KpiStrip,DashboardGrid,SqlDrawer}*`, `frontend/src/App.tsx`, `frontend/src/state/**`, `frontend/package.json`, `frontend/package-lock.json`, `docs/img/w1-*.png` | L-SCAFFOLD | `briefs/W1-L-FE-SHELL.md` | done |
 | L-API | W2 | C / Sonnet | `backend/app/main.py`, `backend/app/routers/**`, `backend/app/services/blindspots.py`, `backend/tests/test_api_*.py`, additions to `backend/tests/conftest.py` | L-BIQ, L-STATS | `briefs/W2-L-API.md` | doing |
 | L-BIQ | W2 | G / Neon | `backend/app/services/bi_queries.py`, `sql/03_audit_queries.sql`, `backend/tests/test_bi_queries.py`, additive changes to `sql/02_semantic_views.sql` | L-DATA | `briefs/W2-L-BIQ.md` | done |
-| L-FE-LENS | W2 | G / Neon | `frontend/src/components/lens/**`, `frontend/src/charts/**`, `frontend/src/components/{DashboardGrid,KpiStrip}.tsx`, `docs/img/w2-lens-*.png` | L-FE-SHELL | `briefs/W2-L-FE-LENS.md` | review |
+| L-FE-LENS | W2 | G / Neon | `frontend/src/components/lens/**`, `frontend/src/charts/**`, `frontend/src/components/{DashboardGrid,KpiStrip}.tsx`, `docs/img/w2-lens-*.png` | L-FE-SHELL | `briefs/W2-L-FE-LENS.md` | done |
 | L-FE-LAB | W2 | G / Neon | `frontend/src/components/StatLab/**`, `frontend/src/App.tsx`, `frontend/src/state/**`, `docs/img/w2-lab-*.png` | L-FE-SHELL | `briefs/W2-L-FE-LAB.md` | done |
 | L-CSV | W3 | C / Sonnet | `backend/app/services/profiler.py`, `backend/app/routers/datasets.py`, `frontend/src/components/CsvUploadModal.tsx` | L-API | write at W2 gate | todo |
 | L-TOUR | W3 | G / Hydrogen | `frontend/src/components/GuidedTour.tsx`, `frontend/src/tour/**` | L-FE-LENS, L-FE-LAB | write at W2 gate | todo |
@@ -317,3 +317,8 @@ on the W2 lanes already running on it.
   - **NITs (all 5):** `"incl. N wholesale"` counts excluded wholesale orders only; mirage callout gated on the same condition as its highlight trace; Promo hover uses `formatSignedUsd` (`+$5.56`, `−$29.87`); Trend uses `"95% CI"` rather than `"Wilson"`; funnel arrays sorted ascending by `n`.
 - Open questions / follow-ups:
   - Once `L-API` merges, verify all 4 charts against the live `:8000` API with `VITE_USE_MOCKS` unset, including filtered cohorts where `campaign.roi` is `null` and non-Q2/Q3 date ranges.
+
+### Orchestrator notes after L-FE-LENS merged — 2026-12-04
+- PR #12 merged after one fix pass and a rebase (Claude review: no blockers; browser re-check passed).
+- L-POLISH backlog: promo effect axis reads "$−40" (should be "−$40"); the "A few wholesale orders drive the AOV surge" callout stays while outliers are excluded.
+- W2 remaining: L-API. Then the W2 gate (every endpoint live; UI on the real API).
