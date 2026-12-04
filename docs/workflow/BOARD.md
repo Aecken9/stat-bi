@@ -467,3 +467,30 @@ Paused at the user's request: the Gemini quota is used up. Resume order is below
   - Weekly West latency now reads week 08-17, not 08-10 (which holds only part of the new level)
   - Detection is unchanged, so a step in the last few days is still not accepted. Existing engine behaviour seen on synthetic data: after cutting off an edge break it can accept a 1–2% shift elsewhere
   - Cross-provider (Gemini) review of the PR is still due
+
+### L-DOCS — 2026-12-04 — Gemini 4 Hydrogen (Antigravity)
+- Delivered:
+  - `README.md`: portfolio pitch, "What Traditional BI Misses" 6-trap table with live-verified numbers, Traditional vs. Statistical Lens & Stat Lab screenshots, Wave 4 placeholder for Guided Tour & BYO CSV screenshots, Quick Start (including Windows `python -m uvicorn` note), Mermaid architecture summary, tech stack, project structure, and "How It Was Built" section linking `docs/workflow/WORKFLOW.md` and `docs/workflow/BOARD.md#handoff-log`.
+  - `docs/methodology.md`: formulas, assumptions, test-selection rules, and exact `backend/app/services/` references for two-proportion z / Welch / Mann-Whitney + Fisher exact, Wilson & Newcombe CIs, seeded bootstrap CIs, power/MDE, BH-FDR, Beta-Binomial EB shrinkage & funnel bounds, Kitagawa decomposition, OLS/Logit with HC3 SEs & VIF, STL + block-permutation CUSUM, ETS forecast, skewness/trimming/KDE/Q-Q/IQR outliers, and blindspot/KPI rules.
+  - `docs/architecture.md`: DuckDB → 9 semantic `vw_*` views → `bi_queries.py` → pure statistical engines → FastAPI routers → React/Plotly data flow, Mermaid diagram, `SqlTrace` SQL Inspector flow, determinism (`SEED = 20261203`), and OpenAPI TypeScript codegen.
+  - `docs/img/readme-traditional.png`, `docs/img/readme-statistical-lens.png`, `docs/img/readme-statlab-hypothesis.png`, `docs/img/readme-statlab-regression.png`: captured at 1440 px against live `:8000` (`uv run python -m uvicorn app.main:app`) + `:5173` (`npm run dev`, no mocks).
+- Verified:
+  - `cd backend && uv sync && uv run python -m app.db.seed_novacart`: `Built .../novacart.duckdb in 0.80s`
+  - `cd backend && uv run ruff check .`: `All checks passed!` · `uv run pytest -q`: `406 passed, 1 warning in 69.94s`
+  - `cd frontend && npm ci`: `480 packages, 0 vulnerabilities` · `npm run lint`: clean · `npm run build`: `tsc -b && vite build` green (`89 modules transformed`)
+  - Live API & browser verification: queried `/api/health`, `/api/datasets`, `/api/dashboard/{kpis,blindspots,chart/channel,chart/campaigns,chart/aov}`, and `/api/statlab/{hypothesis,regression,timeseries,distribution}` on `:8000` with default filters; verified 0 `[role="alert"]` banners and all Plotly charts rendered in Chromium preview; verified all relative markdown links resolve (`MISSING LINKS: []`).
+- Measured (live API at `http://127.0.0.1:8000`, default filters on seeded `novacart.duckdb`):
+  - T1: Oct `600/4,620` (`12.99%`) → Nov `550/4,480` (`12.28%`), relative drop `−5.47%` (`−0.71 pp`, `95% CI [−2.10, +0.63] pp`), `z = −1.019`, `p = 0.308`, power `17.5%`, MDE `1.91 pp`
+  - T2: Q2 `13.06%` → Q3 `12.67%` (`−0.39 pp`), spend `$12,975` → `$15,709`, Paid Social share `+13.9 pp` (`11.8% → 25.6%`), Kitagawa rate `+0.59 pp`, mix `−0.98 pp`
+  - T3: *Alumni Pilot* `4/18` (`22.2%`, rank #1) → EB shrunk `14.2%` (rank #7 of 18; `α = 30.47, β = 193.93`, pooled `13.85%`); `0/18` significant after BH-FDR (`min q = 0.265`)
+  - T4: Q2 mean `$127.77` / median `$93.30` → Q3 mean `$150.31` (`+17.65%`) / median `$89.60` (`−3.97%`), `6` wholesale orders (`$6,622`–`$12,600`), `γ₁ = 18.37`, excl. top 1% `−3.29%`, excl. wholesale `−5.54%`
+  - T5: `SAVE20` LTV `$649.99` vs. `$174.77`; naive `net_margin` `+$6.47` (`p = 0.00039`), adjusted `−$41.41` (`95% CI [−$49.78, −$33.05]`, `p = 3.74e-22`, `HC3`, `n = 7,634`, `max VIF = 3.49`); promo share VIP `64.4%` vs. Standard `6.0%`
+  - T6: mobile latency step `2026-08-12`, `+170.4 ms` (`+20.8%`), `p = 0.001`
+- Deviations from brief / new deps: none (no new dependencies; T3 preview Chromium used for live screenshots since Playwright MCP is not configured in this harness).
+- Open questions / follow-ups:
+  - Wave 4 / `L-POLISH`: replace the Guided Tour and BYO CSV placeholder section in `README.md` with screenshots once `L-TOUR` and `L-CSV-UI` merge.
+- Fix pass (2026-12-04, Claude / Sonnet 5.5; Claude review of PR #14: LGTM, 4 SHOULD, 6 NIT; rebased on 0092841):
+  - SHOULD: upload described as loader only, the route as a stub (also the overview and Stat Lab options stubs in `architecture.md`); Shapiro-Wilk rule says either group; the chi-square no longer claims to check exchangeability; tour/CSV placeholder reworded, marked upcoming
+  - NIT: BH section cites `modeling.eb_beta_binomial_shrink` (`modeling.py:800-803`); "independent resamples"; trim flag is 5% trim vs plain mean; T1 leads with the MDE and says "observed power"; T6 `p ≤ 0.001` (permutation floor); project root `stat-bi/`
+  - Also: the "BYO CSV column names" line in `methodology.md` now calls the upload upcoming
+  - Verified: `uv run ruff check .` clean · `uv run pytest -q`: 406 passed, 1 warning · `npm run lint` clean, `npm run build` ok · no missing relative links in the three docs · API (TestClient, reseeded database): T1 p 0.308, observed power 17.5%, MDE 1.91 pp; T6 2026-08-12, p 0.001. Screenshots unchanged
