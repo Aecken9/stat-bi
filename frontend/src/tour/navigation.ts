@@ -92,17 +92,21 @@ export function useTourPosition() {
  * Put the app into `target` without adding a history entry (the tour has already
  * added one). `openStatLabWithPreset` and `setActiveNav` would push a second
  * entry, so a view change writes the URL and calls `hydrateFromUrl` instead.
+ * The Stat Lab is always re-hydrated: its new preset object makes the module run
+ * the preset again, replacing any model the user has fitted since.
  */
 export function applyAppState(target: UrlSyncedState): void {
   const store = useDashboardStore.getState();
   const wanted = parseStateFromSearch(serializeStateToSearch(target));
   const wantedKey = serializeStateToSearch(wanted);
-  if (serializeStateToSearch(store) === wantedKey) return;
+  if (wanted.activeNav !== 'statlab') {
+    if (serializeStateToSearch(store) === wantedKey) return;
 
-  // A lens-only change keeps the filters object, so the app refetches less.
-  if (serializeStateToSearch({ ...store, lens: wanted.lens }) === wantedKey) {
-    store.setLens(wanted.lens);
-    return;
+    // A lens-only change keeps the filters object, so the app refetches less.
+    if (serializeStateToSearch({ ...store, lens: wanted.lens }) === wantedKey) {
+      store.setLens(wanted.lens);
+      return;
+    }
   }
 
   const search = serializeStateToSearch(wanted, window.location.search);

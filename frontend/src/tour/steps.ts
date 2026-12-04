@@ -31,6 +31,8 @@ export interface TourStep {
   body: (audit: TourAudit) => string;
   probe: (lens: Lens) => StepProbe;
   controls?: () => StepControl[];
+  /** True once the user has switched to something that hides the target. */
+  hasLeft?: () => boolean;
 }
 
 const NOT_MOUNTED: StepProbe = { status: 'loading', candidates: [] };
@@ -152,6 +154,10 @@ function regressionControls(): StepControl[] {
   );
 }
 
+function hasLeftRegressionTab(): boolean {
+  return regressionControls().some((tab) => !tab.isOn);
+}
+
 export const TOUR_STEPS: readonly TourStep[] = [
   {
     id: 'phantom-crisis',
@@ -173,7 +179,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
   {
     id: 'small-sample-mirage',
     title: 'Small-sample mirage: shrinkage and funnel',
-    cue: 'Campaigns in Funnel Plot view. Switch to EB Shrinkage to see the rank changes.',
+    cue: 'Campaigns card: Funnel Plot shows the limits, EB Shrinkage the rank changes.',
     view: 'dashboard',
     requiredLens: 'statistical',
     body: smallSampleBody,
@@ -183,7 +189,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
   {
     id: 'whale-skew',
     title: 'Whale skew: a few orders move the average',
-    cue: '“Exclude Top 1% Outliers” is on. Flip the switch to compare.',
+    cue: 'Order value card: flip “Exclude Top 1% Outliers” to compare.',
     view: 'dashboard',
     requiredLens: 'statistical',
     body: whaleSkewBody,
@@ -198,5 +204,6 @@ export const TOUR_STEPS: readonly TourStep[] = [
     body: confoundingBody,
     probe: probeForestPlot,
     controls: regressionControls,
+    hasLeft: hasLeftRegressionTab,
   },
 ];

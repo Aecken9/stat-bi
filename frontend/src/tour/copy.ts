@@ -34,9 +34,9 @@ export function phantomCrisisBody(audit: TourAudit): string {
   const drop = delta === null ? 'down' : `down ${Math.abs(delta).toFixed(1)}%`;
   const verdict =
     p === null
-      ? 'a gap this size is within what chance produces'
-      : `at p = ${p.toFixed(2)}, a gap this size is common by chance`;
-  return `Traditional BI shows conversion ${drop} month over month and paints it red. The Statistical Lens adds a 95% interval and a significance badge: ${verdict}, so it is no evidence of a real decline.`;
+      ? 'the drop cannot be told apart from chance'
+      : `with no real change, a gap at least this large would still appear about ${Math.round(p * 100)}% of the time (p = ${p.toFixed(2)}), so the data cannot tell it apart from noise`;
+  return `Traditional BI shows conversion ${drop} month over month and paints it red. The Statistical Lens adds a 95% interval and a significance badge: ${verdict}.`;
 }
 
 export function simpsonBody(audit: TourAudit): string {
@@ -68,7 +68,7 @@ export function smallSampleBody(audit: TourAudit): string {
   const verdict =
     tested === null || significant === null
       ? 'The funnel plot sets each campaign against the limits expected for its sample size.'
-      : `After Benjamini–Hochberg correction, ${significant} of ${tested} campaigns are significant.`;
+      : `After Benjamini–Hochberg correction, ${significant} of ${tested} campaigns differ significantly from the pooled rate.`;
   return `${name} tops the raw leaderboard on ${sample}${rate}. Empirical Bayes shrinkage pulls it ${target}${place}. ${verdict}`;
 }
 
@@ -81,10 +81,15 @@ export function whaleSkewBody(audit: TourAudit): string {
     mean === null || median === null
       ? 'Mean order value surges in Q3 while the median falls.'
       : `From Q2 to Q3 mean order value moved ${signed(mean, 1)}% while the median moved ${signed(median, 1)}%.`;
-  const cause = `${wholesale ?? 'A few'} wholesale orders stretch the right tail.`;
+  const cause =
+    wholesale === 1
+      ? '1 wholesale order stretches the right tail.'
+      : wholesale === 0
+        ? 'A few very large orders stretch the right tail.'
+        : `${wholesale ?? 'A few'} wholesale orders stretch the right tail.`;
   const effect =
     trimmed === null
-      ? 'Without the top 1% of orders, the surge in the mean disappears.'
+      ? 'Without the top 1% of orders, most of the surge in the mean goes away.'
       : `Without the top 1% of orders, the mean moves ${signed(trimmed, 1)}% instead.`;
   return `${headline} ${cause} ${effect}`;
 }
