@@ -103,6 +103,8 @@ def test_t3_the_top_campaign_is_a_small_sample(api_client, spots):
     small = spots["small_sample"]["evidence"]
     assert small["campaign"] == "Alumni Pilot"
     assert (small["n_sessions"], small["shrunk_rank"]) == (18, 7)
+    assert spots["multiple_testing"]["title"] == "No campaign survives multiple-testing correction"
+    assert "22.2% on 18 sessions" in spots["multiple_testing"]["summary"]
     many = spots["multiple_testing"]["evidence"]
     assert (many["campaigns_tested"], many["significant_after_bh"]) == (18, 0)
     assert many["min_q_value"] == pytest.approx(0.2647, abs=1e-4)
@@ -197,6 +199,32 @@ def test_a_range_that_starts_near_the_step_still_dates_it(api_client, date_from)
     body = {"filters": NOVACART | {"date_from": date_from}, "lens": "statistical"}
     trend = post(api_client, "/api/dashboard/chart/trend", body)
     assert [c["date"] for c in trend["lens_overlay"]["changepoints"]] == ["2026-08-12"]
+
+
+@pytest.mark.parametrize(
+    "filters", [{"date_to": "2026-08-21"}, {"tiers": ["VIP"], "date_to": "2026-08-31"}]
+)
+def test_a_step_dated_before_it_shows_is_not_reported(api_client, filters):
+    # The engine dates both 2026-08-01, eleven days early.
+    assert "changepoint" not in audit(api_client, **filters)
+    body = {"filters": NOVACART | filters, "lens": "statistical"}
+    assert (
+        post(api_client, "/api/dashboard/chart/trend", body)["lens_overlay"]["changepoints"] == []
+    )
+
+
+@pytest.mark.parametrize("date_to", ["2026-08-26", "2026-08-31", "2026-09-30"])
+def test_a_range_that_ends_after_the_step_dates_it(api_client, date_to):
+    assert audit(api_client, date_to=date_to)["changepoint"]["evidence"]["date"] == "2026-08-12"
+
+
+def test_noise_is_not_claimed_when_the_interval_excludes_zero(api_client):
+    # 14/82 to 5/75: Fisher's p is 0.053, the interval of the change -20 to -0.4 points.
+    assert "phantom_crisis" not in audit(api_client, regions=["Southeast"], devices=["tablet"])
+
+
+def test_barely_spread_shrunk_rates_are_not_ranked(api_client):
+    assert "small_sample" not in audit(api_client, tiers=["Plus"], devices=["mobile"])
 
 
 def test_a_step_before_the_range_is_not_reported(api_client):
@@ -325,7 +353,10 @@ def test_campaign_rules_need_a_tiny_leader_and_no_survivor():
     spot = b.small_sample(noisy, NOVACART)
     assert spot["evidence"]["campaign"] == "C6"
     assert spot["summary"].startswith("C6 leads on 15 sessions.")
-    assert b.multiple_testing(noisy, NOVACART)["evidence"]["campaigns_tested"] == 6
+    many = b.multiple_testing(noisy, NOVACART)
+    assert many["evidence"]["campaigns_tested"] == 6
+    assert many["title"] == "No campaign stands out from the pooled rate"
+    assert "26.7% on 15 sessions" in many["summary"]
     real = campaigns([500, 500, 500, 500, 500, 500], [50, 55, 45, 52, 48, 150])
     assert b.small_sample(real, NOVACART) is None  # the leader is large
     assert b.multiple_testing(real, NOVACART) is None  # and it survives correction

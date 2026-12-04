@@ -37,7 +37,7 @@ ALPHA = 0.05
 MIN_N = 30  # smallest cell any rule will draw a conclusion from (API.md: n < 30 is too little)
 PHANTOM_MIN_DROP_PCT = 3.0  # a smaller month-on-month fall would not alarm anyone
 SMALL_CAMPAIGN_N = MIN_N  # a leader below this many sessions is a small sample
-SHRUNK_SPREAD_MIN_PP = 0.1  # shrunk rates closer together than this carry no ranking
+SHRUNK_SPREAD_MIN_PP = 0.5  # shrunk rates closer together than this carry no ranking
 MIN_CAMPAIGNS = 5  # fewer campaigns of MIN_N sessions is not a multiple-testing problem
 APPARENT_WINNER_RATIO = 1.2  # some campaign must look at least 20% better than the pool
 WHALE_MIN_MEAN_RISE_PCT = 10.0  # a surge worth celebrating
@@ -45,6 +45,8 @@ WHALE_MIN_SKEW = 3.0  # DATA_SPEC T4's definition of a whale tail
 WHALE_TOP_SHARE = 0.01  # "a few orders": those above the 99th percentile ...
 WHALE_EXPLAINS = 0.5  # ... without which the rise shrinks to less than this share of itself
 CHANGEPOINT_MIN_SHIFT_PCT = 10.0  # latency steps below this are not worth a card
+STEP_CHECK_DAYS = 7  # a dated latency step must already show in the days that follow ...
+STEP_CHECK_SHARE = 0.5  # ... by at least this share of its size
 
 PROMO_CODE = "SAVE20"
 PAID_SOCIAL = "Paid Social"
@@ -185,8 +187,9 @@ def promo_models(orders: pd.DataFrame) -> ModelComparison:
 class LatencyShift:
     """An accepted level shift in one device's daily checkout latency.
 
-    `shift_pct` is relative to the seasonally adjusted mean since the previous shift (or the start
-    of the series), as the time-series engine computes it.
+    `shift_pct` is relative to the seasonally adjusted mean before the shift. For the largest
+    shift it is the time-series engine's own figure; for others the mean runs from the previous
+    shift or the start of the series, which differs only if the engine cut off an end.
     """
 
     device: str
@@ -210,7 +213,10 @@ def latency_shifts(
     whose series is too short or too gappy to decompose contribute nothing.
 
     The shifts are those the Stat Lab's `analyze_timeseries` finds on daily data (STL, then CUSUM
-    on the seasonally adjusted series), without the forecast it also fits.
+    on the seasonally adjusted series), without the forecast it also fits, less any whose date the
+    data do not bear out: the first STEP_CHECK_DAYS from that date must already average at least
+    STEP_CHECK_SHARE of the step above (or below) the level before it. This drops steps the engine
+    dates well too early, as it can when a range ends soon after a step or a cohort is small.
     """
     period, _, block, min_segment = FREQUENCIES["D"]
     found = []
@@ -225,25 +231,32 @@ def latency_shifts(
             if len(stl.points) < 2 * min_segment:
                 continue
             level = stl.deseasonalized
-            shifts = cusum_changepoints(
+            result = cusum_changepoints(
                 stl.resid, level=level, block_length=block, min_segment=min_segment
-            ).changepoints
+            )
         except InsufficientDataError:
             continue
+        shifts, main = result.changepoints, result.interpretation.details.statistics
         previous = level.index[0]
         for i, shift in enumerate(shifts):
             at = pd.Timestamp(shift.date)
             before = float(level[(level.index >= previous) & (level.index < at)].mean())
             previous = at
-            if not before > 0 or (since is not None and shift.date < since):
+            if not before > 0 or shift.magnitude == 0 or (since is not None and shift.date < since):
                 continue
+            first_days = float(level[level.index >= at].iloc[:STEP_CHECK_DAYS].mean())
+            if (first_days - before) / shift.magnitude < STEP_CHECK_SHARE:
+                continue
+            relative = 100 * shift.magnitude / before
+            if shift.magnitude == main.get("shift"):
+                relative = main["shift_pct"]
             recovered = any(later.magnitude <= -0.5 * shift.magnitude for later in shifts[i + 1 :])
             found.append(
                 LatencyShift(
                     str(device),
                     shift.date,
                     shift.magnitude,
-                    100 * shift.magnitude / before,
+                    relative,
                     shift.p_value,
                     recovered,
                 )
@@ -274,7 +287,8 @@ def phantom_crisis(
     """Conversion fell by a visible amount that a two-proportion test cannot tell from noise.
 
     `monthly` is a `get_monthly_kpis` frame. Needs both months with at least MIN_N sessions, a
-    relative drop of at least PHANTOM_MIN_DROP_PCT and p >= ALPHA.
+    relative drop of at least PHANTOM_MIN_DROP_PCT, p >= ALPHA and an interval for the change that
+    includes zero (near ALPHA the exact test and the interval can disagree).
     """
     if months is None or monthly.empty:
         return None
@@ -291,6 +305,8 @@ def phantom_crisis(
     )
     delta = test.relative_lift_pct
     if delta is None or delta > -PHANTOM_MIN_DROP_PCT or test.p_value < ALPHA:
+        return None
+    if not test.ci_low <= 0 <= test.ci_high:
         return None
     chance = (
         "almost every time"
@@ -449,20 +465,27 @@ def multiple_testing(campaigns: pd.DataFrame, filters: Mapping[str, Any]) -> dic
     if campaigns.empty or int((campaigns["sessions"] >= MIN_N).sum()) < MIN_CAMPAIGNS:
         return None
     result = campaign_shrinkage(campaigns)
-    best = max(row.raw_pct for row in result.rows)
+    leader = max(result.rows, key=lambda row: row.raw_pct)
+    best = leader.raw_pct
     if result.n_significant or best < APPARENT_WINNER_RATIO * result.pooled_rate_pct:
         return None
+    if min(row.p_value for row in result.rows) < ALPHA:
+        title = "No campaign survives multiple-testing correction"
+        verdict = "after Benjamini-Hochberg correction"
+    else:
+        title = "No campaign stands out from the pooled rate"
+        verdict = "even before correcting for the number of comparisons"
     return {
         "id": "bs-multiple-testing",
         "kind": "multiple_testing",
         "severity": "info",
         "target": "campaigns",
-        "title": "No campaign survives multiple-testing correction",
+        "title": title,
         "summary": (
             f"{len(result.rows)} campaigns are compared at once and the highest rate "
-            f"({best:.1f}% against {result.pooled_rate_pct:.1f}% pooled) looks like a winner. "
-            "No single campaign can be told apart from the pooled rate after Benjamini-Hochberg "
-            "correction."
+            f"({best:.1f}% on {_count(leader.trials, 'session')}, against "
+            f"{result.pooled_rate_pct:.1f}% pooled) looks like a winner. No single campaign can "
+            f"be told apart from the pooled rate {verdict}."
         ),
         "evidence": {
             "campaigns_tested": len(result.rows),
