@@ -45,8 +45,6 @@ WHALE_MIN_SKEW = 3.0  # DATA_SPEC T4's definition of a whale tail
 WHALE_TOP_SHARE = 0.01  # "a few orders": those above the 99th percentile ...
 WHALE_EXPLAINS = 0.5  # ... without which the rise shrinks to less than this share of itself
 CHANGEPOINT_MIN_SHIFT_PCT = 10.0  # latency steps below this are not worth a card
-STEP_CHECK_DAYS = 7  # a dated latency step must already show in the days that follow ...
-STEP_CHECK_SHARE = 0.5  # ... by at least this share of its size
 
 PROMO_CODE = "SAVE20"
 PAID_SOCIAL = "Paid Social"
@@ -213,10 +211,8 @@ def latency_shifts(
     whose series is too short or too gappy to decompose contribute nothing.
 
     The shifts are those the Stat Lab's `analyze_timeseries` finds on daily data (STL, then CUSUM
-    on the seasonally adjusted series), without the forecast it also fits, less any whose date the
-    data do not bear out: the first STEP_CHECK_DAYS from that date must already average at least
-    STEP_CHECK_SHARE of the step above (or below) the level before it. This drops steps the engine
-    dates well too early, as it can when a range ends soon after a step or a cohort is small.
+    on the seasonally adjusted series, then least-squares dating), without the forecast it also
+    fits.
     """
     period, _, block, min_segment = FREQUENCIES["D"]
     found = []
@@ -243,9 +239,6 @@ def latency_shifts(
             before = float(level[(level.index >= previous) & (level.index < at)].mean())
             previous = at
             if not before > 0 or shift.magnitude == 0 or (since is not None and shift.date < since):
-                continue
-            first_days = float(level[level.index >= at].iloc[:STEP_CHECK_DAYS].mean())
-            if (first_days - before) / shift.magnitude < STEP_CHECK_SHARE:
                 continue
             relative = 100 * shift.magnitude / before
             if shift.magnitude == main.get("shift"):

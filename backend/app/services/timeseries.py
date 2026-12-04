@@ -27,6 +27,9 @@ SEASONAL_ALPHA = 0.01
 MAX_AUTOCORRELATION = 0.5
 EDGE_ALPHA = 0.05  # a break too close to an end is only ever reported as "possible"
 TRIM_ALPHA = 0.2  # a pinned peak this unusual is cut off, so it cannot hide interior shifts
+DATING_MARGIN = 3  # fewest periods a re-dated shift leaves between itself and an end or shift
+DATING_REACH = 2  # farthest a shift is re-dated from its CUSUM split, in minimum segments
+DATING_ROUNDS = 10  # most passes of re-dating over the changepoints; they settle well before
 # Per frequency: STL period, forecast season (1 = none), CUSUM block and minimum segment.
 FREQUENCIES = {"D": (7, 7, 7, 14), "W": (4, 1, 4, 6)}
 
@@ -288,6 +291,45 @@ def _step_beats_line(values: np.ndarray, split: int) -> bool:
     return bool(step < line)
 
 
+def _redate(
+    values: np.ndarray, splits: list[int], low: int, high: int, margin: int, reach: int
+) -> list[int]:
+    """Least-squares dates for accepted changepoints within values[low:high].
+
+    One changepoint at a time, with the others held fixed, moves to the split k of the segment
+    between its neighbours that leaves the least squared error around two means, at least
+    `margin` periods from both neighbours and at most `reach` periods from its detected split.
+    With S_k the CUSUM of that segment of n values, the error is SST - S_k^2 n / (k (n - k)) and
+    the step is -S_k n / (k (n - k)); only splits that step in the direction of the detected
+    shift count. Rounds repeat until nothing moves.
+    """
+    dates = list(splits)
+    bounds = [low, *dates, high]
+    directions = [
+        np.sign(values[at : bounds[i + 2]].mean() - values[bounds[i] : at].mean())
+        for i, at in enumerate(dates)
+    ]
+    for _ in range(DATING_ROUNDS):
+        previous = list(dates)
+        for i, at in enumerate(dates):
+            start = dates[i - 1] if i else low
+            stop = dates[i + 1] if i + 1 < len(dates) else high
+            segment = values[start:stop]
+            sizes = np.arange(margin, segment.size - margin + 1)
+            sizes = sizes[np.abs(start + sizes - splits[i]) <= reach]
+            path = _cusum(segment)[sizes - 1]
+            gain = path**2 * segment.size / (sizes * (segment.size - sizes))
+            gain[np.sign(-path) != directions[i]] = -np.inf
+            if gain.size and np.isfinite(gain.max()):
+                best = start + int(sizes[np.argmax(gain)])
+                held = np.flatnonzero(start + sizes == at)
+                if not held.size or gain.max() > gain[held[0]] * (1 + 1e-12):
+                    dates[i] = best
+        if dates == previous:
+            break
+    return dates
+
+
 def cusum_changepoints(
     resid: pd.Series,
     *,
@@ -314,6 +356,15 @@ def cusum_changepoints(
     between neighbouring changepoints. A suspected break at either end of the series is cut off
     and the rest searched again. Without `level`, residual input can locate a step
     (`peak_date`) but cannot be used to accept or reject it; use `analyze_timeseries`.
+
+    The CUSUM splits decide which shifts are accepted, and their p-values. Each accepted shift
+    is then re-dated by least squares between its neighbours (`_redate`). The CUSUM split has to
+    stay `min_segment` from the ends of its segment and |S_k| favours its middle, so it can fall
+    days or weeks from a step near either end. A re-dated shift may come within DATING_MARGIN
+    periods of an end or of another shift, but stays within DATING_REACH minimum segments of its
+    CUSUM split: farther off, the better fit is usually another feature of the series, which was
+    not the one tested. Magnitudes refer to the final dates, p-values to the CUSUM splits. For a
+    weak step near the middle of a noisy series, the CUSUM split is on average slightly closer.
     """
     if not 0 < alpha < 1:
         raise ValueError("alpha must be strictly between 0 and 1")
@@ -389,7 +440,11 @@ def cusum_changepoints(
                     high = start + free
                     queue.append((start, high))
 
-    edges = [low, *sorted(found), high]
+    accepted = sorted(found)
+    margin, reach = min(DATING_MARGIN, min_segment), DATING_REACH * min_segment
+    dates = _redate(values, accepted, low, high, margin, reach)
+    p_values = {new: found[old] for old, new in zip(accepted, dates, strict=True)}
+    edges = [low, *dates, high]
     changepoints = []
     shifts_pct = []
     for i, at in enumerate(edges[1:-1], start=1):
@@ -397,7 +452,7 @@ def cusum_changepoints(
         after = values[at : edges[i + 1]].mean()
         changepoints.append(
             Changepoint(
-                date=data.index[at].date(), magnitude=float(after - before), p_value=found[at]
+                date=data.index[at].date(), magnitude=float(after - before), p_value=p_values[at]
             )
         )
         shifts_pct.append(None if before == 0 else float(100 * (after - before) / abs(before)))
@@ -493,7 +548,10 @@ def cusum_changepoints(
         ],
         notes=(
             f"{n_perm} seeded permutations of {block_length}-period blocks; acceptance needs "
-            f"p <= {alpha:g} and a shift of at least {min_shift_sd:g} noise standard deviations."
+            f"p <= {alpha:g} and a shift of at least {min_shift_sd:g} noise standard deviations. "
+            "Accepted shifts are then dated by least squares between their neighbours, within "
+            f"{DATING_REACH * min_segment} periods of the split that was tested; "
+            "p-values refer to that split."
             + ("" if level is not None else " Shift sizes refer to the series supplied.")
         ),
     )
