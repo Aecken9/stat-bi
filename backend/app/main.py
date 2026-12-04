@@ -1,7 +1,7 @@
 """StatLens BI API: the FastAPI app, CORS and the contract's error shape.
 
-The routes live in `app.routers`; they answer from NovaCart through `services.bi_queries` and the
-statistical engines. Only the CSV upload is still a stub (L-CSV, Wave 3).
+The routes live in `app.routers`; they answer from NovaCart (`services.bi_queries`) and from
+uploaded CSVs (`services.upload_queries`) through the statistical engines.
 """
 
 from typing import Any
@@ -17,6 +17,8 @@ from starlette.exceptions import HTTPException
 from app.routers import dashboard, datasets, health, statlab
 from app.routers.common import DatasetNotFoundError
 from app.routers.datasets import MOCKS_DIR, UPLOAD_PATH
+from app.routers.limits import UploadSizeLimit
+from app.routers.registry import UploadRejected
 from app.schemas import ErrorCode, ErrorDetail, ErrorResponse
 from app.services import InsufficientDataError
 
@@ -32,6 +34,7 @@ app = FastAPI(
         "5XX": {"model": ErrorResponse, "description": "Server error"},
     },
 )
+app.add_middleware(UploadSizeLimit, path=UPLOAD_PATH)  # inside CORS, so a 413 keeps its headers
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173"],
@@ -59,10 +62,15 @@ async def request_validation_error(request: Request, exc: RequestValidationError
 
 @app.exception_handler(HTTPException)
 async def http_error(request: Request, exc: HTTPException) -> Response:
-    # A multipart body that can't be parsed fails before validation, as a bare 400.
-    if request.url.path == UPLOAD_PATH and exc.status_code == 400:
-        return _error(400, "upload_invalid", str(exc.detail))
+    # A multipart body that can't be parsed, or is too large, fails before validation.
+    if request.url.path == UPLOAD_PATH and exc.status_code in (400, 413):
+        return _error(exc.status_code, "upload_invalid", str(exc.detail))
     return await http_exception_handler(request, exc)
+
+
+@app.exception_handler(UploadRejected)
+async def upload_rejected(request: Request, exc: UploadRejected) -> JSONResponse:
+    return _error(exc.status, "upload_invalid", str(exc))
 
 
 @app.exception_handler(DatasetNotFoundError)

@@ -11,8 +11,10 @@ import pandas as pd
 from fastapi import Depends
 
 from app.db.database import NOVACART_DATASET, db_session
+from app.routers import registry
 from app.schemas import Filters, Interpretation
 from app.services import bi_queries
+from app.services.profiler import TableProfile
 
 # The logit and ETS fits run under `warnings.catch_warnings`, which is not thread-safe.
 MODEL_LOCK = threading.RLock()
@@ -25,6 +27,10 @@ class DatasetNotFoundError(LookupError):
     """The requested dataset is not served (API error code `dataset_not_found`)."""
 
 
+def _not_found(dataset: str) -> DatasetNotFoundError:
+    return DatasetNotFoundError(f"Dataset {dataset[:64]!r} was not found.")
+
+
 class RequestDb:
     """At most one read-only connection for a request, opened once the dataset id is known."""
 
@@ -32,16 +38,31 @@ class RequestDb:
         self._stack = stack
         self._conn: duckdb.DuckDBPyConnection | None = None
 
-    def open(self, dataset: str) -> duckdb.DuckDBPyConnection:
-        """Connect to `dataset`. Wave 2 serves only NovaCart; uploads arrive with L-CSV."""
-        if dataset != NOVACART_DATASET:
-            raise DatasetNotFoundError(f"Dataset {dataset[:64]!r} was not found.")
+    def _connect(self, dataset: str) -> duckdb.DuckDBPyConnection:
         if self._conn is None:
             try:
                 self._conn = self._stack.enter_context(db_session(dataset))
             except FileNotFoundError as error:  # its message holds a server path
                 raise DatasetNotFoundError(f"Dataset {dataset!r} has not been built.") from error
         return self._conn
+
+    def open(self, dataset: str) -> duckdb.DuckDBPyConnection:
+        """Connect to NovaCart, for the routes that only it can answer (the dashboard)."""
+        if dataset != NOVACART_DATASET:
+            if registry.find(dataset) is None:
+                raise _not_found(dataset)
+            raise ValueError(
+                "The dashboard covers only the NovaCart demo; for an uploaded dataset use its "
+                "overview and the Stat Lab."
+            )
+        return self._connect(dataset)
+
+    def open_upload(self, dataset: str) -> tuple[duckdb.DuckDBPyConnection, TableProfile]:
+        """Connect to an uploaded dataset."""
+        upload = registry.find(dataset)
+        if upload is None:
+            raise _not_found(dataset)
+        return self._connect(dataset), upload.profile
 
 
 def request_db() -> Iterator[RequestDb]:
@@ -53,10 +74,14 @@ Db = Annotated[RequestDb, Depends(request_db)]
 
 
 class Queries:
-    """A connection plus the SQL trace of every query run through it."""
+    """A connection plus the SQL trace of every query run through it.
 
-    def __init__(self, conn: duckdb.DuckDBPyConnection) -> None:
+    `upload` is the table's profile when the connection is to an uploaded dataset.
+    """
+
+    def __init__(self, conn: duckdb.DuckDBPyConnection, upload: TableProfile | None = None) -> None:
         self.conn = conn
+        self.upload = upload
         self.sql: list[dict[str, Any]] = []
         self._bounds: tuple[dt.date, dt.date] | None = None
 
@@ -68,7 +93,7 @@ class Queries:
         return self._bounds
 
     def run(self, query: Any, *args: Any, **kwargs: Any) -> pd.DataFrame:
-        """Call a `bi_queries` function, record its trace and return its frame."""
+        """Call a query function, record its trace and return its frame."""
         result = query(self.conn, *args, **kwargs)
         self.sql += [entry for entry in result.trace if entry not in self.sql]
         return result.frame
@@ -93,7 +118,7 @@ def check_input(value: Any) -> None:
 
 
 def open_queries(db: RequestDb, body: Any) -> Queries:
-    """Check a request body (with `filters`) and its dataset, then connect.
+    """Check a request body (with `filters`) and its dataset, then connect to NovaCart.
 
     An inverted date range is a ValueError.
     """
@@ -102,6 +127,16 @@ def open_queries(db: RequestDb, body: Any) -> Queries:
     conn = db.open(filters.dataset)
     bi_queries.build_filter_clause(filters)
     return Queries(conn)
+
+
+def open_lab(db: RequestDb, body: Any) -> Queries:
+    """`open_queries` for the Stat Lab, which also serves uploads."""
+    if body.filters.dataset == NOVACART_DATASET:
+        return open_queries(db, body)
+    check_input(body.model_dump())
+    conn, profile = db.open_upload(body.filters.dataset)
+    bi_queries.build_filter_clause(body.filters)
+    return Queries(conn, profile)
 
 
 def date_range(queries: Queries, filters: Filters) -> tuple[dt.date, dt.date]:
