@@ -41,7 +41,7 @@ GROUP_VALUES = (2, 50)  # distinct values a categorical column needs to group or
 COMPARISON_GROUPS = (3, 20)  # distinct values for the multiple-comparisons check
 TOP_VALUES = 10
 SMALL_N = 30
-MIN_EXPECTED = 5  # 0/1 metrics: expected ones and zeros for the Welch approximation to hold
+MIN_EACH = 5  # 0/1 metrics: ones and zeros each side needs for the Welch approximation
 RELATIVE_SPREAD = 1e-12  # a smaller range, relative to the values, is below double precision
 DESIGN_BUDGET = 2e10  # rows x terms^3, the cost of a regression with its VIFs
 MAX_SAFE_INTEGER = 2**53  # the largest integer a browser holds exactly
@@ -136,12 +136,22 @@ class TableProfile:
         return cls(table=data["table"], n_rows=int(data["n_rows"]), columns=columns)
 
 
+def is_id_name(name: str) -> bool:
+    """`id`, or ending in `_id`, `-id`, ` id` (in any case) or in camel-case `Id` (`orderId`).
+
+    Letters alone do not count: `amount_paid` and `UUID` are not id names.
+    """
+    text = name.strip()
+    lowered = text.lower()
+    return lowered == "id" or lowered.endswith(("_id", "-id", " id")) or text.endswith("Id")
+
+
 def profile_columns(frame: pd.DataFrame, dtypes: Mapping[str, str]) -> list[ColumnProfile]:
     """Give every column of `frame` a role, from its DuckDB type and its values.
 
-    Dates come first; then `id` (a value in every row, all different, and an integer type or a
-    name ending in "id"); then numeric types; everything else is categorical. Missing values are
-    nulls (the query that built the frame turns NaN and infinities into nulls).
+    Dates come first; then `id` (a value in every row, all different, and an id name, see
+    `is_id_name`); then numeric types; everything else is categorical. Missing values are nulls
+    (the query that built the frame turns NaN and infinities into nulls).
     """
     columns = []
     n_rows = len(frame)
@@ -153,12 +163,7 @@ def profile_columns(frame: pd.DataFrame, dtypes: Mapping[str, str]) -> list[Colu
         binary = False
         if is_date_type(dtype):
             role: Role = "date"
-        elif (
-            n_rows > 0
-            and n_missing == 0
-            and n_unique == n_rows
-            and (is_integer_type(dtype) or str(name).strip().lower().endswith("id"))
-        ):
+        elif n_rows > 0 and n_missing == 0 and n_unique == n_rows and is_id_name(str(name)):
             role = "id"
         elif is_numeric_type(dtype):
             role = "numeric"
@@ -722,20 +727,19 @@ def welch_against_rest(frame: pd.DataFrame, metric: str) -> dict[str, float]:
     """Two-sided Welch p-value of each group against all other rows, where Welch holds.
 
     `frame` has `group` and `metric` columns. A comparison is left out when the group or the rest
-    has under 30 values or does not vary, or, for a 0/1 metric, expects under 5 ones or zeros:
+    has under 30 values or does not vary, or, for a 0/1 metric, holds under 5 ones or 5 zeros:
     there the t approximation can report near-certainty from noise.
     """
     rows = frame.dropna(subset=["group", metric])
     groups = rows["group"].astype(str).to_numpy()
     values = rows[metric].to_numpy(dtype=float)
-    rare = 0.0
-    if values.size and np.isin(values, (0.0, 1.0)).all():
-        rare = min(float(values.mean()), 1 - float(values.mean()))
+    zero_one = bool(np.isin(values, (0.0, 1.0)).all())
     p_values = {}
     for name in sorted(set(groups)):
         inside, outside = values[groups == name], values[groups != name]
-        smallest = min(inside.size, outside.size)
-        if smallest < SMALL_N or (rare and smallest * rare < MIN_EXPECTED):
+        if min(inside.size, outside.size) < SMALL_N:
+            continue
+        if zero_one and any(min(s.sum(), s.size - s.sum()) < MIN_EACH for s in (inside, outside)):
             continue
         if any(below_precision(s.min(), s.max()) or np.ptp(s) == 0 for s in (inside, outside)):
             continue

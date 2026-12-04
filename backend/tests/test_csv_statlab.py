@@ -394,7 +394,7 @@ def test_row_numbers_count_the_files_rows_despite_blanks_and_filters(csv_api):
 def test_ids_a_browser_would_round_are_text(csv_api):
     values = [1, 2] * 20 + [500]
     keys = [9007199254740993 + i for i in range(41)]
-    body = distribution(csv_api, to_csv({"k": keys, "v": values}), "v")
+    body = distribution(csv_api, to_csv({"k_id": keys, "v": values}), "v")
     assert body["outliers"] == [{"id": "9007199254741033", "value": 500.0}]
 
 
@@ -457,7 +457,7 @@ def test_a_column_that_reads_like_a_level_is_refused(csv_api):
 
 def test_integer_ids_stay_numbers(csv_api):
     values = [1, 2] * 20 + [500]
-    body = distribution(csv_api, to_csv({"n": range(100, 141), "v": values}), "v")
+    body = distribution(csv_api, to_csv({"n_id": range(100, 141), "v": values}), "v")
     assert body["outliers"] == [{"id": 140, "value": 500.0}]
 
 

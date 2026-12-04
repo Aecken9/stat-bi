@@ -193,9 +193,34 @@ def test_a_tiny_constant_group_cannot_look_certain(csv_api):
     assert check["evidence"]["min_p_value"] > 0.5
 
 
-def test_rare_events_need_enough_expected_ones(csv_api):
-    won = [int(i % 20 == 0) for i in range(240)]  # 5%: a group of 60 expects 3 ones
-    dataset = csv_api.upload(small_groups_table(won, ["a", "b", "c", "d"] * 60))["dataset_id"]
+def zero_one_groups(counts: dict[str, tuple[int, int]]) -> str:
+    """A 0/1 metric from `group: (rows, ones)`."""
+    metric = [int(i < ones) for rows, ones in counts.values() for i in range(rows)]
+    groups = [name for name, (rows, _) in counts.items() for _ in range(rows)]
+    return small_groups_table(metric, groups)
+
+
+@pytest.mark.parametrize(
+    "counts, tested",
+    [
+        # c has 4 ones and d 4 zeros, whatever the pooled rate would lead one to expect
+        ({"a": (100, 50), "b": (100, 40), "c": (100, 4), "d": (100, 96)}, 2),
+        # d expects only about 2 ones at the pooled rate, but holds 6
+        ({"a": (200, 10), "b": (200, 10), "c": (200, 10), "d": (40, 6)}, 4),
+    ],
+)
+def test_a_zero_one_group_needs_five_ones_and_five_zeros(csv_api, counts, tested):
+    dataset = csv_api.upload(zero_one_groups(counts))["dataset_id"]
+    check = of_kind(overview(csv_api, dataset), "multiple_comparisons")["g"]
+    evidence = check["evidence"]
+    assert (evidence["groups_tested"], evidence["groups_skipped"]) == (tested, 4 - tested)
+    assert "groups" not in check["investigate"]["params"]  # a 0/1 metric compares every group
+
+
+def test_the_rest_also_needs_five_ones_and_five_zeros(csv_api):
+    # every one is in group a, so neither a's rest nor any other group can be tested
+    counts = {"a": (60, 12), "b": (60, 0), "c": (60, 0), "d": (60, 0)}
+    dataset = csv_api.upload(zero_one_groups(counts))["dataset_id"]
     assert of_kind(overview(csv_api, dataset), "multiple_comparisons") == {}
 
 

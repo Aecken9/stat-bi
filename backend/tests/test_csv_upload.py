@@ -8,7 +8,7 @@ import pytest
 from app.db.database import db_session
 from app.main import MOCKS_DIR
 from app.routers import registry
-from app.services.profiler import looks_headerless
+from app.services.profiler import is_id_name, looks_headerless
 
 ROLES_CSV = (
     "customer_id,UUID,signup_date,last_seen,score,visits,flag,city,serial,code_id\n"
@@ -41,20 +41,61 @@ def test_upload_profiles_each_column(csv_api):
     columns = {c["name"]: c for c in body["columns"]}
     assert list(columns) == ROLES_CSV.split("\n")[0].split(",")
     assert {name: c["role"] for name, c in columns.items()} == {
-        "customer_id": "id",  # unique and the name ends in "id"
-        "UUID": "numeric",  # ends in "id" but repeats
+        "customer_id": "id",  # unique, with an id name
+        "UUID": "numeric",  # repeats, and not an id name
         "signup_date": "date",
         "last_seen": "date",
         "score": "numeric",
         "visits": "numeric",
         "flag": "numeric",
         "city": "categorical",
-        "serial": "id",  # unique integers
-        "code_id": "numeric",
+        "serial": "numeric",  # unique integers without an id name
+        "code_id": "numeric",  # an id name, but repeats
     }
     assert columns["signup_date"]["dtype"] == "DATE"
     assert columns["last_seen"]["dtype"].startswith("TIMESTAMP")
     assert (columns["city"]["n_unique"], columns["serial"]["n_unique"]) == (2, 40)
+
+
+@pytest.mark.parametrize(
+    "name", ["id", "ID", "order_id", "ORDER_ID", "order-id", "Order ID", "orderId", "SkuId"]
+)
+def test_id_names(name):
+    assert is_id_name(name)
+
+
+@pytest.mark.parametrize(
+    "name", ["amount_paid", "paid", "Paid", "UUID", "ORDERID", "orderid", "id_code", "revenue", ""]
+)
+def test_not_id_names(name):
+    assert not is_id_name(name)
+
+
+def test_only_a_distinct_column_with_an_id_name_is_an_id(csv_api):
+    rows = "".join(f"{i},{100 + i},{200 + i},x{i},{i // 2}\n" for i in range(40))
+    body = csv_api.upload("orderId,revenue,amount_paid,email,shop_id\n" + rows)
+    assert {c["name"]: c["role"] for c in body["columns"]} == {
+        "orderId": "id",
+        "revenue": "numeric",  # all-distinct whole units are still a measure
+        "amount_paid": "numeric",  # ends in the letters "id" only
+        "email": "categorical",  # distinct text without an id name
+        "shop_id": "numeric",  # repeats
+    }
+    overview = csv_api.client.post(
+        f"/api/datasets/{body['dataset_id']}/overview", json={"lens": "traditional"}
+    ).json()
+    assert [c["column"] for c in overview["cards"]] == [
+        "revenue",
+        "amount_paid",
+        "email",
+        "shop_id",
+    ]
+    options = csv_api.client.get(f"/api/statlab/options/{body['dataset_id']}").json()
+    assert options["distribution"]["metrics"] == [
+        "revenue",
+        "amount_paid",
+        "shop_id",
+    ]
 
 
 def test_missing_values_are_counted(csv_api):
@@ -70,9 +111,9 @@ def test_an_id_needs_a_value_in_every_row(csv_api):
 
 def test_large_integer_ids_stay_distinct(csv_api):
     rows = "".join(f"{9007199254740992 + i},{i % 2}\n" for i in range(5))
-    body = csv_api.upload("key,x\n" + rows)
+    body = csv_api.upload("key_id,x\n" + rows)
     assert body["columns"][0] == {
-        "name": "key",
+        "name": "key_id",
         "dtype": "BIGINT",
         "role": "id",
         "n_missing": 0,
