@@ -49,7 +49,7 @@ flowchart LR
   - `vw_dataset_row_counts` — view exposing base table counts through the semantic layer
 - **Connection management (`backend/app/db/database.py`):**
   - `db_session()` opens **one read-only connection per HTTP request** (`read_only=True`) with `config={"enable_external_access": False}`, blocking DuckDB file I/O (`read_csv_auto`, `COPY TO`) from user-facing queries.
-  - `load_csv()` validates UTF-8, rejects empty/binary/header-only inputs, copies CSVs to server-generated temp paths (preventing DuckDB glob expansion), and writes atomically via `os.replace` into `backend/data/uploads/<dataset>.duckdb`.
+  - `load_csv()` is the CSV loader only: it validates UTF-8, rejects empty/binary/header-only inputs, copies CSVs to server-generated temp paths (preventing DuckDB glob expansion), and writes atomically via `os.replace` into `backend/data/uploads/<dataset>.duckdb`. No API route calls it yet; wiring it to the upload route is part of the CSV upload work in progress.
 
 ### B. Parameterized BI Query Layer (`backend/app/services/bi_queries.py`, `sql/03_audit_queries.sql`)
 - Every SQL query reads exclusively from `vw_*` semantic views.
@@ -75,10 +75,11 @@ Pure functions accepting `pandas.DataFrame` or array-like inputs and returning t
   - `RequestValidationError` → `422 bad_filter` (or `upload_invalid` on `/api/datasets/upload`)
 - `routers/common.py` provides `RequestDb` (single read-only connection per request), `Queries` (SQL trace collector), `MODEL_LOCK` (RLock guarding `warnings.catch_warnings` around logit/ETS fits under concurrent requests), and input validation (`check_input`).
 - Endpoints:
-  - `GET /api/health`, `GET /api/datasets`, `POST /api/datasets/upload`
+  - `GET /api/health`, `GET /api/datasets`
   - `GET /api/dashboard/filter-options`
   - `POST /api/dashboard/kpis`, `POST /api/dashboard/chart/{chart_id}` (`trend`, `channel`, `campaigns`, `aov`), `POST /api/dashboard/blindspots`
   - `POST /api/statlab/{hypothesis,regression,timeseries,distribution}`
+  - *Upcoming (CSV upload work in progress):* `POST /api/datasets/upload`, `POST /api/datasets/{dataset_id}/overview` and `GET /api/statlab/options/{dataset}` are stubs in `routers/datasets.py` that answer with contract fixtures.
 
 ### E. React Frontend (`frontend/src/`)
 - **State & URL synchronization (`frontend/src/state/`):** Zustand store (`useDashboardStore`) syncs `lens`, global `filters`, `activeNav` (`dashboard` / `statlab` / `data`), and `statLabPreset` bidirectionally with URL query parameters and browser `pushState` / `popstate` history.

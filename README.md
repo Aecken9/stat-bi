@@ -12,12 +12,12 @@ NovaCart (`backend/data/novacart.duckdb`, seeded deterministically with `SEED = 
 
 | # | Blindspot | What Traditional BI Shows | What StatLens BI Reveals | Method |
 |---|---|---|---|---|
-| 1 | **The Phantom Crisis** | November conversion drops **−5.47% MoM** (`12.99%` → `12.28%`, `600/4,620` → `550/4,480`), flashing a red alert | **Within sampling noise:** −0.71 pp (`95% CI [−2.10, +0.63] pp`, `z = −1.019`, `p = 0.308`); achieved power is **17.5%** (`MDE = 1.91 pp`) | Two-proportion $z$-test, 95% Wilson & bootstrap CIs, power/MDE |
+| 1 | **The Phantom Crisis** | November conversion drops **−5.47% MoM** (`12.99%` → `12.28%`, `600/4,620` → `550/4,480`), flashing a red alert | **Within sampling noise:** −0.71 pp (`95% CI [−2.10, +0.63] pp`, `z = −1.019`, `p = 0.308`); at 80% power the smallest detectable change is **1.91 pp** (`MDE`; observed power **17.5%**) | Two-proportion $z$-test, 95% Wilson & bootstrap CIs, power/MDE |
 | 2 | **Simpson's Paradox** | Overall Q2 → Q3 conversion **falls −0.39 pp** (`13.06%` → `12.67%`) despite spend rising `$12,975` → `$15,709` | **All 6 channels improved** (`+0.29` to `+1.95 pp`), but **Paid Social** traffic share surged **+13.9 pp** (`11.8%` → `25.6%`). **Rate effect: +0.59 pp**, **Mix effect: −0.98 pp** | Kitagawa rate-mix decomposition + 95% Wilson CIs |
 | 3 | **Small-Sample Mirage & Multiple Testing** | *Alumni Pilot* leads all 18 campaigns at **22.2%** conversion (`4/18` sessions) | **Empirical Bayes shrinkage** ($\hat{\alpha}=30.47, \hat{\beta}=193.93$, pooled `13.85%`) pulls it to **14.2%** (**rank #1 → #7**); **0 of 18** survive **BH-FDR** (`min q = 0.265`) | Beta-Binomial EB shrinkage, funnel bounds, Benjamini-Hochberg FDR |
 | 4 | **The Whale Skew Trap** | Q3 mean AOV surges **+17.65% QoQ** (`$127.77` → `$150.31`) | **Median AOV fell −3.97%** (`$93.30` → `$89.60`). **6 wholesale orders** (`$6,622`–`$12,600`) skew Q3 (**γ₁ = 18.37**); excluding the top 1% turns the change to **−3.29%** (**−5.54%** excl. wholesale) | Skewness audit, p99-overflow histogram, violin overlay, 0–5% trim sensitivity |
 | 5 | **Confounded Promo Effect** | `SAVE20` buyers average **$649.99 LTV** vs. **$174.77** (`+$6.47/order` naive margin, `p = 0.00039`) | **Selection bias:** **64.4%** of VIP orders use `SAVE20` vs. **6.0%** of Standard. Controlling for `tenure_days` & `tier` (`HC3` SEs, `max VIF = 3.49`), `SAVE20` **reduces margin by −$41.41/order** (`p = 3.74e-22`) | Naive vs. adjusted OLS (`HC3` robust SEs), VIF diagnostics, forest plot |
-| 6 | **Mobile Latency Changepoint** | Seasonal day-of-week swings mask checkout latency regressions on aggregate KPIs | Unrecovered **+170.4 ms (+20.8%)** structural slowdown in **mobile** checkout starting **2026-08-12** (`p = 0.001`); desktop shows no shift | Non-robust STL decomposition + block-permutation CUSUM |
+| 6 | **Mobile Latency Changepoint** | Seasonal day-of-week swings mask checkout latency regressions on aggregate KPIs | Unrecovered **+170.4 ms (+20.8%)** structural slowdown in **mobile** checkout starting **2026-08-12** (`p ≤ 0.001`, the permutation floor); desktop shows no shift | Non-robust STL decomposition + block-permutation CUSUM |
 
 ---
 
@@ -37,8 +37,8 @@ Clicking **Investigate in Stat Lab →** (or navigating to **Stat Lab**) opens f
 |---|---|
 | ![Stat Lab Hypothesis Studio](docs/img/readme-statlab-hypothesis.png) | ![Stat Lab Regression Studio](docs/img/readme-statlab-regression.png) |
 
-### Guided Tour & BYO CSV Upload *(Wave 4 Placeholder)*
-> **Coming in Wave 4:** Screenshots for the 5-step **Guided Recruiter Tour** (`L-TOUR`) and **BYO CSV Upload + Automated Dataset Overview** (`L-CSV-API` / `L-CSV-UI`) will be added here once those Wave 3 lanes merge and are verified end-to-end.
+### Guided Tour & CSV Upload *(upcoming)*
+> Screenshots of the guided tour and CSV upload will be added here.
 
 ---
 
@@ -109,7 +109,7 @@ flowchart LR
 
 | Layer | Stack |
 |---|---|
-| **Data & SQL Engine** | DuckDB 2.x (in-process analytical SQL, star schema + governed `vw_*` views, isolated per-upload `.duckdb` files) |
+| **Data & SQL Engine** | DuckDB 2.x (in-process analytical SQL, star schema + governed `vw_*` views, a CSV loader that writes isolated `.duckdb` files; the upload route is still a stub, pending the CSV upload work in progress) |
 | **Backend API & Stat Engine** | Python 3.12, FastAPI, Pydantic v2, `pandas`, `numpy`, `scipy`, `statsmodels`, `scikit-learn` |
 | **Frontend UI** | React 18, TypeScript (strict), Vite, Tailwind CSS, Zustand (URL-synced state), Plotly (`react-plotly.js`) |
 | **Quality & Codegen** | `pytest`, `ruff`, ESLint, `tsc`, `openapi-typescript`, GitHub Actions CI |
@@ -119,7 +119,7 @@ flowchart LR
 ## Project Structure
 
 ```text
-statlens-bi/
+stat-bi/
 ├── sql/
 │   ├── 01_schema.sql              # Star schema DDL (dim_* and fact_* tables)
 │   ├── 02_semantic_views.sql      # 9 governed BI views (vw_daily_kpis, vw_sessions, etc.)

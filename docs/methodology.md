@@ -21,7 +21,7 @@ Whether an observed difference between two independent cohorts (conversion rate,
 2. **Continuous outcomes:**
    - If neither group varies (`np.ptp(a) == 0` and `np.ptp(b) == 0`), selects **Mann-Whitney U** (`mann_whitney_u`).
    - If either group exhibits heavy skewness (`max(|skew(a)|, |skew(b)|) > 2.0`, `SKEW_LIMIT = 2.0`), selects **Mann-Whitney U** (`mann_whitney_u`) because the sample mean is pulled by the tail.
-   - If the smaller group has `n < 30` (`SMALL_N = 30`) and fails Shapiro-Wilk normality (`p < 0.05`, subsampled to at most `5000` observations via `SEED`), selects **Mann-Whitney U**.
+   - If the smaller group has `n < 30` (`SMALL_N = 30`) and either group fails Shapiro-Wilk (`p < 0.05`; each group is subsampled to at most `5000` observations via `SEED`), selects **Mann-Whitney U**.
    - Otherwise, selects **Welch's t-test** (`welch_t`), which never assumes equal group variances.
 
 ### Formulas & fallbacks
@@ -70,7 +70,7 @@ Independent Bernoulli trials with constant underlying rate within each group; fl
 Non-parametric confidence intervals (and sampling distribution histogram) for the difference in rates, means, or medians between two groups ($\text{stat}(B^*) - \text{stat}(A^*)$), without relying on asymptotic normality of the difference.
 
 ### Method
-- Draws `N_BOOT = 5000` paired resamples with replacement from each group using `np.random.default_rng(SEED)` (or binomial draws for binary rates).
+- Draws `N_BOOT = 5000` independent resamples of each group, with replacement, using `np.random.default_rng(SEED)` (or binomial draws for binary rates).
 - Reports the percentile interval at $[\alpha/2,\, 1-\alpha/2]$ and a 30-bin histogram of the bootstrap difference distribution.
 - For individual group medians under Mann-Whitney (`_median_interval()`), computes the distribution-free binomial order-statistic interval ($X_{(r)}, X_{(n+1-r)}$ where $r = \max(\text{Binom}^{-1}(\alpha/2; n, 0.5), 1)$), returning `null` when $2 \cdot 0.5^n > \alpha$ ($n < 6$ at $\alpha = 0.05$).
 
@@ -101,7 +101,7 @@ MDE is omitted (`null`) whenever $\alpha \ge 0.8$ or when Fisher's exact fallbac
 
 ## 5. Benjamini-Hochberg False Discovery Rate (BH-FDR)
 
-**Code:** `backend/app/services/hypothesis.py` — `bh_fdr()`; `backend/app/routers/statlab.py` — `_against_pooled()`
+**Code:** `backend/app/services/hypothesis.py` — `bh_fdr()`; `backend/app/services/modeling.py` — `eb_beta_binomial_shrink()` (runs the binomial tests and BH, `modeling.py:800-803`); `backend/app/routers/statlab.py` — `_against_pooled()` (shapes the Stat Lab response)
 
 ### What it answers
 When testing $m$ campaigns or groups simultaneously against a benchmark (e.g., all 18 NovaCart campaigns against the pooled rate), naive $p < 0.05$ thresholds inflate family-wise false positives. BH-FDR controls the expected proportion of false discoveries among rejected hypotheses at level $q$ (default $0.05$).
@@ -112,7 +112,7 @@ $$q_{(i)} = \min_{j \ge i} \left( \min\left(\frac{m}{j} p_{(j)},\; 1\right) \rig
 A comparison is declared significant iff $q_{(i)} \le q$.
 
 ### Assumptions
-Independent or positively regression-dependent (PRDS) test statistics; each individual test is a two-sided exact binomial test (`scipy.stats.binomtest`) against the pooled rate $\hat{p}_{\text{pool}} = \sum k_i / \sum n_i$.
+Independent or positively regression-dependent (PRDS) test statistics; each individual test is a two-sided exact binomial test (`scipy.stats.binomtest`) against the pooled rate $\hat{p}_{\text{pool}} = \sum k_i / \sum n_i$, run and BH-adjusted in `modeling.eb_beta_binomial_shrink` (`modeling.py:800-803`).
 
 ---
 
@@ -132,7 +132,7 @@ $$k_i \mid p_i \sim \text{Binomial}(n_i, p_i), \qquad p_i \sim \text{Beta}(\alph
 3. **Funnel control limits:** normal-approximation bounds $\hat{p}_{\text{pool}} \pm z \sqrt{\hat{p}_{\text{pool}}(1-\hat{p}_{\text{pool}})/n}$ at 95% ($z_{0.975} \approx 1.96$) and 99.8% ($z_{0.999} \approx 3.09$) coverage across a log-spaced $n$ grid.
 
 ### Assumptions
-- Groups are exchangeable draws from a common Beta prior (checked via Pearson $\chi^2$ homogeneity test across the $K$ groups).
+- Groups are exchangeable draws from a common Beta prior. Exchangeability is assumed; a Pearson $\chi^2$ test only reports whether the groups differ at all.
 - Recommends at least $10$ groups to estimate the prior reliably; funnel bounds are noted as approximate at very small $n$.
 
 ---
@@ -163,7 +163,7 @@ Whether an apparent relationship between a predictor and an outcome (e.g., `SAVE
 
 ### Estimation & diagnostics
 1. **Identical complete-case sample:** fits both `outcome ~ predictors` (**Naive**) and `outcome ~ predictors + controls` (**Adjusted**) on the exact same complete-case rows (`dropna` after replacing $\pm\infty$).
-2. **Safe matrix encoding (`_encode()`):** numeric/boolean columns pass through; categoricals are manually dummy-coded (`name[level]`) against the most frequent level (or first ordered category) without formula-string evaluation—safe for arbitrary BYO CSV column names. Full column rank is checked via normalized QR/SVD before fitting.
+2. **Safe matrix encoding (`_encode()`):** numeric/boolean columns pass through; categoricals are manually dummy-coded (`name[level]`) against the most frequent level (or first ordered category) without formula-string evaluation—so arbitrary column names, such as those the upcoming CSV upload will bring, are safe. Full column rank is checked via normalized QR/SVD before fitting.
 3. **Model families:**
    - `ols` (`net_margin`, `gross_revenue`): reports $R^2$ and tests residual homoscedasticity via **Breusch-Pagan** (`het_breuschpagan`). When $p < 0.05$, both naive and adjusted tables automatically switch to **MacKinnon-White HC3 heteroskedasticity-robust standard errors** (falling back to HC1 or classical SEs if any observation has leverage $h_{ii} > 1 - 10^{-8}$, where $1/(1-h_{ii})$ explodes).
    - `logit` (`converted`): fits maximum-likelihood logistic regression (`newton`), detects separation/non-convergence (`PerfectSeparationWarning` / `ConvergenceWarning`), and reports **ROC-AUC** and McFadden's pseudo-$R^2$.
@@ -234,7 +234,7 @@ Whether an arithmetic mean (like Average Order Value) accurately represents a ty
 
 ### Formulas & payloads
 - **Moments:** sample mean, median, Pearson moment skewness ($\gamma_1$, flagged as skewed when $|\gamma_1| > 1.0$), and excess kurtosis.
-- **Two-sided trimmed mean (`trim_pct` $\in [0, 5]$):** removes $\lfloor \text{trim\_pct}/100 \cdot n \rfloor$ observations from **each** tail (`scipy.stats.trim_mean`). `trim_sensitivity()` evaluates $0\%, 1\%, \dots, 5\%$ and flags sensitivity when trimming shifts the mean by $> 10\%$ (or $> 0.05\sigma$ when the baseline mean is zero).
+- **Two-sided trimmed mean (`trim_pct` $\in [0, 5]$):** removes $\lfloor \text{trim\_pct}/100 \cdot n \rfloor$ observations from **each** tail (`scipy.stats.trim_mean`). `trim_sensitivity()` evaluates $0\%, 1\%, \dots, 5\%$; the sensitivity flag compares only the $5\%$ trim with the plain ($0\%$) mean, and is raised when they differ by $> 10\%$ (or by $> 0.05\sigma$ when the plain mean is zero).
 - **Histogram with p99 overflow bin (`histogram_payload()`):** builds $30$ equal-width bins from $\min(x)$ up to $q_{0.99}$ plus one explicit overflow bin $[q_{0.99}, \max(x)]$ so extreme wholesale orders never compress the bulk of the distribution into a single bar.
 - **Gaussian KDE (`kde_payload()`):** evaluated up to $q_{0.99}$ using **Silverman's robust rule-of-thumb bandwidth**:
   $$h = 0.9 \cdot \min\left(s,\, \frac{\text{IQR}}{1.34}\right) \cdot n^{-1/5}$$

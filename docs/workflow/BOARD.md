@@ -489,3 +489,8 @@ Paused at the user's request: the Gemini quota is used up. Resume order is below
 - Deviations from brief / new deps: none (no new dependencies; T3 preview Chromium used for live screenshots since Playwright MCP is not configured in this harness).
 - Open questions / follow-ups:
   - Wave 4 / `L-POLISH`: replace the Guided Tour and BYO CSV placeholder section in `README.md` with screenshots once `L-TOUR` and `L-CSV-UI` merge.
+- Fix pass (2026-12-04, Claude / Sonnet 5.5; Claude review of PR #14: LGTM, 4 SHOULD, 6 NIT; rebased on 0092841):
+  - SHOULD: upload described as loader only, the route as a stub (also the overview and Stat Lab options stubs in `architecture.md`); Shapiro-Wilk rule says either group; the chi-square no longer claims to check exchangeability; tour/CSV placeholder reworded, marked upcoming
+  - NIT: BH section cites `modeling.eb_beta_binomial_shrink` (`modeling.py:800-803`); "independent resamples"; trim flag is 5% trim vs plain mean; T1 leads with the MDE and says "observed power"; T6 `p ≤ 0.001` (permutation floor); project root `stat-bi/`
+  - Also: the "BYO CSV column names" line in `methodology.md` now calls the upload upcoming
+  - Verified: `uv run ruff check .` clean · `uv run pytest -q`: 406 passed, 1 warning · `npm run lint` clean, `npm run build` ok · no missing relative links in the three docs · API (TestClient, reseeded database): T1 p 0.308, observed power 17.5%, MDE 1.91 pp; T6 2026-08-12, p 0.001. Screenshots unchanged
