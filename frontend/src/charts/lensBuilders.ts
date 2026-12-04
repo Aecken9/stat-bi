@@ -1,0 +1,1637 @@
+import type { Annotation, Data, Layout, Shape } from 'plotly.js';
+import { theme } from '../theme';
+import { hexToRgba } from './layout';
+import {
+  arrayMax,
+  arrayMin,
+  computeSampleSkewness,
+  formatPValue,
+  formatSignedPct,
+  formatSignedPp,
+  formatSignedUsd,
+  quantileSorted,
+  wilsonCiPct,
+  type AovChartData,
+  type AovLensOverlay,
+  type CampaignLensRow,
+  type CampaignRow,
+  type CampaignsChartData,
+  type CampaignsLensOverlay,
+  type ChannelChartData,
+  type ChannelLensOverlay,
+  type ChannelLensRow,
+  type ComputedDistribution,
+  type TrendChangepoint,
+  type TrendChartData,
+  type TrendLensOverlay,
+} from '../components/lens/types';
+
+export type CampaignLensMode = 'shrinkage' | 'funnel';
+
+const warnedTrimMismatches = new Set<string>();
+
+function formatOptionalInt(val: number | null): string {
+  return val !== null ? Math.round(val).toLocaleString() : 'n/a';
+}
+
+function formatOptionalUsd(val: number | null): string {
+  return val !== null ? `$${Math.round(val).toLocaleString()}` : 'n/a';
+}
+
+function formatOptionalRoi(roi: number | null): string {
+  return roi !== null
+    ? `${roi >= 0 ? '+' : ''}${(roi * 100).toFixed(1)}%`
+    : 'n/a';
+}
+
+/* -------------------------------------------------------------------------- */
+/* 1. Trend Statistical Lens chart builder                                    */
+/* -------------------------------------------------------------------------- */
+
+function formatShortDate(isoDate: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+  if (!match) return isoDate;
+  const months = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
+  const monthIdx = Number.parseInt(match[2], 10) - 1;
+  const day = Number.parseInt(match[3], 10);
+  if (monthIdx < 0 || monthIdx > 11) return isoDate;
+  return `${months[monthIdx]} ${day}`;
+}
+
+function formatChangepointLabel(cp: TrendChangepoint): string {
+  const sign = cp.magnitude >= 0 ? '+' : '−';
+  const absMag = Math.abs(cp.magnitude);
+  const isMs = /_ms$/i.test(cp.metric);
+  const isPct = /_pct$/i.test(cp.metric);
+  const unitStr = isMs
+    ? `${Math.round(absMag)} ms`
+    : isPct
+      ? `${absMag.toFixed(1)} pp`
+      : absMag.toFixed(1);
+
+  const metricName =
+    cp.metric === 'checkout_latency_ms'
+      ? 'latency'
+      : cp.metric.replace(/_(ms|pct)$/i, '').replace(/_/g, ' ');
+  const devicePrefix = cp.device
+    ? `${cp.device.charAt(0).toUpperCase()}${cp.device.slice(1)} `
+    : '';
+  return `▲ ${devicePrefix}${metricName} ${sign}${unitStr} (${formatShortDate(cp.date)})`;
+}
+
+function isIsoDateLike(period: string): boolean {
+  return /^\d{4}-\d{2}(-\d{2})?$/.test(period);
+}
+
+function resolveChangepointX(
+  cpDate: string,
+  periods: string[],
+): { xVal: string; fracPos: number } | null {
+  if (periods.length === 0) return null;
+  if (periods.every(isIsoDateLike)) {
+    const startMs = Date.parse(
+      periods[0].length === 7 ? `${periods[0]}-01` : periods[0],
+    );
+    const endRaw = periods[periods.length - 1];
+    const endMs = Date.parse(endRaw.length === 7 ? `${endRaw}-28` : endRaw);
+    const cpMs = Date.parse(cpDate);
+    const fracPos =
+      Number.isFinite(startMs) &&
+      Number.isFinite(endMs) &&
+      Number.isFinite(cpMs) &&
+      endMs > startMs
+        ? (cpMs - startMs) / (endMs - startMs)
+        : 0.5;
+    return { xVal: cpDate, fracPos };
+  }
+
+  const ym = cpDate.slice(0, 7);
+  const idx = periods.findIndex((p) => p === cpDate || p.startsWith(ym));
+  if (idx === -1) return null;
+  return {
+    xVal: periods[idx],
+    fracPos: periods.length > 1 ? idx / (periods.length - 1) : 0.5,
+  };
+}
+
+export function buildTrendLensChart(
+  data: TrendChartData,
+  overlay: TrendLensOverlay | null,
+): {
+  traces: Data[];
+  layout: Partial<Layout>;
+} {
+  const points = data.points;
+  const periods = points.map((p) => p.period);
+  const conversion = points.map((p) => p.conversion_pct);
+  const sessions = points.map((p) => p.sessions);
+
+  const ciByPeriod = new Map(
+    (overlay?.conversion_ci ?? []).map((entry) => [entry.period, entry]),
+  );
+
+  const traces: Data[] = [
+    {
+      type: 'bar',
+      name: 'Sessions',
+      x: periods,
+      y: sessions,
+      yaxis: 'y',
+      opacity: 0.28,
+      marker: { color: theme.colors.borderStrong },
+      hovertemplate: '<b>%{x}</b><br>Sessions: %{y:,}<extra></extra>',
+    },
+  ];
+
+  // Add 95% CI ribbon behind the conversion line on y2.
+  const ciRows = overlay?.conversion_ci ?? [];
+  if (ciRows.length >= 2) {
+    const ciPeriods = ciRows.map((c) => c.period);
+    const ciHigh = ciRows.map((c) => c.ci_high);
+    const ciLow = ciRows.map((c) => c.ci_low);
+
+    traces.push(
+      {
+        type: 'scatter',
+        mode: 'lines',
+        name: '95% CI upper',
+        x: ciPeriods,
+        y: ciHigh,
+        yaxis: 'y2',
+        line: { width: 0, color: theme.colors.transparent },
+        hoverinfo: 'skip',
+        showlegend: false,
+      },
+      {
+        type: 'scatter',
+        mode: 'lines',
+        name: '95% CI',
+        x: ciPeriods,
+        y: ciLow,
+        yaxis: 'y2',
+        fill: 'tonexty',
+        fillcolor: theme.colors.ciRibbonFill,
+        line: { width: 0, color: theme.colors.transparent },
+        hoverinfo: 'skip',
+        showlegend: true,
+      },
+    );
+  }
+
+  const hasCiForPoints = points.some((p) => ciByPeriod.has(p.period));
+  const customdata = points.map((p) => {
+    const ci = ciByPeriod.get(p.period);
+    return [
+      formatOptionalInt(p.orders),
+      formatOptionalUsd(p.revenue),
+      ci ? `${ci.ci_low.toFixed(2)}%–${ci.ci_high.toFixed(2)}%` : 'n/a',
+      p.sessions.toLocaleString(),
+    ];
+  });
+
+  traces.push({
+    type: 'scatter',
+    mode: 'lines+markers',
+    name: 'Conversion Rate',
+    x: periods,
+    y: conversion,
+    yaxis: 'y2',
+    customdata,
+    line: { color: theme.colors.chartPalette[0], width: 2.5 },
+    marker: { color: theme.colors.chartPalette[0], size: 6 },
+    hovertemplate: hasCiForPoints
+      ? '<b>%{x}</b><br>Conversion: %{y:.2f}% (95% CI: %{customdata[2]})<br>Orders / Sessions: %{customdata[0]} / %{customdata[3]}<br>Revenue: %{customdata[1]}<extra></extra>'
+      : '<b>%{x}</b><br>Conversion: %{y:.2f}%<br>Orders: %{customdata[0]}<br>Revenue: %{customdata[1]}<extra></extra>',
+  });
+
+  const shapes: Partial<Shape>[] = [];
+  const annotations: Partial<Annotation>[] = [];
+
+  for (const [idx, cp] of (overlay?.changepoints ?? []).entries()) {
+    const resolved = resolveChangepointX(cp.date, periods);
+    if (!resolved) continue;
+    const alignRight = resolved.fracPos > 0.58;
+
+    shapes.push({
+      type: 'line',
+      xref: 'x',
+      yref: 'paper',
+      x0: resolved.xVal,
+      x1: resolved.xVal,
+      y0: 0,
+      y1: 1,
+      line: {
+        color: theme.colors.critical,
+        width: 1.75,
+        dash: 'dash',
+      },
+    });
+
+    annotations.push({
+      xref: 'x',
+      yref: 'paper',
+      x: resolved.xVal,
+      y: Math.max(0.25, 0.97 - idx * 0.16),
+      yanchor: 'top',
+      xanchor: alignRight ? 'right' : 'left',
+      xshift: alignRight ? -6 : 6,
+      showarrow: false,
+      bgcolor: theme.colors.criticalSubtle,
+      bordercolor: theme.colors.critical,
+      borderwidth: 1,
+      borderpad: 4,
+      font: {
+        family: theme.typography.fontSans,
+        size: 10,
+        color: theme.colors.critical,
+      },
+      text: formatChangepointLabel(cp),
+    });
+  }
+
+  const y2Values = [
+    ...conversion,
+    ...ciRows.map((c) => c.ci_low),
+    ...ciRows.map((c) => c.ci_high),
+  ].filter(Number.isFinite);
+
+  let y2Range: [number, number] | undefined;
+  if (y2Values.length > 0) {
+    const minVal = arrayMin(y2Values, 0);
+    const maxVal = arrayMax(y2Values, 20);
+    const span = Math.max(1.5, maxVal - minVal);
+    y2Range = [
+      Math.max(0, Number((minVal - span * 0.15).toFixed(2))),
+      Number((maxVal + span * 0.32).toFixed(2)),
+    ];
+  }
+
+  const layout: Partial<Layout> = {
+    yaxis: {
+      title: { text: 'Sessions' },
+      side: 'right',
+      showgrid: false,
+      rangemode: 'tozero',
+    },
+    yaxis2: {
+      title: { text: 'Conversion (%)' },
+      overlaying: 'y',
+      side: 'left',
+      showgrid: true,
+      griddash: 'dot',
+      ticksuffix: '%',
+      rangemode: 'normal',
+      ...(y2Range ? { range: y2Range } : {}),
+    },
+    margin: { l: 50, r: 50, t: 30, b: 36, pad: 4 },
+    showlegend: true,
+    shapes,
+    annotations,
+  };
+
+  return { traces, layout };
+}
+
+/* -------------------------------------------------------------------------- */
+/* 2. Channel Statistical Lens chart builder                                  */
+/* -------------------------------------------------------------------------- */
+
+export function buildChannelLensChart(
+  data: ChannelChartData,
+  overlay: ChannelLensOverlay | null,
+): {
+  traces: Data[];
+  layout: Partial<Layout>;
+  overallNote: string | null;
+  periodLabel: string;
+} {
+  const rows = data.rows;
+  const periodLabels = data.periods;
+  const firstPeriod = periodLabels[0] ?? 'Prior period';
+  const secondPeriod = periodLabels[1] ?? 'Current period';
+  const periodLabel =
+    periodLabels.length >= 2
+      ? `${firstPeriod} vs ${secondPeriod}`
+      : 'Period comparison';
+
+  const overlayByChannel = new Map<string, ChannelLensRow>(
+    (overlay?.channels ?? []).map((entry) => [entry.channel, entry]),
+  );
+
+  const categories: string[] = [];
+  const firstRates: number[] = [];
+  const secondRates: number[] = [];
+  const firstErrPlus: number[] = [];
+  const firstErrMinus: number[] = [];
+  const secondErrPlus: number[] = [];
+  const secondErrMinus: number[] = [];
+  const firstMeta: string[][] = [];
+  const secondMeta: string[][] = [];
+
+  for (const row of rows) {
+    categories.push(row.channel);
+    firstRates.push(row.q2.conversion_pct);
+    secondRates.push(row.q3.conversion_pct);
+
+    const lensRow = overlayByChannel.get(row.channel);
+    const q2Ci =
+      lensRow?.q2_ci_pct ?? wilsonCiPct(row.q2.orders, row.q2.sessions);
+    const q3Ci =
+      lensRow?.q3_ci_pct ?? wilsonCiPct(row.q3.orders, row.q3.sessions);
+
+    firstErrPlus.push(q2Ci ? Math.max(0, q2Ci[1] - row.q2.conversion_pct) : 0);
+    firstErrMinus.push(q2Ci ? Math.max(0, row.q2.conversion_pct - q2Ci[0]) : 0);
+    secondErrPlus.push(q3Ci ? Math.max(0, q3Ci[1] - row.q3.conversion_pct) : 0);
+    secondErrMinus.push(q3Ci ? Math.max(0, row.q3.conversion_pct - q3Ci[0]) : 0);
+
+    firstMeta.push([
+      formatOptionalInt(row.q2.orders),
+      formatOptionalInt(row.q2.sessions),
+      q2Ci ? `${q2Ci[0].toFixed(2)}%–${q2Ci[1].toFixed(2)}%` : 'n/a',
+      lensRow && lensRow.q2_share_pct !== null
+        ? `${lensRow.q2_share_pct.toFixed(1)}%`
+        : 'n/a',
+      lensRow && lensRow.rate_effect_pp !== null
+        ? formatSignedPp(lensRow.rate_effect_pp)
+        : 'n/a',
+      lensRow && lensRow.mix_effect_pp !== null
+        ? formatSignedPp(lensRow.mix_effect_pp)
+        : 'n/a',
+    ]);
+    secondMeta.push([
+      formatOptionalInt(row.q3.orders),
+      formatOptionalInt(row.q3.sessions),
+      q3Ci ? `${q3Ci[0].toFixed(2)}%–${q3Ci[1].toFixed(2)}%` : 'n/a',
+      lensRow && lensRow.q3_share_pct !== null
+        ? `${lensRow.q3_share_pct.toFixed(1)}%`
+        : 'n/a',
+      lensRow && lensRow.rate_effect_pp !== null
+        ? formatSignedPp(lensRow.rate_effect_pp)
+        : 'n/a',
+      lensRow && lensRow.mix_effect_pp !== null
+        ? formatSignedPp(lensRow.mix_effect_pp)
+        : 'n/a',
+    ]);
+  }
+
+  let overallNote: string | null = null;
+  if (data.overall) {
+    categories.push('Overall');
+    const oq2 = data.overall.q2;
+    const oq3 = data.overall.q3;
+    firstRates.push(oq2.conversion_pct);
+    secondRates.push(oq3.conversion_pct);
+
+    const oq2Ci = wilsonCiPct(oq2.orders, oq2.sessions);
+    const oq3Ci = wilsonCiPct(oq3.orders, oq3.sessions);
+
+    firstErrPlus.push(oq2Ci ? Math.max(0, oq2Ci[1] - oq2.conversion_pct) : 0);
+    firstErrMinus.push(oq2Ci ? Math.max(0, oq2.conversion_pct - oq2Ci[0]) : 0);
+    secondErrPlus.push(oq3Ci ? Math.max(0, oq3Ci[1] - oq3.conversion_pct) : 0);
+    secondErrMinus.push(oq3Ci ? Math.max(0, oq3.conversion_pct - oq3Ci[0]) : 0);
+
+    const k = overlay?.kitagawa;
+    firstMeta.push([
+      formatOptionalInt(oq2.orders),
+      formatOptionalInt(oq2.sessions),
+      oq2Ci ? `${oq2Ci[0].toFixed(2)}%–${oq2Ci[1].toFixed(2)}%` : 'n/a',
+      '100.0%',
+      k ? formatSignedPp(k.rate_effect_pp) : 'n/a',
+      k ? formatSignedPp(k.mix_effect_pp) : 'n/a',
+    ]);
+    secondMeta.push([
+      formatOptionalInt(oq3.orders),
+      formatOptionalInt(oq3.sessions),
+      oq3Ci ? `${oq3Ci[0].toFixed(2)}%–${oq3Ci[1].toFixed(2)}%` : 'n/a',
+      '100.0%',
+      k ? formatSignedPp(k.rate_effect_pp) : 'n/a',
+      k ? formatSignedPp(k.mix_effect_pp) : 'n/a',
+    ]);
+
+    const diffPp = oq3.conversion_pct - oq2.conversion_pct;
+    overallNote = `Overall ${oq2.conversion_pct.toFixed(2)}% → ${oq3.conversion_pct.toFixed(2)}% (${formatSignedPp(diffPp)})`;
+  }
+
+  const hasAnyErrorBars =
+    firstErrPlus.some((v) => v > 0) || secondErrPlus.some((v) => v > 0);
+
+  const traces: Data[] = [
+    {
+      type: 'bar',
+      name: `${firstPeriod} (95% CI)`,
+      x: categories,
+      y: firstRates,
+      customdata: firstMeta,
+      marker: { color: theme.colors.chartPalette[4] },
+      ...(hasAnyErrorBars
+        ? {
+            error_y: {
+              type: 'data',
+              symmetric: false,
+              array: firstErrPlus,
+              arrayminus: firstErrMinus,
+              visible: true,
+              color: theme.colors.textSecondary,
+              thickness: 1.5,
+              width: 3,
+            },
+          }
+        : {}),
+      hovertemplate: `<b>%{x} (${firstPeriod})</b><br>Conversion: %{y:.2f}% (95% CI: %{customdata[2]})<br>Traffic Share: %{customdata[3]}<br>Orders / Sessions: %{customdata[0]} / %{customdata[1]}<br>Kitagawa Rate: %{customdata[4]} · Mix: %{customdata[5]}<extra></extra>`,
+    },
+    {
+      type: 'bar',
+      name: `${secondPeriod} (95% CI)`,
+      x: categories,
+      y: secondRates,
+      customdata: secondMeta,
+      marker: { color: theme.colors.chartPalette[0] },
+      ...(hasAnyErrorBars
+        ? {
+            error_y: {
+              type: 'data',
+              symmetric: false,
+              array: secondErrPlus,
+              arrayminus: secondErrMinus,
+              visible: true,
+              color: theme.colors.textPrimary,
+              thickness: 1.5,
+              width: 3,
+            },
+          }
+        : {}),
+      hovertemplate: `<b>%{x} (${secondPeriod})</b><br>Conversion: %{y:.2f}% (95% CI: %{customdata[2]})<br>Traffic Share: %{customdata[3]}<br>Orders / Sessions: %{customdata[0]} / %{customdata[1]}<br>Kitagawa Rate: %{customdata[4]} · Mix: %{customdata[5]}<extra></extra>`,
+    },
+  ];
+
+  const shapes: Partial<Shape>[] =
+    data.overall && rows.length > 0
+      ? [
+          {
+            type: 'line',
+            xref: 'x',
+            yref: 'paper',
+            x0: rows.length - 0.5,
+            x1: rows.length - 0.5,
+            y0: 0,
+            y1: 1,
+            line: {
+              color: theme.colors.borderStrong,
+              width: 1.25,
+              dash: 'dot',
+            },
+          },
+        ]
+      : [];
+
+  const maxUpper = Math.max(
+    arrayMax(
+      firstRates.map((r, i) => r + (firstErrPlus[i] ?? 0)),
+      0,
+    ),
+    arrayMax(
+      secondRates.map((r, i) => r + (secondErrPlus[i] ?? 0)),
+      0,
+    ),
+    10,
+  );
+
+  const layout: Partial<Layout> = {
+    barmode: 'group',
+    yaxis: {
+      title: { text: 'Conversion (%)' },
+      ticksuffix: '%',
+      range: [0, Number((maxUpper * 1.14).toFixed(1))],
+    },
+    xaxis: {
+      tickangle: -18,
+    },
+    margin: { l: 50, r: 16, t: 30, b: 56, pad: 4 },
+    showlegend: true,
+    shapes,
+  };
+
+  return { traces, layout, overallNote, periodLabel };
+}
+
+/* -------------------------------------------------------------------------- */
+/* 3. Campaigns Statistical Lens chart builder                                */
+/* -------------------------------------------------------------------------- */
+
+export interface MergedCampaign {
+  row: CampaignRow;
+  lens: CampaignLensRow | null;
+}
+
+export function mergeCampaigns(
+  data: CampaignsChartData,
+  overlay: CampaignsLensOverlay | null,
+): MergedCampaign[] {
+  const byId = new Map<number, CampaignLensRow>(
+    (overlay?.rows ?? []).map((r) => [r.campaign_id, r]),
+  );
+  return [...data.rows]
+    .sort((a, b) => b.conversion_pct - a.conversion_pct)
+    .map((row) => ({
+      row,
+      lens: byId.get(row.campaign_id) ?? null,
+    }));
+}
+
+function formatRankTag(lens: CampaignLensRow | null): string {
+  if (!lens) return '';
+  if (lens.raw_rank === lens.shrunk_rank) {
+    return ` (#${lens.raw_rank})`;
+  }
+  return ` (#${lens.raw_rank}→#${lens.shrunk_rank})`;
+}
+
+function buildShrinkageChart(
+  merged: MergedCampaign[],
+  overlay: CampaignsLensOverlay | null,
+  showAll: boolean,
+): { traces: Data[]; layout: Partial<Layout> } {
+  const visible = showAll ? merged : merged.slice(0, 10);
+
+  const labels = visible.map(
+    ({ row, lens }) => `${row.campaign_name}${formatRankTag(lens)}`,
+  );
+  const rawRates = visible.map(({ row }) => row.conversion_pct);
+  const errPlus = visible.map(({ row, lens }) =>
+    lens ? Math.max(0, lens.ci_high - row.conversion_pct) : 0,
+  );
+  const errMinus = visible.map(({ row, lens }) =>
+    lens ? Math.max(0, row.conversion_pct - lens.ci_low) : 0,
+  );
+
+  const rawCustomdata = visible.map(({ row, lens }) => [
+    row.channel,
+    formatOptionalInt(row.orders),
+    row.sessions.toLocaleString(),
+    lens ? `${lens.ci_low.toFixed(2)}%–${lens.ci_high.toFixed(2)}%` : 'n/a',
+    lens ? `${lens.shrunk_pct.toFixed(2)}%` : 'n/a',
+    lens ? `#${lens.raw_rank} → #${lens.shrunk_rank}` : 'n/a',
+    lens ? formatPValue(lens.q_value).replace(/^p/, 'q') : 'n/a',
+    lens ? (lens.significant ? 'Significant (FDR)' : 'Not significant') : 'n/a',
+    formatOptionalRoi(row.roi),
+  ]);
+
+  const hasErrorBars = visible.some(({ lens }) => lens !== null);
+
+  const traces: Data[] = [
+    {
+      type: 'bar',
+      orientation: 'h',
+      name: 'Raw Rate (95% CI)',
+      y: labels,
+      x: rawRates,
+      customdata: rawCustomdata,
+      marker: {
+        color: hexToRgba(theme.colors.chartPalette[1], 0.32),
+        line: { color: theme.colors.chartPalette[1], width: 1 },
+      },
+      ...(hasErrorBars
+        ? {
+            error_x: {
+              type: 'data',
+              symmetric: false,
+              array: errPlus,
+              arrayminus: errMinus,
+              visible: true,
+              color: theme.colors.textMuted,
+              thickness: 1.4,
+              width: 3,
+            },
+          }
+        : {}),
+      hovertemplate:
+        '<b>%{y}</b> (%{customdata[0]})<br>Raw: %{x:.2f}% (95% CI: %{customdata[3]})<br>EB Shrunk: %{customdata[4]} · Rank: %{customdata[5]}<br>Orders / Sessions: %{customdata[1]} / %{customdata[2]} · ROI: %{customdata[8]}<br>BH %{customdata[6]} · %{customdata[7]}<extra></extra>',
+    },
+  ];
+
+  const shrunkItems = visible
+    .map((item, idx) => ({ ...item, label: labels[idx] }))
+    .filter(
+      (
+        item,
+      ): item is MergedCampaign & { lens: CampaignLensRow; label: string } =>
+        item.lens !== null,
+    );
+
+  if (shrunkItems.length > 0) {
+    const connX: (number | null)[] = [];
+    const connY: (string | null)[] = [];
+    for (const item of shrunkItems) {
+      connX.push(item.row.conversion_pct, item.lens.shrunk_pct, null);
+      connY.push(item.label, item.label, null);
+    }
+
+    traces.push({
+      type: 'scatter',
+      mode: 'lines',
+      name: 'Shrinkage shift',
+      x: connX,
+      y: connY,
+      line: { color: theme.colors.accent, width: 2 },
+      hoverinfo: 'skip',
+      showlegend: false,
+    });
+
+    traces.push({
+      type: 'scatter',
+      mode: 'markers',
+      name: 'EB Shrunk',
+      x: shrunkItems.map((i) => i.lens.shrunk_pct),
+      y: shrunkItems.map((i) => i.label),
+      customdata: shrunkItems.map((i) => [
+        i.row.conversion_pct,
+        i.lens.raw_rank,
+        i.lens.shrunk_rank,
+        i.row.sessions,
+        i.lens.q_value,
+        i.lens.significant ? 'Significant (FDR)' : 'Not significant',
+      ]),
+      marker: {
+        symbol: shrunkItems.map((i) => (i.lens.significant ? 'star' : 'diamond')),
+        size: shrunkItems.map((i) => (i.lens.significant ? 10 : 8)),
+        color: shrunkItems.map((i) =>
+          i.lens.significant ? theme.colors.signal : theme.colors.accent,
+        ),
+        line: { color: theme.colors.surface, width: 1.2 },
+      },
+      hovertemplate:
+        '<b>%{y}</b><br>EB Shrunk: %{x:.2f}% (Raw: %{customdata[0]:.2f}%)<br>Rank: #%{customdata[1]} → #%{customdata[2]} · n = %{customdata[3]:,}<br>BH q = %{customdata[4]:.3f} · %{customdata[5]}<extra></extra>',
+    });
+  }
+
+  const pooled = overlay?.pooled_rate_pct ?? null;
+  const shapes: Partial<Shape>[] = [];
+  const annotations: Partial<Annotation>[] = [];
+
+  if (pooled !== null) {
+    shapes.push({
+      type: 'line',
+      xref: 'x',
+      yref: 'paper',
+      x0: pooled,
+      x1: pooled,
+      y0: 0,
+      y1: 1,
+      line: {
+        color: theme.colors.accent,
+        width: 1.4,
+        dash: 'dash',
+      },
+    });
+    // Place pooled reference label in the open bottom-right corner clear of all bars & error bars.
+    annotations.push({
+      xref: 'paper',
+      yref: 'paper',
+      x: 0.99,
+      y: 0.03,
+      yanchor: 'bottom',
+      xanchor: 'right',
+      showarrow: false,
+      bgcolor: hexToRgba(theme.colors.surface, 0.94),
+      bordercolor: hexToRgba(theme.colors.accent, 0.4),
+      borderwidth: 1,
+      borderpad: 3,
+      font: {
+        family: theme.typography.fontSans,
+        size: 10,
+        color: theme.colors.accentText,
+      },
+      text: `┆ Pooled ${pooled.toFixed(1)}%`,
+    });
+  }
+
+  const maxUpper = Math.max(
+    arrayMax(
+      rawRates.map((r, i) => r + (errPlus[i] ?? 0)),
+      0,
+    ),
+    pooled ?? 0,
+    25,
+  );
+
+  const layout: Partial<Layout> = {
+    xaxis: {
+      title: { text: 'Conversion (%)' },
+      ticksuffix: '%',
+      range: [0, Math.ceil(maxUpper * 1.08)],
+      showgrid: true,
+      griddash: 'dot',
+    },
+    yaxis: {
+      autorange: 'reversed',
+      showgrid: false,
+    },
+    margin: { l: 172, r: 18, t: 30, b: 38, pad: 4 },
+    showlegend: true,
+    shapes,
+    annotations,
+  };
+
+  return { traces, layout };
+}
+
+function buildFunnelChart(
+  merged: MergedCampaign[],
+  overlay: CampaignsLensOverlay | null,
+): { traces: Data[]; layout: Partial<Layout> } {
+  const funnel = overlay?.funnel ?? null;
+  const pooled = overlay?.pooled_rate_pct ?? null;
+  const traces: Data[] = [];
+
+  if (funnel) {
+    traces.push(
+      {
+        type: 'scatter',
+        mode: 'lines',
+        name: '99.8% upper',
+        x: funnel.n,
+        y: funnel.hi998_pct,
+        line: { color: theme.colors.borderStrong, width: 1.2, dash: 'dot' },
+        hoverinfo: 'skip',
+        showlegend: false,
+      },
+      {
+        type: 'scatter',
+        mode: 'lines',
+        name: '99.8% bound',
+        x: funnel.n,
+        y: funnel.lo998_pct,
+        fill: 'tonexty',
+        fillcolor: hexToRgba(theme.colors.borderStrong, 0.16),
+        line: { color: theme.colors.borderStrong, width: 1.2, dash: 'dot' },
+        hoverinfo: 'skip',
+        showlegend: true,
+      },
+      {
+        type: 'scatter',
+        mode: 'lines',
+        name: '95% upper',
+        x: funnel.n,
+        y: funnel.hi95_pct,
+        line: {
+          color: hexToRgba(theme.colors.accent, 0.55),
+          width: 1.4,
+          dash: 'dash',
+        },
+        hoverinfo: 'skip',
+        showlegend: false,
+      },
+      {
+        type: 'scatter',
+        mode: 'lines',
+        name: '95% bound',
+        x: funnel.n,
+        y: funnel.lo95_pct,
+        fill: 'tonexty',
+        fillcolor: theme.colors.ciRibbonFill,
+        line: {
+          color: hexToRgba(theme.colors.accent, 0.55),
+          width: 1.4,
+          dash: 'dash',
+        },
+        hoverinfo: 'skip',
+        showlegend: true,
+      },
+    );
+  }
+
+  const mirage = [...merged]
+    .filter((m) => m.lens && m.lens.shrunk_rank - m.lens.raw_rank >= 3)
+    .sort(
+      (a, b) =>
+        b.lens!.shrunk_rank -
+        b.lens!.raw_rank -
+        (a.lens!.shrunk_rank - a.lens!.raw_rank),
+    )[0];
+  const highlightMirage = Boolean(mirage && !mirage.lens?.significant);
+
+  const nonSig = merged.filter((m) => !m.lens?.significant);
+  const sig = merged.filter((m) => m.lens?.significant === true);
+
+  if (nonSig.length > 0) {
+    traces.push({
+      type: 'scatter',
+      mode: 'markers',
+      name: 'Not significant (FDR)',
+      x: nonSig.map((m) => m.row.sessions),
+      y: nonSig.map((m) => m.row.conversion_pct),
+      text: nonSig.map((m) => m.row.campaign_name),
+      customdata: nonSig.map((m) => [
+        m.row.channel,
+        formatOptionalInt(m.row.orders),
+        m.lens ? `${m.lens.shrunk_pct.toFixed(2)}%` : 'n/a',
+        m.lens ? `#${m.lens.raw_rank} → #${m.lens.shrunk_rank}` : 'n/a',
+        m.lens ? m.lens.q_value.toFixed(3) : 'n/a',
+        formatOptionalRoi(m.row.roi),
+      ]),
+      marker: {
+        symbol: 'circle',
+        size: 8,
+        color: theme.colors.chartPalette[1],
+        line: { color: theme.colors.surface, width: 1.2 },
+      },
+      hovertemplate:
+        '<b>%{text}</b> (%{customdata[0]})<br>Sessions (n): %{x:,} · Orders: %{customdata[1]} · ROI: %{customdata[5]}<br>Raw: %{y:.2f}% · EB Shrunk: %{customdata[2]}<br>Rank: %{customdata[3]} · BH q = %{customdata[4]}<extra></extra>',
+    });
+  }
+
+  if (highlightMirage && mirage) {
+    traces.push({
+      type: 'scatter',
+      mode: 'markers',
+      name: 'Small-sample mirage',
+      x: [mirage.row.sessions],
+      y: [mirage.row.conversion_pct],
+      text: [mirage.row.campaign_name],
+      customdata: [
+        [
+          mirage.row.channel,
+          formatOptionalInt(mirage.row.orders),
+          mirage.lens ? `${mirage.lens.shrunk_pct.toFixed(2)}%` : 'n/a',
+          mirage.lens
+            ? `#${mirage.lens.raw_rank} → #${mirage.lens.shrunk_rank}`
+            : 'n/a',
+          mirage.lens ? mirage.lens.q_value.toFixed(3) : 'n/a',
+          formatOptionalRoi(mirage.row.roi),
+        ],
+      ],
+      marker: {
+        symbol: 'circle',
+        size: 10,
+        color: theme.colors.warning,
+        line: { color: theme.colors.surface, width: 1.5 },
+      },
+      showlegend: false,
+      hovertemplate:
+        '<b>%{text}</b> (%{customdata[0]})<br>Sessions (n): %{x:,} · Orders: %{customdata[1]} · ROI: %{customdata[5]}<br>Raw: %{y:.2f}% · EB Shrunk: %{customdata[2]}<br>Rank: %{customdata[3]} · BH q = %{customdata[4]}<extra></extra>',
+    });
+  }
+
+  if (sig.length > 0) {
+    traces.push({
+      type: 'scatter',
+      mode: 'markers',
+      name: 'FDR Significant',
+      x: sig.map((m) => m.row.sessions),
+      y: sig.map((m) => m.row.conversion_pct),
+      text: sig.map((m) => m.row.campaign_name),
+      customdata: sig.map((m) => [
+        m.row.channel,
+        formatOptionalInt(m.row.orders),
+        m.lens ? `${m.lens.shrunk_pct.toFixed(2)}%` : 'n/a',
+        m.lens ? `#${m.lens.raw_rank} → #${m.lens.shrunk_rank}` : 'n/a',
+        m.lens ? m.lens.q_value.toFixed(3) : 'n/a',
+        formatOptionalRoi(m.row.roi),
+      ]),
+      marker: {
+        symbol: 'star',
+        size: 11,
+        color: theme.colors.signal,
+        line: { color: theme.colors.surface, width: 1.2 },
+      },
+      hovertemplate:
+        '<b>%{text}</b> (%{customdata[0]})<br>Sessions (n): %{x:,} · Orders: %{customdata[1]} · ROI: %{customdata[5]}<br>Raw: %{y:.2f}% · EB Shrunk: %{customdata[2]}<br>Rank: %{customdata[3]} · BH q = %{customdata[4]} (Significant)<extra></extra>',
+    });
+  }
+
+  const shapes: Partial<Shape>[] = [];
+  const annotations: Partial<Annotation>[] = [];
+
+  if (pooled !== null) {
+    shapes.push({
+      type: 'line',
+      xref: 'paper',
+      yref: 'y',
+      x0: 0,
+      x1: 1,
+      y0: pooled,
+      y1: pooled,
+      line: { color: theme.colors.accent, width: 1.5, dash: 'solid' },
+    });
+    // Place pooled reference label in the open top-right corner clear of all dots and funnel curves.
+    annotations.push({
+      xref: 'paper',
+      yref: 'paper',
+      x: 0.99,
+      y: 0.98,
+      xanchor: 'right',
+      yanchor: 'top',
+      showarrow: false,
+      bgcolor: hexToRgba(theme.colors.surface, 0.94),
+      bordercolor: hexToRgba(theme.colors.accent, 0.4),
+      borderwidth: 1,
+      borderpad: 3,
+      font: {
+        family: theme.typography.fontSans,
+        size: 10,
+        color: theme.colors.accentText,
+      },
+      text: `— Pooled ${pooled.toFixed(1)}%`,
+    });
+  }
+
+  // Only draw the mirage callout when the highlight trace is drawn.
+  if (highlightMirage && mirage) {
+    annotations.push({
+      xref: 'x',
+      yref: 'y',
+      x: mirage.row.sessions,
+      y: mirage.row.conversion_pct,
+      ax: 76,
+      ay: -14,
+      arrowcolor: theme.colors.warning,
+      arrowhead: 2,
+      arrowsize: 0.85,
+      bgcolor: theme.colors.warningSubtle,
+      bordercolor: theme.colors.warning,
+      borderwidth: 1,
+      borderpad: 3,
+      font: {
+        family: theme.typography.fontSans,
+        size: 10,
+        color: theme.colors.warning,
+      },
+      text: `${mirage.row.campaign_name} (n=${mirage.row.sessions}, ${mirage.row.conversion_pct.toFixed(1)}%)`,
+    });
+  }
+
+  const maxY = Math.max(
+    arrayMax(funnel?.hi998_pct ?? [], 0),
+    arrayMax(
+      merged.map((m) => m.row.conversion_pct),
+      0,
+    ),
+    35,
+  );
+  const maxX = Math.max(
+    arrayMax(funnel?.n ?? [], 0),
+    arrayMax(
+      merged.map((m) => m.row.sessions),
+      0,
+    ),
+    100,
+  );
+
+  const layout: Partial<Layout> = {
+    xaxis: {
+      title: { text: 'Campaign Sessions (n)' },
+      range: [0, Math.ceil(maxX * 1.06)],
+      showgrid: true,
+      griddash: 'dot',
+    },
+    yaxis: {
+      title: { text: 'Conversion (%)' },
+      ticksuffix: '%',
+      range: [0, Math.ceil(maxY * 1.08)],
+      showgrid: true,
+      griddash: 'dot',
+    },
+    margin: { l: 50, r: 18, t: 32, b: 38, pad: 4 },
+    showlegend: true,
+    shapes,
+    annotations,
+  };
+
+  return { traces, layout };
+}
+
+export function buildCampaignsLensChart(
+  data: CampaignsChartData,
+  overlay: CampaignsLensOverlay | null,
+  mode: CampaignLensMode,
+  showAll: boolean,
+): {
+  traces: Data[];
+  layout: Partial<Layout>;
+  totalCount: number;
+  hasFunnel: boolean;
+} {
+  const merged = mergeCampaigns(data, overlay);
+  const hasFunnel = Boolean(overlay?.funnel);
+  const effectiveMode: CampaignLensMode =
+    mode === 'funnel' && hasFunnel ? 'funnel' : 'shrinkage';
+
+  const result =
+    effectiveMode === 'funnel'
+      ? buildFunnelChart(merged, overlay)
+      : buildShrinkageChart(merged, overlay, showAll);
+
+  return {
+    ...result,
+    totalCount: merged.length,
+    hasFunnel,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* 4. AOV & Promo Statistical Lens chart builder                              */
+/* -------------------------------------------------------------------------- */
+
+export interface QuarterComputedSummary {
+  period: string;
+  fullSkew: number | null;
+  activeSkew: number | null;
+  full: ComputedDistribution;
+  active: ComputedDistribution;
+  wholesale: number[];
+  wholesaleActive: number[];
+}
+
+function matchWholesaleByQuarter(
+  distributions: AovLensOverlay['distributions'],
+  wholesaleValues: number[],
+): Map<string, number[]> {
+  const byPeriod = new Map<string, number[]>();
+  for (const dist of distributions) {
+    byPeriod.set(dist.period, []);
+  }
+  if (distributions.length === 0 || wholesaleValues.length === 0) {
+    return byPeriod;
+  }
+
+  for (const wv of wholesaleValues) {
+    let matchedPeriod: string | null = null;
+    for (const dist of distributions) {
+      if (dist.values.some((v) => Math.abs(v - wv) <= 0.02)) {
+        matchedPeriod = dist.period;
+        break;
+      }
+    }
+    // Drop unmatched wholesale values rather than assigning them silently to the last quarter.
+    if (matchedPeriod !== null) {
+      byPeriod.get(matchedPeriod)?.push(wv);
+    }
+  }
+  return byPeriod;
+}
+
+function summarizeSortedValues(
+  sorted: number[],
+  totalCount: number,
+  p99: number,
+): ComputedDistribution {
+  if (sorted.length === 0) {
+    return {
+      values: [],
+      mean: 0,
+      median: 0,
+      skew: null,
+      count: 0,
+      excludedCount: totalCount,
+      p99,
+    };
+  }
+  let sum = 0;
+  for (let i = 0; i < sorted.length; i += 1) sum += sorted[i];
+  return {
+    values: sorted,
+    mean: sum / sorted.length,
+    median: quantileSorted(sorted, 0.5),
+    skew: computeSampleSkewness(sorted),
+    count: sorted.length,
+    excludedCount: totalCount - sorted.length,
+    p99,
+  };
+}
+
+export function computeAovQuarterSummaries(
+  overlay: AovLensOverlay | null,
+  excludeTop1Pct: boolean,
+): QuarterComputedSummary[] {
+  if (!overlay || overlay.distributions.length === 0) return [];
+  const wholesaleMap = matchWholesaleByQuarter(
+    overlay.distributions,
+    overlay.wholesale_values,
+  );
+
+  return overlay.distributions.map((dist) => {
+    // Sort once per quarter and derive both full and trimmed summaries from the sorted copy.
+    const sorted = [...dist.values].sort((a, b) => a - b);
+    const p99 = quantileSorted(sorted, 0.99);
+    const full = summarizeSortedValues(sorted, sorted.length, p99);
+
+    const trimmedValues =
+      sorted.length > 1 ? sorted.filter((v) => v <= p99) : sorted;
+    const trimmed =
+      trimmedValues.length > 0
+        ? summarizeSortedValues(trimmedValues, sorted.length, p99)
+        : full;
+
+    // Warn in dev if client-side trim disagrees with server-provided mean_excl_top1pct.
+    if (
+      import.meta.env.DEV &&
+      dist.mean_excl_top1pct !== null &&
+      Math.abs(trimmed.mean - dist.mean_excl_top1pct) > 0.01
+    ) {
+      const warnKey = `${dist.period}:${trimmed.mean.toFixed(3)}:${dist.mean_excl_top1pct.toFixed(3)}`;
+      if (!warnedTrimMismatches.has(warnKey)) {
+        warnedTrimMismatches.add(warnKey);
+        console.warn(
+          `[StatLens] AOV client top-1% trim for ${dist.period} (${trimmed.mean.toFixed(4)}) disagrees with mean_excl_top1pct (${dist.mean_excl_top1pct.toFixed(4)}).`,
+        );
+      }
+    }
+
+    const active = excludeTop1Pct ? trimmed : full;
+    const fullSkew = dist.skew ?? full.skew;
+    const activeSkew = excludeTop1Pct ? trimmed.skew : fullSkew;
+
+    const wholesale = [...(wholesaleMap.get(dist.period) ?? [])].sort(
+      (a, b) => a - b,
+    );
+    const wholesaleActive = excludeTop1Pct
+      ? wholesale.filter((v) => v <= p99)
+      : wholesale;
+
+    return {
+      period: dist.period,
+      fullSkew,
+      activeSkew,
+      full,
+      active,
+      wholesale,
+      wholesaleActive,
+    };
+  });
+}
+
+export function computeNaivePromoMarginDiff(data: AovChartData): {
+  diff: number;
+  promoGroup: string;
+  baseGroup: string;
+  promoMargin: number;
+  baseMargin: number;
+  promoLtv: number;
+  baseLtv: number;
+} | null {
+  if (data.promo.length < 2) return null;
+  const promoRow =
+    data.promo.find((r) => !/no\s*promo|none|control/i.test(r.group)) ??
+    data.promo[0];
+  const baseRow =
+    data.promo.find((r) => r !== promoRow) ?? data.promo[data.promo.length - 1];
+  if (
+    !promoRow ||
+    !baseRow ||
+    promoRow.mean_net_margin === null ||
+    baseRow.mean_net_margin === null
+  ) {
+    return null;
+  }
+  return {
+    diff: promoRow.mean_net_margin - baseRow.mean_net_margin,
+    promoGroup: promoRow.group,
+    baseGroup: baseRow.group,
+    promoMargin: promoRow.mean_net_margin,
+    baseMargin: baseRow.mean_net_margin,
+    promoLtv: promoRow.mean_ltv,
+    baseLtv: baseRow.mean_ltv,
+  };
+}
+
+const LOG_USD_TICKS: readonly { val: number; label: string }[] = [
+  { val: 10, label: '$10' },
+  { val: 20, label: '$20' },
+  { val: 50, label: '$50' },
+  { val: 100, label: '$100' },
+  { val: 200, label: '$200' },
+  { val: 500, label: '$500' },
+  { val: 1000, label: '$1k' },
+  { val: 2000, label: '$2k' },
+  { val: 5000, label: '$5k' },
+  { val: 10000, label: '$10k' },
+  { val: 20000, label: '$20k' },
+  { val: 50000, label: '$50k' },
+];
+
+function buildLogUsdTicks(minVal: number, maxVal: number): {
+  tickvals: number[];
+  ticktext: string[];
+} {
+  const lo = Math.max(1, minVal * 0.8);
+  const hi = Math.max(lo * 10, maxVal * 1.2);
+  const matching = LOG_USD_TICKS.filter((t) => t.val >= lo && t.val <= hi);
+  const chosen = matching.length >= 3 ? matching : LOG_USD_TICKS.slice(1, 10);
+  return {
+    tickvals: chosen.map((t) => t.val),
+    ticktext: chosen.map((t) => t.label),
+  };
+}
+
+export function buildAovLensChart(
+  data: AovChartData,
+  overlay: AovLensOverlay | null,
+  view: 'quarters' | 'promo',
+  excludeTop1Pct: boolean,
+  precomputedSummaries?: QuarterComputedSummary[],
+): {
+  traces: Data[];
+  layout: Partial<Layout>;
+  summaryNote: string | null;
+  subtitle: string;
+  hasDistributionOverlay: boolean;
+  hasPromoOverlay: boolean;
+} {
+  if (view === 'promo') {
+    const adjusted = overlay?.promo_adjusted ?? null;
+    const naive = computeNaivePromoMarginDiff(data);
+
+    if (!adjusted || !naive) {
+      return {
+        traces: [],
+        layout: {},
+        summaryNote: null,
+        subtitle: 'Mean customer lifetime value by promo segment',
+        hasDistributionOverlay: false,
+        hasPromoOverlay: false,
+      };
+    }
+
+    const categories = ['Naive (group mean difference)', 'Adjusted (OLS)'];
+    const estimates = [naive.diff, adjusted.estimate];
+    const errPlus = [0, Math.max(0, adjusted.ci_high - adjusted.estimate)];
+    const errMinus = [0, Math.max(0, adjusted.estimate - adjusted.ci_low)];
+
+    const traces: Data[] = [
+      {
+        type: 'bar',
+        orientation: 'h',
+        name: 'Effect on Net Margin ($/order)',
+        y: categories,
+        x: estimates,
+        width: 0.44,
+        marker: {
+          color: [
+            hexToRgba(theme.colors.warning, 0.78),
+            hexToRgba(theme.colors.critical, 0.85),
+          ],
+          line: {
+            color: [theme.colors.warning, theme.colors.critical],
+            width: 1.25,
+          },
+        },
+        error_x: {
+          type: 'data',
+          symmetric: false,
+          array: errPlus,
+          arrayminus: errMinus,
+          visible: true,
+          color: theme.colors.textPrimary,
+          thickness: 1.75,
+          width: 4,
+        },
+        customdata: [
+          [
+            formatSignedUsd(naive.diff),
+            `${naive.promoGroup} $${naive.promoMargin.toFixed(2)} vs ${naive.baseGroup} $${naive.baseMargin.toFixed(2)}`,
+            'Unadjusted group mean difference',
+          ],
+          [
+            formatSignedUsd(adjusted.estimate),
+            `95% CI [${formatSignedUsd(adjusted.ci_low)}, ${formatSignedUsd(adjusted.ci_high)}]`,
+            `${formatPValue(adjusted.p_value)} · adjusted OLS coefficient`,
+          ],
+        ],
+        hovertemplate:
+          '<b>%{y}</b><br>Effect on Net Margin: %{customdata[0]} / order<br>%{customdata[1]}<br>%{customdata[2]}<extra></extra>',
+      },
+    ];
+
+    const minX = Math.min(0, naive.diff, adjusted.ci_low) - 6;
+    const maxX = Math.max(0, naive.diff, adjusted.ci_high) + 8;
+
+    const shapes: Partial<Shape>[] = [
+      {
+        type: 'line',
+        xref: 'x',
+        yref: 'paper',
+        x0: 0,
+        x1: 0,
+        y0: 0,
+        y1: 1,
+        line: {
+          color: theme.colors.textPrimary,
+          width: 1.5,
+          dash: 'dash',
+        },
+      },
+    ];
+
+    const annotations: Partial<Annotation>[] = [
+      {
+        xref: 'x',
+        yref: 'y',
+        x: naive.diff,
+        y: categories[0],
+        xanchor: naive.diff >= 0 ? 'left' : 'right',
+        xshift: naive.diff >= 0 ? 8 : -8,
+        showarrow: false,
+        font: {
+          family: theme.typography.fontSans,
+          size: 11,
+          color: theme.colors.warning,
+        },
+        text: `<b>${formatSignedUsd(naive.diff)}</b>`,
+      },
+      {
+        xref: 'x',
+        yref: 'y',
+        x: adjusted.ci_low,
+        y: categories[1],
+        xanchor: 'right',
+        xshift: -8,
+        showarrow: false,
+        font: {
+          family: theme.typography.fontSans,
+          size: 11,
+          color: theme.colors.critical,
+        },
+        text: `<b>${formatSignedUsd(adjusted.estimate)}</b>`,
+      },
+      {
+        xref: 'x',
+        yref: 'paper',
+        x: 0,
+        y: 1.03,
+        yanchor: 'bottom',
+        xanchor: 'center',
+        showarrow: false,
+        font: {
+          family: theme.typography.fontSans,
+          size: 10,
+          color: theme.colors.textMuted,
+        },
+        text: 'Zero effect ($0)',
+      },
+    ];
+
+    return {
+      traces,
+      layout: {
+        xaxis: {
+          title: { text: 'Promo Effect on Net Margin ($ / order)' },
+          tickprefix: '$',
+          range: [Math.floor(minX - 18), Math.ceil(maxX + 10)],
+          showgrid: true,
+          griddash: 'dot',
+          zeroline: false,
+        },
+        yaxis: {
+          autorange: 'reversed',
+          showgrid: false,
+        },
+        margin: { l: 192, r: 22, t: 30, b: 38, pad: 4 },
+        showlegend: false,
+        shapes,
+        annotations,
+      },
+      summaryNote: `Naive ${formatSignedUsd(naive.diff)} → Adjusted ${formatSignedUsd(adjusted.estimate)}`,
+      subtitle: 'Promo net-margin effect: naive difference vs. adjusted OLS',
+      hasDistributionOverlay: false,
+      hasPromoOverlay: true,
+    };
+  }
+
+  const summaries =
+    precomputedSummaries ?? computeAovQuarterSummaries(overlay, excludeTop1Pct);
+  if (summaries.length === 0) {
+    return {
+      traces: [],
+      layout: {},
+      summaryNote: null,
+      subtitle: 'Quarterly order value distribution',
+      hasDistributionOverlay: false,
+      hasPromoOverlay: false,
+    };
+  }
+
+  const traces: Data[] = [];
+  const hasVisibleWholesale = summaries.some(
+    (s) => s.wholesaleActive.length > 0,
+  );
+  const useLogScale = !excludeTop1Pct && hasVisibleWholesale;
+
+  for (const [idx, summary] of summaries.entries()) {
+    const color =
+      idx === 0 ? theme.colors.chartPalette[4] : theme.colors.chartPalette[0];
+
+    const violinValues = useLogScale
+      ? summary.active.values.filter((v) => v <= summary.full.p99 * 2.5)
+      : summary.active.values;
+
+    traces.push({
+      type: 'violin',
+      name: summary.period,
+      x: violinValues.map(() => summary.period),
+      y: violinValues,
+      spanmode: 'hard',
+      points: false,
+      box: {
+        visible: true,
+        fillcolor: theme.colors.surface,
+        line: { color: theme.colors.textPrimary, width: 1.25 },
+      },
+      meanline: {
+        visible: !useLogScale,
+        color: theme.colors.accent,
+        width: 2,
+      },
+      line: { color, width: 1.5 },
+      fillcolor: hexToRgba(color, 0.24),
+      hoveron: 'violins+kde',
+      showlegend: false,
+    });
+  }
+
+  traces.push({
+    type: 'scatter',
+    mode: 'markers',
+    name: excludeTop1Pct ? 'Mean (excl. top 1%)' : 'Mean (all orders)',
+    x: summaries.map((s) => s.period),
+    y: summaries.map((s) => s.active.mean),
+    customdata: summaries.map((s) => [
+      s.active.median,
+      s.full.mean,
+      s.active.count,
+      s.activeSkew !== null ? s.activeSkew.toFixed(2) : 'n/a',
+    ]),
+    marker: {
+      symbol: 'diamond',
+      size: 9,
+      color: theme.colors.accent,
+      line: { color: theme.colors.surface, width: 1.4 },
+    },
+    hovertemplate:
+      '<b>%{x}</b><br>Mean: $%{y:,.2f} (All-orders mean: $%{customdata[1]:,.2f})<br>Median: $%{customdata[0]:,.2f}<br>n = %{customdata[2]:,} · Skew γ₁ = %{customdata[3]}<extra></extra>',
+  });
+
+  const wholesaleX: string[] = [];
+  const wholesaleY: number[] = [];
+  for (const summary of summaries) {
+    for (const val of summary.wholesaleActive) {
+      wholesaleX.push(summary.period);
+      wholesaleY.push(val);
+    }
+  }
+
+  if (wholesaleY.length > 0) {
+    traces.push({
+      type: 'scatter',
+      mode: 'markers',
+      name: `Wholesale orders (${wholesaleY.length})`,
+      x: wholesaleX,
+      y: wholesaleY,
+      marker: {
+        symbol: 'diamond-open-dot',
+        size: 8,
+        color: theme.colors.critical,
+        line: { color: theme.colors.critical, width: 1.75 },
+      },
+      hovertemplate:
+        '<b>Wholesale order (%{x})</b><br>Order value: $%{y:,.2f}<extra></extra>',
+    });
+  }
+
+  let summaryNote: string | null = null;
+  if (summaries.length >= 2) {
+    const first = summaries[0];
+    const last = summaries[summaries.length - 1];
+    if (first.active.mean > 0 && first.active.median > 0) {
+      const meanDelta =
+        ((last.active.mean - first.active.mean) / first.active.mean) * 100;
+      const medianDelta =
+        ((last.active.median - first.active.median) / first.active.median) * 100;
+      summaryNote = excludeTop1Pct
+        ? `Excl. top 1%: Mean ${formatSignedPct(meanDelta)} · Median ${formatSignedPct(medianDelta)}`
+        : `Mean ${formatSignedPct(meanDelta)} · Median ${formatSignedPct(medianDelta)}`;
+    }
+  }
+
+  // Place Mean callout pills diagonally above each violin belly with staggered offsets
+  // so they never overlap the violin body or each other on narrow viewports.
+  const annotations: Partial<Annotation>[] = summaries.map((s, idx) => {
+    const placeLeft = summaries.length >= 2 && idx === summaries.length - 1;
+    return {
+      xref: 'x',
+      yref: 'y',
+      x: s.period,
+      y: useLogScale ? Math.log10(s.active.mean) : s.active.mean,
+      xanchor: placeLeft ? 'right' : 'left',
+      showarrow: true,
+      arrowhead: 0,
+      arrowwidth: 1,
+      arrowcolor: hexToRgba(theme.colors.accent, 0.55),
+      ax: placeLeft ? -14 : 14,
+      ay: placeLeft ? -26 : -50,
+      bgcolor: hexToRgba(theme.colors.surface, 0.96),
+      bordercolor: hexToRgba(theme.colors.accent, 0.4),
+      borderwidth: 1,
+      borderpad: 2,
+      font: {
+        family: theme.typography.fontSans,
+        size: 10,
+        color: theme.colors.accentText,
+      },
+      text: `Mean $${s.active.mean.toFixed(2)}`,
+    };
+  });
+
+  if (useLogScale && wholesaleY.length > 0) {
+    const maxW = arrayMax(wholesaleY, 0);
+    const minW = arrayMin(wholesaleY, maxW);
+    const midLogY = (Math.log10(minW) + Math.log10(maxW)) / 2;
+    annotations.push({
+      xref: 'x',
+      yref: 'y',
+      x: wholesaleX[wholesaleX.length - 1],
+      y: midLogY,
+      ax: -124,
+      ay: 0,
+      arrowcolor: theme.colors.critical,
+      arrowhead: 2,
+      arrowsize: 0.85,
+      bgcolor: theme.colors.criticalSubtle,
+      bordercolor: theme.colors.critical,
+      borderwidth: 1,
+      borderpad: 3,
+      font: {
+        family: theme.typography.fontSans,
+        size: 10,
+        color: theme.colors.critical,
+      },
+      text: `${wholesaleY.length} wholesale ($${(minW / 1000).toFixed(1)}k–$${(maxW / 1000).toFixed(1)}k)`,
+    });
+  }
+
+  let maxRetail = 150;
+  let minPositive = Infinity;
+  for (const s of summaries) {
+    const sMax = arrayMax(s.active.values, 0);
+    if (sMax > maxRetail) maxRetail = sMax;
+    const sMin = arrayMin(s.active.values, Infinity);
+    if (sMin > 0 && sMin < minPositive) minPositive = sMin;
+  }
+  const maxAll = Math.max(maxRetail, arrayMax(wholesaleY, 0));
+  const logTicks = buildLogUsdTicks(
+    Number.isFinite(minPositive) ? minPositive : 20,
+    maxAll,
+  );
+
+  const layout: Partial<Layout> = {
+    datarevision: excludeTop1Pct ? 'trim' : 'full',
+    yaxis: useLogScale
+      ? {
+          title: { text: 'Order Value ($, log scale)' },
+          type: 'log',
+          tickmode: 'array',
+          tickvals: logTicks.tickvals,
+          ticktext: logTicks.ticktext,
+          showgrid: true,
+          griddash: 'dot',
+        }
+      : {
+          title: { text: 'Order Value ($)' },
+          type: 'linear',
+          tickprefix: '$',
+          range: [0, Math.ceil(maxRetail * 1.1)],
+          showgrid: true,
+          griddash: 'dot',
+        },
+    xaxis: {
+      showgrid: false,
+    },
+    violinmode: 'overlay',
+    margin: { l: 58, r: 24, t: 30, b: 36, pad: 4 },
+    showlegend: true,
+    annotations,
+  };
+
+  return {
+    traces,
+    layout,
+    summaryNote,
+    subtitle: excludeTop1Pct
+      ? 'Order value distributions (top 1% outliers excluded client-side)'
+      : 'Order value violin & box distributions with wholesale outliers marked',
+    hasDistributionOverlay: true,
+    hasPromoOverlay: false,
+  };
+}
