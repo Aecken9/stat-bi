@@ -1,0 +1,26 @@
+{
+  "dataset": "upload_7f3a9c",
+  "filters": ["date"],
+  "hypothesis": {
+    "metrics": [
+      {"name": "deal_value", "label": "deal_value", "kind": "continuous", "grain": "row"},
+      {"name": "touchpoints", "label": "touchpoints", "kind": "continuous", "grain": "row"}
+    ],
+    "group_by": [
+      {"name": "source", "grains": ["row"]}, {"name": "region", "grains": ["row"]},
+      {"name": "created_date:month", "grains": ["row"]}, {"name": "created_date:quarter", "grains": ["row"]}
+    ]
+  },
+  "regression": {
+    "outcomes": [
+      {"name": "deal_value", "family": "ols", "grain": "row"},
+      {"name": "touchpoints", "family": "ols", "grain": "row"}
+    ],
+    "predictors": [
+      {"name": "source", "grains": ["row"]}, {"name": "region", "grains": ["row"]},
+      {"name": "touchpoints", "grains": ["row"]}, {"name": "deal_value", "grains": ["row"]}
+    ]
+  },
+  "timeseries": {"metrics": ["rows", "deal_value", "touchpoints"]},
+  "distribution": {"metrics": ["deal_value", "touchpoints"]}
+}

@@ -13,7 +13,8 @@ parameters filled in, the query string dropped, and `/` replaced by `-`. Each fi
 `health`, `datasets`, `datasets-upload`, `dashboard-filter-options`, `dashboard-kpis`,
 `dashboard-chart-trend`, `dashboard-chart-channel`, `dashboard-chart-campaigns`, `dashboard-chart-aov`,
 `dashboard-blindspots`, `statlab-hypothesis`, `statlab-regression`, `statlab-timeseries`,
-`statlab-distribution`
+`statlab-distribution`, `datasets-upload_7f3a9c-overview`, `statlab-options-novacart`,
+`statlab-options-upload_7f3a9c`
 
 There is no per-lens variant: fixtures include the statistical-lens fields (`lens`, `lens_overlay`).
 
@@ -172,3 +173,37 @@ Categorical predictors are dummy-coded with the most frequent level as reference
 - `interpretation.details.statistics` is a free-form map; its keys depend on the request (for example `auc` instead of `r2` for logit fits, `shift_ms` only when a latency shift is found). The frontend shows whatever keys arrive.
 - **Lens on small cohorts:** when a chart's lens overlay can't be computed (campaigns: fewer than two campaigns; AOV: fewer than 3 orders in a quarter, or no promo comparison), the response still carries `data` and simply omits `lens_overlay`. It is not an error; Traditional data must never disappear when the lens is switched on.
 - KPI `delta_pct` with a zero previous value: deferred (stays 0 for now; tracked for Wave 3/4).
+
+## Wave 3 pins (orchestrator, 2026-12-04): BYO CSV
+Models are in `schemas.py` (`DatasetOverview*`, `StatLabOptionsResponse`); the routes are stubs answering
+from fixtures until L-CSV-API replaces them.
+
+### 1. Upload
+`POST /api/datasets/upload`, multipart `file`, UTF-8 CSV with a header row, at most 50 MB (larger ⇒ HTTP 413
+`upload_invalid`; unreadable, empty or binary ⇒ 400 `upload_invalid`, message never echoes server paths).
+The server picks `dataset_id` (`upload_` + 6 hex chars) and `table` (the file stem, lower-cased, non
+`[a-z0-9_]` characters replaced by `_`, prefixed `t_` if it starts with a digit). Column `role`: `id` (unique
+per row and integer or name ends in `id`), `date` (DuckDB detects DATE/TIMESTAMP), `numeric`, else
+`categorical`. Uploads then appear in `GET /api/datasets` with `source: "upload"` and `name` = the original file name.
+
+### 2. Overview: `POST /api/datasets/{dataset_id}/overview` with `{ lens }`
+The dashboard view for an uploaded dataset (the NovaCart dashboard endpoints answer `bad_filter` for uploads).
+One card per non-id column in file order: numeric (summary + histogram, 10–30 bins), categorical (top 10 values),
+date (counts per day, week or month, whichever gives 12–60 periods). `date_column` is the first date column.
+With `lens: "statistical"` the response adds `checks`, each with a runnable `investigate` preset:
+| kind | fires when | severity |
+|---|---|---|
+| `skew` | numeric with \|skew\| > 1 | `warn`; `critical` above 3 |
+| `small_n` | a categorical value with fewer than 30 rows (only for columns with ≤ 50 unique values) | `warn` |
+| `missing` | a column with more than 1% missing | `info`; `warn` above 10% |
+| `multiple_comparisons` | first numeric × each categorical with 3–20 groups: each group vs the rest (Welch), BH at 0.05 | `info` if none significant after BH, else `warn` |
+Filters other than `dataset`, `date_from` and `date_to` don't apply to uploads; dates filter `date_column`.
+
+### 3. Stat Lab options: `GET /api/statlab/options/{dataset}`
+The vocabulary for the four modules, so the Stat Lab forms work on any dataset. For `novacart` it is exactly
+"Wave 2 pins" §3. For an upload: every numeric column is a metric (`kind: "binary"` if it only holds 0/1,
+else `continuous`; `grain: "row"`); `group_by` = categorical columns with 2–50 values plus `<date_column>:month`
+and `<date_column>:quarter`; regression outcomes = numeric columns (`logit` for binary), predictors = numeric and
+categorical columns; timeseries metrics = `rows` (row count per period) plus numeric columns (needs a date column,
+else empty); distribution = numeric columns. `filters` lists which global filters apply.
+The four Stat Lab endpoints accept upload datasets with this vocabulary; same error codes as NovaCart.

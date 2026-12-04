@@ -1,0 +1,60 @@
+{
+  "dataset_id": "upload_7f3a9c",
+  "table": "marketing_leads",
+  "n_rows": 1200,
+  "date_column": "created_date",
+  "cards": [
+    {
+      "column": "deal_value", "role": "numeric",
+      "summary": {"n": 1163, "n_missing": 37, "mean": 4820.5, "median": 2310.0, "sd": 7915.2, "min": 120.0, "max": 98500.0, "skew": 5.84},
+      "histogram": {"bin_edges": [120, 3400, 6680, 9960, 13240, 16520, 19800, 23080, 26360, 29640, 98500], "counts": [702, 214, 98, 51, 29, 18, 12, 9, 7, 23]}
+    },
+    {
+      "column": "touchpoints", "role": "numeric",
+      "summary": {"n": 1200, "n_missing": 0, "mean": 4.6, "median": 4.0, "sd": 2.3, "min": 1.0, "max": 14.0, "skew": 0.92},
+      "histogram": {"bin_edges": [1, 2.3, 3.6, 4.9, 6.2, 7.5, 8.8, 10.1, 11.4, 12.7, 14], "counts": [148, 201, 263, 214, 160, 98, 61, 31, 16, 8]}
+    },
+    {
+      "column": "source", "role": "categorical", "n_unique": 6,
+      "top": [
+        {"value": "Webinar", "count": 412, "pct": 34.33},
+        {"value": "Paid Search", "count": 298, "pct": 24.83},
+        {"value": "Referral", "count": 201, "pct": 16.75},
+        {"value": "Trade Show", "count": 167, "pct": 13.92},
+        {"value": "Cold Email", "count": 104, "pct": 8.67},
+        {"value": "Partner", "count": 14, "pct": 1.17}
+      ]
+    },
+    {
+      "column": "region", "role": "categorical", "n_unique": 6,
+      "top": [
+        {"value": "Northeast", "count": 251, "pct": 20.92},
+        {"value": "West", "count": 236, "pct": 19.67},
+        {"value": "Southeast", "count": 210, "pct": 17.5},
+        {"value": "Midwest", "count": 198, "pct": 16.5},
+        {"value": "Southwest", "count": 172, "pct": 14.33},
+        {"value": "Pacific NW", "count": 133, "pct": 11.08}
+      ]
+    },
+    {
+      "column": "created_date", "role": "date",
+      "min": "2025-12-01", "max": "2026-11-30", "granularity": "month",
+      "series": [
+        {"period": "2025-12-01", "count": 92}, {"period": "2026-01-01", "count": 104}, {"period": "2026-02-01", "count": 97},
+        {"period": "2026-03-01", "count": 110}, {"period": "2026-04-01", "count": 101}, {"period": "2026-05-01", "count": 99},
+        {"period": "2026-06-01", "count": 95}, {"period": "2026-07-01", "count": 108}, {"period": "2026-08-01", "count": 103},
+        {"period": "2026-09-01", "count": 96}, {"period": "2026-10-01", "count": 100}, {"period": "2026-11-01", "count": 95}
+      ]
+    }
+  ],
+  "checks": [
+    {"kind": "skew", "severity": "critical", "column": "deal_value", "title": "The average deal is pulled up by a few large deals", "message": "deal_value is strongly right-skewed (skew 5.84): the mean ($4,820) is about twice the median ($2,310). Report the median, or the mean with the top 1% excluded.", "evidence": {"skew": 5.84, "mean": 4820.5, "median": 2310.0}, "investigate": {"module": "distribution", "params": {"metric": "deal_value", "trim_pct": 1}, "filters": {"dataset": "upload_7f3a9c"}}},
+    {"kind": "small_n", "severity": "warn", "column": "source", "title": "One source has too few rows to compare", "message": "source = Partner has only 14 rows; any rate or average for it is very noisy.", "evidence": {"value": "Partner", "n": 14}, "investigate": {"module": "hypothesis", "params": {"metric": "deal_value", "group_by": "source"}, "filters": {"dataset": "upload_7f3a9c"}}},
+    {"kind": "missing", "severity": "info", "column": "deal_value", "title": "Some deal values are missing", "message": "37 of 1,200 rows (3.1%) have no deal_value; they are left out of its statistics.", "evidence": {"n_missing": 37, "pct_missing": 3.08}, "investigate": {"module": "distribution", "params": {"metric": "deal_value", "trim_pct": 0}, "filters": {"dataset": "upload_7f3a9c"}}},
+    {"kind": "multiple_comparisons", "severity": "info", "column": "region", "title": "No region stands out once you account for testing six of them", "message": "Comparing deal_value across 6 regions: the smallest raw p-value is 0.04, but after Benjamini-Hochberg correction none is significant (min q = 0.24).", "evidence": {"groups_tested": 6, "significant_after_bh": 0, "min_p_value": 0.04, "min_q_value": 0.24}, "investigate": {"module": "hypothesis", "params": {"metric": "deal_value", "group_by": "region"}, "filters": {"dataset": "upload_7f3a9c"}}}
+  ],
+  "sql": [
+    {"label": "Column profile", "sql": "SELECT COUNT(*) AS n_rows, COUNT(deal_value) AS n_deal_value FROM marketing_leads", "params": []},
+    {"label": "Histogram: deal_value", "sql": "SELECT deal_value FROM marketing_leads WHERE deal_value IS NOT NULL", "params": []}
+  ]
+}

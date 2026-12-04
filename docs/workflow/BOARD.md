@@ -16,7 +16,7 @@ on the W2 lanes already running on it.
 | W0 Foundation | L-CONTRACT (C) · L-SCAFFOLD (G) | `schemas.py` + mocks + CI merged; `npm run build` and `pytest` green on master; orchestrator generates `frontend/src/api/types.ts` |
 | W1 Core | L-TRAPTEST (C, short) → L-DATA (G) · L-STATS (C) · L-FE-SHELL (G) | `test_traps.py` green; stats unit tests green; dashboard renders from mocks |
 | W2 Engine & Lens | L-API (C) · L-BIQ (G) · L-FE-LENS (G) · L-FE-LAB (G) | every endpoint live; UI switched from mocks to the real API |
-| W3 Experience | L-CSV (C) · L-TOUR (G) · L-DOCS (G) · L-E2E (C) | Playwright E2E green on the guided tour + CSV flow |
+| W3 Experience | L-CSV-API (C) · L-CSV-UI (G) · L-TOUR (G) · L-STATS-CP (C) · L-DOCS (G) → L-E2E (C) | Playwright E2E green on the guided tour + CSV flow |
 | W4 Hardening | cross-review sweep (C⇄G) · L-POLISH (G) · release (orchestrator) | Phase 5 checklist in DESIGN.md §5 all ticked |
 
 ## Lanes
@@ -28,14 +28,16 @@ on the W2 lanes already running on it.
 | L-DATA | W1 | G / Neon | `sql/**`, `backend/app/db/**` | L-TRAPTEST | `briefs/W1-L-DATA.md` | done |
 | L-STATS | W1 | C / Sonnet | `backend/app/services/{__init__,hypothesis,modeling,timeseries,distributions,interpret}.py`, `backend/tests/test_stats_*.py` | L-CONTRACT | `briefs/W1-L-STATS.md` | done |
 | L-FE-SHELL | W1 | G / Neon | `frontend/src/components/{HeaderBar,KpiStrip,DashboardGrid,SqlDrawer}*`, `frontend/src/App.tsx`, `frontend/src/state/**`, `frontend/package.json`, `frontend/package-lock.json`, `docs/img/w1-*.png` | L-SCAFFOLD | `briefs/W1-L-FE-SHELL.md` | done |
-| L-API | W2 | C / Sonnet | `backend/app/main.py`, `backend/app/routers/**`, `backend/app/services/blindspots.py`, `backend/tests/test_api_*.py`, additions to `backend/tests/conftest.py` | L-BIQ, L-STATS | `briefs/W2-L-API.md` | review |
+| L-API | W2 | C / Sonnet | `backend/app/main.py`, `backend/app/routers/**`, `backend/app/services/blindspots.py`, `backend/tests/test_api_*.py`, additions to `backend/tests/conftest.py` | L-BIQ, L-STATS | `briefs/W2-L-API.md` | done |
 | L-BIQ | W2 | G / Neon | `backend/app/services/bi_queries.py`, `sql/03_audit_queries.sql`, `backend/tests/test_bi_queries.py`, additive changes to `sql/02_semantic_views.sql` | L-DATA | `briefs/W2-L-BIQ.md` | done |
 | L-FE-LENS | W2 | G / Neon | `frontend/src/components/lens/**`, `frontend/src/charts/**`, `frontend/src/components/{DashboardGrid,KpiStrip}.tsx`, `docs/img/w2-lens-*.png` | L-FE-SHELL | `briefs/W2-L-FE-LENS.md` | done |
 | L-FE-LAB | W2 | G / Neon | `frontend/src/components/StatLab/**`, `frontend/src/App.tsx`, `frontend/src/state/**`, `docs/img/w2-lab-*.png` | L-FE-SHELL | `briefs/W2-L-FE-LAB.md` | done |
-| L-CSV | W3 | C / Sonnet | `backend/app/services/profiler.py`, `backend/app/routers/datasets.py`, `frontend/src/components/CsvUploadModal.tsx` | L-API | write at W2 gate | todo |
-| L-TOUR | W3 | G / Hydrogen | `frontend/src/components/GuidedTour.tsx`, `frontend/src/tour/**` | L-FE-LENS, L-FE-LAB | write at W2 gate | todo |
-| L-DOCS | W3 | G / Hydrogen | `README.md`, `docs/methodology.md`, `docs/architecture.md`, `docs/img/**` | W2 done | write at W2 gate | todo |
-| L-E2E | W3 | C / Sonnet | `e2e/**`, `playwright.config.ts` | W2 done | write at W2 gate | todo |
+| L-CSV-API | W3 | C / Sonnet | `backend/app/services/{profiler,upload_queries}.py`, `backend/app/routers/**`, `backend/app/main.py`, `backend/tests/test_csv_*.py`, additions to `backend/tests/conftest.py` | L-API | `briefs/W3-L-CSV-API.md` | doing |
+| L-CSV-UI | W3 | G / Hydrogen | `frontend/src/components/{CsvUploadModal.tsx,DatasetOverview/**,HeaderBar.tsx,StatLab/**}`, `frontend/src/App.tsx`, `frontend/src/state/**`, `docs/img/w3-csv-*.png` | L-FE-LAB | `briefs/W3-L-CSV-UI.md` | doing |
+| L-STATS-CP | W3 | C / Sonnet | `backend/app/services/{timeseries,blindspots}.py`, `backend/tests/test_stats_timeseries*.py`, `backend/tests/test_api_story.py` | L-API | `briefs/W3-L-STATS-CP.md` | doing |
+| L-TOUR | W3 | G / Hydrogen | `frontend/src/components/GuidedTour.tsx`, `frontend/src/tour/**`, `frontend/src/main.tsx`, `docs/img/w3-tour-*.png` | L-FE-LENS, L-FE-LAB | `briefs/W3-L-TOUR.md` | doing |
+| L-DOCS | W3 | G / Hydrogen | `README.md`, `docs/methodology.md`, `docs/architecture.md`, `docs/img/readme-*.png` | W2 done | `briefs/W3-L-DOCS.md` | doing |
+| L-E2E | W3 | C / Sonnet | `e2e/**`, `playwright.config.ts` | L-CSV-API, L-CSV-UI, L-TOUR | write when those merge | todo |
 | L-POLISH | W4 | G / Hydrogen | assigned per finding | W3 done | write at W3 gate | todo |
 
 ## Contract Change Requests
@@ -48,7 +50,7 @@ on the W2 lanes already running on it.
 | 5 | L-API | `backend/tests/test_schemas.py` | Replace the parametrized `test_stub_route_serves_its_fixture` with a test of the one remaining stub: `def test_upload_stub_serves_its_fixture():` then `response = call("datasets-upload")`, `assert response.status_code == 200, response.text`, `assert response.json() == load("datasets-upload")`. Keep the file's other tests | Live routes cannot equal the stub fixtures, so 13 of its 14 cases fail and CI's backend job on the L-API PR stays red until this lands (the new test also passes on today's `master`). `test_api_*.py` cover the live routes; CI has no prebuilt database, so any live-route test needs a seeded fixture such as `api_client`. Verified on a clean copy of the branch: 380 passed | accepted, applied on master |
 | 6 | L-API | `docs/contracts/API.md` (and `backend/app/schemas.py` for `delta_pct`) | Wave 2 pin 1: (a) two-group binary `power` and `mde_pp` may be null (sparse cells use Fisher's test); (b) `interpretation.details.statistics` keys depend on the request: `shift_ms` only for latency with a detected shift, `shift`/`shift_pct` only with a shift, logit fits have `auc` instead of `r2`, `naive_<term>`/`adjusted_<term>` follow the first predictor; (c) make KPI `delta_pct` nullable for a zero previous value, which is sent as 0 today | Real cohorts produce all three. A zero baseline currently reads as "0% change" | (a)(b) accepted, see API.md pin 5; (c) deferred to W3/W4 |
 | 7 | L-API | `docs/contracts/API.md` | Wave 2 pin 2: decide what the Statistical Lens does when a cohort is too small for a chart's overlay (campaigns: fewer than two campaigns; AOV: under 3 orders in a quarter, or no promo comparison). Option: send `data` without `lens_overlay` | L-API ships 422 `insufficient_data` with a message naming what is missing, so switching lens replaces data that Traditional BI shows | accepted: omit lens_overlay, keep data (API.md pin 5) |
-| 8 | L-API | `backend/app/services/timeseries.py` (L-STATS) | Refine each accepted changepoint's date with a least-squares two-mean split inside its segment | When a range ends soon after a step, or a cohort is small, the CUSUM split can date it far too early (the mobile step of 08-12 as 08-01). L-API now hides such steps from the card and overlay, but the Stat Lab still shows them, and no card appears where a refined date could be reported. A `stats-verifier` scratch test of the refinement on a single break read 08-12 in all 16 cohorts tried; multi-shift segments untested | |
+| 8 | L-API | `backend/app/services/timeseries.py` (L-STATS) | Refine each accepted changepoint's date with a least-squares two-mean split inside its segment | When a range ends soon after a step, or a cohort is small, the CUSUM split can date it far too early (the mobile step of 08-12 as 08-01). L-API now hides such steps from the card and overlay, but the Stat Lab still shows them, and no card appears where a refined date could be reported. A `stats-verifier` scratch test of the refinement on a single break read 08-12 in all 16 cohorts tried; multi-shift segments untested || accepted 2026-12-04: W3 lane L-STATS-CP |
 
 ## Handoff Log
 <!-- Append one block per finished lane, via docs/workflow/playbooks/lane-handoff.md -->
@@ -391,3 +393,21 @@ on the W2 lanes already running on it.
     - NITs: `multiple_testing` states the leader's session count and drops "survives correction" when no raw p is below 0.05; the `small_sample` spread floor rose from 0.1 to 0.5 pp; the largest shift's `shift_pct` is now the engine's own
   - The `6261cad` changes came after the verifier run and were checked by tests and the sweep, not by another subagent run
   - Verified: `uv run ruff check .` clean · `uv run pytest -q -rs`: 400 passed, 1 warning, none skipped · default-filter KPIs and blindspot evidence unchanged from the list above
+
+### W2 gate — 2026-12-04 — orchestrator: PASSED
+- Merged: PR #10 (L-BIQ), #11 (L-FE-LAB), #12 (L-FE-LENS), #13 (L-API); `master` at 4a96a41
+- Verified on `master`: seed ok · `pytest -q -rs`: 400 passed, 0 skipped · ruff clean · `npm ci`, lint, build, mock build ok
+- Live (uvicorn + `npm run dev`, no mocks; ui-qa with Playwright): Traditional and Lens render real numbers matching the DATA_SPEC story; all 7 blindspots present; all 7 Investigate handoffs give real results; filters update without errors. Default-filter timings: chart trend 0.53 s, channel 0.13 s, campaigns 0.11 s, AOV 0.20 s
+- CCR #8 accepted as W3 lane L-STATS-CP
+- W3 setup: API.md "Wave 3 pins" (upload, overview, Stat Lab options); `schemas.py` gains `DatasetOverview*` and `StatLabOptionsResponse` with stub routes and 3 fixtures; `types.ts` regenerated (additive only). L-CSV split into L-CSV-API (C) and L-CSV-UI (G)
+- Dispatched: L-CSV-API, L-CSV-UI, L-TOUR, L-STATS-CP, L-DOCS. L-E2E follows the CSV and tour merges
+
+### L-POLISH backlog (collected through W2)
+- Dashboard: Stat Lab presets with a short date range (Oct–Nov, Jul–Sep) leave the channel and AOV cards on 422 `insufficient_data` when the user returns; show a friendly "needs two full quarters in the date range" state instead of an error, and avoid the background refetch
+- Dashboard: in Lens, the campaign and AOV callout pills took 5–8 s to appear on a fresh load (API calls are < 0.7 s); investigate request contention
+- Investigate presets overwrite the global filters, so the blindspot count changes (7 → 2–6) after a handoff; consider restoring filters on Back to the dashboard
+- Simpson preset opens only the aggregate Q2 vs Q3 test; consider a per-channel view
+- Promo LTV subtitle mixes per-customer LTV with a per-order margin figure; Distribution interpretation lacks $ units
+- Stat Lab: the blindspot banner stays on other module tabs; the "Observed" label sits on the bootstrap histogram bars; the histogram legend is tall at 1024 px
+- Lens: promo effect axis reads "$−40" (should be "−$40"); the wholesale callout stays while outliers are excluded; AOV violin mean labels overlap at small cohorts (West + mobile)
+- KPI `delta_pct` with a zero previous value (CCR #6c)

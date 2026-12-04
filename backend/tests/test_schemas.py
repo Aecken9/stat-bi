@@ -23,6 +23,24 @@ ENDPOINTS: dict[str, tuple[Any, str, str, dict[str, Any] | None]] = {
     "health": (s.HealthResponse, "GET", "/api/health", None),
     "datasets": (list[s.Dataset], "GET", "/api/datasets", None),
     "datasets-upload": (s.DatasetUploadResponse, "POST", "/api/datasets/upload", None),
+    "datasets-upload_7f3a9c-overview": (
+        s.DatasetOverviewResponse,
+        "POST",
+        "/api/datasets/upload_7f3a9c/overview",
+        {"lens": "statistical"},
+    ),
+    "statlab-options-novacart": (
+        s.StatLabOptionsResponse,
+        "GET",
+        "/api/statlab/options/novacart",
+        None,
+    ),
+    "statlab-options-upload_7f3a9c": (
+        s.StatLabOptionsResponse,
+        "GET",
+        "/api/statlab/options/upload_7f3a9c",
+        None,
+    ),
     "dashboard-filter-options": (
         s.FilterOptionsResponse,
         "GET",
@@ -113,7 +131,7 @@ def test_mock_files_match_the_names_in_api_md():
     section = API_MD.read_text(encoding="utf-8").split("## Mock fixture file names")[1]
     section = section.split("\n## ")[0]
     listed = section.split("Each file holds the response body.")[1].split("There is no per-lens")[0]
-    expected = set(re.findall(r"`([a-z0-9-]+)`", listed))
+    expected = set(re.findall(r"`([a-z0-9_-]+)`", listed))
     assert expected == set(ENDPOINTS)
     assert {path.stem for path in MOCKS_DIR.glob("*.json")} == expected
 
@@ -153,6 +171,8 @@ def test_openapi_lists_exactly_the_contract_operations():
         ("POST", "/api/statlab/regression"),
         ("POST", "/api/statlab/timeseries"),
         ("POST", "/api/statlab/distribution"),
+        ("POST", "/api/datasets/{dataset_id}/overview"),
+        ("GET", "/api/statlab/options/{dataset}"),
     }
     components = spec["components"]["schemas"]
     assert [name for name in components if name.startswith("Filters")] == ["Filters"]
@@ -166,6 +186,10 @@ def test_route_declares_its_contract_models(name):
     path = url.split("?")[0]
     if name.startswith("dashboard-chart-"):
         path = "/api/dashboard/chart/{chart_id}"
+    if name.endswith("-overview"):
+        path = "/api/datasets/{dataset_id}/overview"
+    if name.startswith("statlab-options-"):
+        path = "/api/statlab/options/{dataset}"
     operation = app.openapi()["paths"][path][method.lower()]
     schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
     if name == "datasets":
@@ -248,7 +272,8 @@ def test_every_sql_trace_has_one_param_per_placeholder():
     assert traces
     for name, entry in traces:
         assert entry["sql"].count("?") == len(entry["params"]), (name, entry["label"])
-        assert "vw_" in entry["sql"], (name, entry["label"])
+        if "upload_" not in name:  # uploaded tables have no governed views
+            assert "vw_" in entry["sql"], (name, entry["label"])
 
 
 def test_blindspots_cover_every_kind_with_a_runnable_preset():

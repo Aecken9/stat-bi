@@ -173,6 +173,90 @@ class DatasetUploadResponse(ApiModel):
     columns: list[UploadedColumn]
 
 
+# --- Uploaded-dataset overview (Wave 3, API.md "Wave 3 pins") ---------------------------------
+
+OverviewCheckKind = Literal["skew", "small_n", "missing", "multiple_comparisons"]
+
+
+class DatasetOverviewRequest(ApiModel):
+    lens: Lens
+
+
+class ColumnHistogram(ApiModel):
+    bin_edges: list[float]
+    counts: list[int]
+
+
+class NumericSummary(ApiModel):
+    n: int = Field(ge=0)
+    n_missing: int = Field(ge=0)
+    mean: float | None = None
+    median: float | None = None
+    sd: float | None = None
+    min: float | None = None
+    max: float | None = None
+    skew: float | None = None
+
+
+class NumericCard(ApiModel):
+    column: str
+    role: Literal["numeric"]
+    summary: NumericSummary
+    histogram: ColumnHistogram
+
+
+class CategoryCount(ApiModel):
+    value: str
+    count: int = Field(ge=0)
+    pct: float
+
+
+class CategoricalCard(ApiModel):
+    column: str
+    role: Literal["categorical"]
+    n_unique: int = Field(ge=0)
+    top: list[CategoryCount] = Field(description="At most 10 values, most frequent first")
+
+
+class PeriodCount(ApiModel):
+    period: dt.date
+    count: int = Field(ge=0)
+
+
+class DateCard(ApiModel):
+    column: str
+    role: Literal["date"]
+    min: dt.date | None = None
+    max: dt.date | None = None
+    granularity: Literal["day", "week", "month"]
+    series: list[PeriodCount]
+
+
+OverviewCard = Annotated[NumericCard | CategoricalCard | DateCard, Field(discriminator="role")]
+
+
+class OverviewCheck(ApiModel):
+    kind: OverviewCheckKind
+    severity: Severity
+    column: str
+    title: str
+    message: str
+    evidence: dict[str, float | str]
+    investigate: StatLabPreset
+
+
+class DatasetOverviewResponse(ApiModel):
+    dataset_id: str
+    table: str
+    n_rows: int = Field(ge=0)
+    date_column: str | None = None
+    cards: list[OverviewCard] = Field(description="One per non-id column, in file order")
+    checks: list[OverviewCheck] | None = Field(
+        default=None, description="Statistical Lens only; omitted in traditional mode"
+    )
+    sql: SqlTrace
+
+
 # --- Dashboard ------------------------------------------------------------------------------
 
 
@@ -337,3 +421,51 @@ class DistributionResponse(ApiModel):
     sensitivity: list[SensitivityPoint]
     interpretation: Interpretation
     sql: SqlTrace
+
+
+# --- Stat Lab options (Wave 3) --------------------------------------------------------------
+
+Grain = Literal["session", "order", "row"]
+
+
+class MetricOption(ApiModel):
+    name: str
+    label: str
+    kind: Literal["binary", "continuous"]
+    grain: Grain
+
+
+class GroupOption(ApiModel):
+    name: str
+    grains: list[Grain]
+
+
+class OutcomeOption(ApiModel):
+    name: str
+    family: Literal["ols", "logit"]
+    grain: Grain
+
+
+class HypothesisOptions(ApiModel):
+    metrics: list[MetricOption]
+    group_by: list[GroupOption]
+
+
+class RegressionOptions(ApiModel):
+    outcomes: list[OutcomeOption]
+    predictors: list[GroupOption]
+
+
+class MetricList(ApiModel):
+    metrics: list[str]
+
+
+class StatLabOptionsResponse(ApiModel):
+    dataset: str
+    filters: list[Literal["date", "channels", "regions", "devices", "tiers"]] = Field(
+        description="Which global filters apply to this dataset"
+    )
+    hypothesis: HypothesisOptions
+    regression: RegressionOptions
+    timeseries: MetricList
+    distribution: MetricList

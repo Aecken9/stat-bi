@@ -1,0 +1,33 @@
+{
+  "dataset": "novacart",
+  "filters": ["date", "channels", "regions", "devices", "tiers"],
+  "hypothesis": {
+    "metrics": [
+      {"name": "converted", "label": "Conversion rate", "kind": "binary", "grain": "session"},
+      {"name": "checkout_latency_ms", "label": "Checkout latency (ms)", "kind": "continuous", "grain": "session"},
+      {"name": "gross_revenue", "label": "Order value (USD)", "kind": "continuous", "grain": "order"},
+      {"name": "net_margin", "label": "Net margin (USD)", "kind": "continuous", "grain": "order"}
+    ],
+    "group_by": [
+      {"name": "month", "grains": ["session", "order"]}, {"name": "quarter", "grains": ["session", "order"]},
+      {"name": "channel", "grains": ["session", "order"]}, {"name": "region", "grains": ["session", "order"]},
+      {"name": "device", "grains": ["session", "order"]}, {"name": "tier", "grains": ["session", "order"]},
+      {"name": "promo", "grains": ["order"]}, {"name": "campaign_name", "grains": ["session", "order"]}
+    ]
+  },
+  "regression": {
+    "outcomes": [
+      {"name": "net_margin", "family": "ols", "grain": "order"},
+      {"name": "gross_revenue", "family": "ols", "grain": "order"},
+      {"name": "converted", "family": "logit", "grain": "session"}
+    ],
+    "predictors": [
+      {"name": "promo", "grains": ["order"]}, {"name": "tenure_days", "grains": ["session", "order"]},
+      {"name": "tier", "grains": ["session", "order"]}, {"name": "channel", "grains": ["session", "order"]},
+      {"name": "device", "grains": ["session", "order"]}, {"name": "region", "grains": ["session", "order"]},
+      {"name": "is_wholesale", "grains": ["order"]}
+    ]
+  },
+  "timeseries": {"metrics": ["sessions", "orders", "conversion_pct", "revenue", "net_margin", "aov", "checkout_latency_ms"]},
+  "distribution": {"metrics": ["gross_revenue", "net_margin", "checkout_latency_ms"]}
+}

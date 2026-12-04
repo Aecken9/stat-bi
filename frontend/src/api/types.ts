@@ -55,6 +55,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/datasets/{dataset_id}/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Dataset Overview */
+        post: operations["dataset_overview_api_datasets__dataset_id__overview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/statlab/options/{dataset}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Statlab Options */
+        get: operations["statlab_options_api_statlab_options__dataset__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/dashboard/filter-options": {
         parameters: {
             query?: never;
@@ -253,6 +287,32 @@ export interface components {
              */
             file: string;
         };
+        /** CategoricalCard */
+        CategoricalCard: {
+            /** Column */
+            column: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            role: "categorical";
+            /** N Unique */
+            n_unique: number;
+            /**
+             * Top
+             * @description At most 10 values, most frequent first
+             */
+            top: components["schemas"]["CategoryCount"][];
+        };
+        /** CategoryCount */
+        CategoryCount: {
+            /** Value */
+            value: string;
+            /** Count */
+            count: number;
+            /** Pct */
+            pct: number;
+        };
         /** Changepoint */
         Changepoint: {
             /**
@@ -312,6 +372,13 @@ export interface components {
             /** P Value */
             p_value: number;
         };
+        /** ColumnHistogram */
+        ColumnHistogram: {
+            /** Bin Edges */
+            bin_edges: number[];
+            /** Counts */
+            counts: number[];
+        };
         /** Dataset */
         Dataset: {
             /** Id */
@@ -328,6 +395,37 @@ export interface components {
                 [key: string]: number;
             };
         };
+        /** DatasetOverviewRequest */
+        DatasetOverviewRequest: {
+            /**
+             * Lens
+             * @enum {string}
+             */
+            lens: "traditional" | "statistical";
+        };
+        /** DatasetOverviewResponse */
+        DatasetOverviewResponse: {
+            /** Dataset Id */
+            dataset_id: string;
+            /** Table */
+            table: string;
+            /** N Rows */
+            n_rows: number;
+            /** Date Column */
+            date_column?: string | null;
+            /**
+             * Cards
+             * @description One per non-id column, in file order
+             */
+            cards: (components["schemas"]["NumericCard"] | components["schemas"]["CategoricalCard"] | components["schemas"]["DateCard"])[];
+            /**
+             * Checks
+             * @description Statistical Lens only; omitted in traditional mode
+             */
+            checks?: components["schemas"]["OverviewCheck"][] | null;
+            /** Sql */
+            sql: components["schemas"]["SqlTraceEntry"][];
+        };
         /** DatasetUploadResponse */
         DatasetUploadResponse: {
             /** Dataset Id */
@@ -336,6 +434,27 @@ export interface components {
             table: string;
             /** Columns */
             columns: components["schemas"]["UploadedColumn"][];
+        };
+        /** DateCard */
+        DateCard: {
+            /** Column */
+            column: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            role: "date";
+            /** Min */
+            min?: string | null;
+            /** Max */
+            max?: string | null;
+            /**
+             * Granularity
+             * @enum {string}
+             */
+            granularity: "day" | "week" | "month";
+            /** Series */
+            series: components["schemas"]["PeriodCount"][];
         };
         /** DistributionRequest */
         DistributionRequest: {
@@ -465,6 +584,13 @@ export interface components {
             /** Hi95 */
             hi95: number;
         };
+        /** GroupOption */
+        GroupOption: {
+            /** Name */
+            name: string;
+            /** Grains */
+            grains: ("session" | "order" | "row")[];
+        };
         /** HealthResponse */
         HealthResponse: {
             /**
@@ -474,6 +600,13 @@ export interface components {
             status: "ok";
             /** Dataset Version */
             dataset_version: string;
+        };
+        /** HypothesisOptions */
+        HypothesisOptions: {
+            /** Metrics */
+            metrics: components["schemas"]["MetricOption"][];
+            /** Group By */
+            group_by: components["schemas"]["GroupOption"][];
         };
         /** HypothesisRequest */
         HypothesisRequest: {
@@ -569,12 +702,114 @@ export interface components {
             /** Sql */
             sql: components["schemas"]["SqlTraceEntry"][];
         };
+        /** MetricList */
+        MetricList: {
+            /** Metrics */
+            metrics: string[];
+        };
+        /** MetricOption */
+        MetricOption: {
+            /** Name */
+            name: string;
+            /** Label */
+            label: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "binary" | "continuous";
+            /**
+             * Grain
+             * @enum {string}
+             */
+            grain: "session" | "order" | "row";
+        };
+        /** NumericCard */
+        NumericCard: {
+            /** Column */
+            column: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            role: "numeric";
+            summary: components["schemas"]["NumericSummary"];
+            histogram: components["schemas"]["ColumnHistogram"];
+        };
+        /** NumericSummary */
+        NumericSummary: {
+            /** N */
+            n: number;
+            /** N Missing */
+            n_missing: number;
+            /** Mean */
+            mean?: number | null;
+            /** Median */
+            median?: number | null;
+            /** Sd */
+            sd?: number | null;
+            /** Min */
+            min?: number | null;
+            /** Max */
+            max?: number | null;
+            /** Skew */
+            skew?: number | null;
+        };
+        /** OutcomeOption */
+        OutcomeOption: {
+            /** Name */
+            name: string;
+            /**
+             * Family
+             * @enum {string}
+             */
+            family: "ols" | "logit";
+            /**
+             * Grain
+             * @enum {string}
+             */
+            grain: "session" | "order" | "row";
+        };
         /** Outlier */
         Outlier: {
             /** Id */
             id: number | string;
             /** Value */
             value: number;
+        };
+        /** OverviewCheck */
+        OverviewCheck: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "skew" | "small_n" | "missing" | "multiple_comparisons";
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "info" | "warn" | "critical";
+            /** Column */
+            column: string;
+            /** Title */
+            title: string;
+            /** Message */
+            message: string;
+            /** Evidence */
+            evidence: {
+                [key: string]: number | string;
+            };
+            investigate: components["schemas"]["StatLabPreset"];
+        };
+        /** PeriodCount */
+        PeriodCount: {
+            /**
+             * Period
+             * Format: date
+             */
+            period: string;
+            /** Count */
+            count: number;
         };
         /** RegressionFit */
         RegressionFit: {
@@ -584,6 +819,13 @@ export interface components {
             auc?: number | null;
             /** N */
             n: number;
+        };
+        /** RegressionOptions */
+        RegressionOptions: {
+            /** Outcomes */
+            outcomes: components["schemas"]["OutcomeOption"][];
+            /** Predictors */
+            predictors: components["schemas"]["GroupOption"][];
         };
         /** RegressionRequest */
         RegressionRequest: {
@@ -645,6 +887,20 @@ export interface components {
             assumptions: components["schemas"]["Assumption"][];
             /** Notes */
             notes: string;
+        };
+        /** StatLabOptionsResponse */
+        StatLabOptionsResponse: {
+            /** Dataset */
+            dataset: string;
+            /**
+             * Filters
+             * @description Which global filters apply to this dataset
+             */
+            filters: ("date" | "channels" | "regions" | "devices" | "tiers")[];
+            hypothesis: components["schemas"]["HypothesisOptions"];
+            regression: components["schemas"]["RegressionOptions"];
+            timeseries: components["schemas"]["MetricList"];
+            distribution: components["schemas"]["MetricList"];
         };
         /** StatLabPreset */
         StatLabPreset: {
@@ -831,6 +1087,90 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DatasetUploadResponse"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    dataset_overview_api_datasets__dataset_id__overview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DatasetOverviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetOverviewResponse"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    statlab_options_api_statlab_options__dataset__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatLabOptionsResponse"];
                 };
             };
             /** @description Client error */
