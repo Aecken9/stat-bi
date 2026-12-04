@@ -1,0 +1,200 @@
+import {
+  computeAovQuarterSummaries,
+  computeNaivePromoMarginDiff,
+} from '../../charts/lensBuilders';
+import {
+  formatPValue,
+  formatSignedUsd,
+  type AovChartData,
+  type AovLensOverlay,
+} from './types';
+
+export function AovLensBanner({
+  data,
+  overlay,
+  view,
+  excludeTop1Pct,
+  onToggleExcludeTop1Pct,
+}: {
+  data: AovChartData;
+  overlay: AovLensOverlay | null;
+  view: 'quarters' | 'promo';
+  excludeTop1Pct: boolean;
+  onToggleExcludeTop1Pct: () => void;
+}) {
+  if (!overlay) return null;
+
+  if (view === 'promo') {
+    const adjusted = overlay.promo_adjusted;
+    const naive = computeNaivePromoMarginDiff(data);
+    if (!adjusted || !naive) return null;
+
+    const reversed =
+      (naive.diff > 0 && adjusted.estimate < 0) ||
+      (naive.diff < 0 && adjusted.estimate > 0);
+
+    return (
+      <div
+        role="status"
+        data-lens-banner="aov-promo"
+        className="space-y-2 rounded-md border border-critical/30 bg-critical-subtle/50 px-3 py-2.5 text-xs"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-critical">
+            <span aria-hidden="true">▲</span>
+            {reversed
+              ? 'Confounded Promo Effect — Sign Reversal'
+              : 'Adjusted Promo Effect (OLS)'}
+          </span>
+          <span className="tabular-nums font-mono text-[10px] text-ink-secondary">
+            {formatPValue(adjusted.p_value)}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className="rounded-sm border border-warning/30 bg-warning-subtle/70 px-2.5 py-1.5">
+            <div className="text-[10px] font-medium uppercase tracking-wide text-warning">
+              Naive BI (Unadjusted)
+            </div>
+            <div className="mt-0.5 tabular-nums text-xs font-semibold text-ink">
+              {formatSignedUsd(naive.diff)} / order margin
+            </div>
+            <div className="tabular-nums text-[10px] text-ink-secondary">
+              LTV ${naive.promoLtv.toFixed(0)} vs ${naive.baseLtv.toFixed(0)}{' '}
+              (VIP bias)
+            </div>
+          </div>
+
+          <div className="rounded-sm border border-critical/30 bg-surface px-2.5 py-1.5">
+            <div className="text-[10px] font-medium uppercase tracking-wide text-critical">
+              Adjusted (Controlling Tier + Tenure)
+            </div>
+            <div className="mt-0.5 tabular-nums text-xs font-semibold text-critical">
+              {formatSignedUsd(adjusted.estimate)} / order margin
+            </div>
+            <div className="tabular-nums text-[10px] text-ink-secondary">
+              95% CI [{formatSignedUsd(adjusted.ci_low)},{' '}
+              {formatSignedUsd(adjusted.ci_high)}]
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const summaries = computeAovQuarterSummaries(overlay, excludeTop1Pct);
+  if (summaries.length === 0) return null;
+
+  const totalWholesale = overlay.wholesale_values.length;
+  const totalExcluded = summaries.reduce(
+    (sum, s) => sum + s.active.excludedCount,
+    0,
+  );
+
+  return (
+    <div
+      data-lens-banner="aov-quarters"
+      className="space-y-2 rounded-md border border-border bg-surface-subtle px-3 py-2 text-[11px]"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={excludeTop1Pct}
+          data-toggle="exclude-top-1pct"
+          onClick={onToggleExcludeTop1Pct}
+          className={`inline-flex items-center gap-2 rounded-sm border px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+            excludeTop1Pct
+              ? 'border-accent bg-accent-subtle text-accent-ink'
+              : 'border-border-strong bg-surface text-ink-secondary hover:text-ink'
+          }`}
+        >
+          <span
+            aria-hidden="true"
+            className={`relative inline-flex h-3.5 w-6 shrink-0 items-center rounded-full transition-colors ${
+              excludeTop1Pct ? 'bg-accent' : 'bg-border-strong'
+            }`}
+          >
+            <span
+              className={`inline-block h-2.5 w-2.5 rounded-full bg-surface transition-transform ${
+                excludeTop1Pct ? 'translate-x-3' : 'translate-x-0.5'
+              }`}
+            />
+          </span>
+          <span>Exclude Top 1% Outliers</span>
+        </button>
+
+        {totalWholesale > 0 && (
+          <span
+            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 tabular-nums text-[10px] font-medium ${
+              excludeTop1Pct
+                ? 'border-signal/30 bg-signal-subtle text-signal'
+                : 'border-critical/25 bg-critical-subtle text-critical'
+            }`}
+          >
+            <span aria-hidden="true">{excludeTop1Pct ? '○' : '●'}</span>
+            {excludeTop1Pct
+              ? `${totalExcluded} top-1% orders excluded (incl. ${totalWholesale} wholesale)`
+              : `${totalWholesale} wholesale outliers marked`}
+          </span>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+        {summaries.map((s) => {
+          const isExtremeSkew = s.skew !== null && Math.abs(s.skew) >= 3;
+          const meanShift = s.active.mean - s.full.mean;
+          return (
+            <div
+              key={s.period}
+              className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-sm border border-border/80 bg-surface px-2.5 py-1.5 tabular-nums"
+            >
+              <div>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-semibold text-ink">{s.period}</span>
+                  {s.skew !== null && (
+                    <span
+                      className={`rounded-sm px-1.5 py-0.5 font-mono text-[10px] font-medium ${
+                        isExtremeSkew
+                          ? 'bg-warning-subtle text-warning'
+                          : 'bg-surface-muted text-ink-secondary'
+                      }`}
+                    >
+                      skew γ₁ = {s.skew.toFixed(2)}
+                    </span>
+                  )}
+                </div>
+                <div className="mt-0.5 text-[10px] text-ink-muted">
+                  Median ${s.active.median.toFixed(2)} · n ={' '}
+                  {s.active.count.toLocaleString()}
+                </div>
+              </div>
+
+              <div className="text-right">
+                <div className="text-xs font-semibold text-ink">
+                  {excludeTop1Pct ? (
+                    <>
+                      <span className="mr-1 text-[10px] font-normal text-ink-muted line-through">
+                        ${s.full.mean.toFixed(2)}
+                      </span>
+                      <span className="text-accent-ink">
+                        ${s.active.mean.toFixed(2)}
+                      </span>
+                    </>
+                  ) : (
+                    <span>${s.active.mean.toFixed(2)}</span>
+                  )}
+                </div>
+                <div className="text-[10px] text-ink-muted">
+                  {excludeTop1Pct
+                    ? `Mean ${formatSignedUsd(meanShift)}`
+                    : 'Mean AOV'}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

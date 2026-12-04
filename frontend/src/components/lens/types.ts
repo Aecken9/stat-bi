@@ -1,0 +1,708 @@
+import type { components } from '../../api/types';
+
+export type Coef = components['schemas']['Coef'];
+
+/* -------------------------------------------------------------------------- */
+/* Local view types for untyped v1 ChartData & LensOverlay shapes (API.md)    */
+/* -------------------------------------------------------------------------- */
+
+export interface TrendPoint {
+  period: string;
+  sessions: number;
+  orders: number;
+  conversion_pct: number;
+  revenue: number;
+  aov: number;
+}
+
+export interface TrendChartData {
+  granularity?: string;
+  points: TrendPoint[];
+}
+
+export interface TrendConversionCi {
+  period: string;
+  ci_low: number;
+  ci_high: number;
+}
+
+export interface TrendChangepoint {
+  metric: string;
+  device: string | null;
+  date: string;
+  magnitude: number;
+  p_value: number;
+}
+
+export interface TrendLensOverlay {
+  conversion_ci: TrendConversionCi[];
+  changepoints: TrendChangepoint[];
+}
+
+export interface ChannelQuarter {
+  sessions: number;
+  orders: number;
+  conversion_pct: number;
+  spend: number;
+}
+
+export interface ChannelRow {
+  channel: string;
+  q2: ChannelQuarter;
+  q3: ChannelQuarter;
+}
+
+export interface ChannelChartData {
+  periods: string[];
+  rows: ChannelRow[];
+  overall: {
+    q2: ChannelQuarter;
+    q3: ChannelQuarter;
+  } | null;
+}
+
+export interface KitagawaBreakdown {
+  total_change_pp: number;
+  rate_effect_pp: number;
+  mix_effect_pp: number;
+}
+
+export interface ChannelLensRow {
+  channel: string;
+  q2_share_pct: number;
+  q3_share_pct: number;
+  q2_ci_pct: [number, number] | null;
+  q3_ci_pct: [number, number] | null;
+  rate_effect_pp: number;
+  mix_effect_pp: number;
+}
+
+export interface ChannelLensOverlay {
+  simpson_detected: boolean;
+  kitagawa: KitagawaBreakdown | null;
+  channels: ChannelLensRow[];
+}
+
+export interface CampaignRow {
+  campaign_id: number;
+  campaign_name: string;
+  channel: string;
+  start_date: string;
+  end_date: string;
+  sessions: number;
+  orders: number;
+  conversion_pct: number;
+  spend: number | null;
+  revenue: number;
+  roi: number | null;
+}
+
+export interface CampaignsChartData {
+  rows: CampaignRow[];
+}
+
+export interface CampaignLensRow {
+  campaign_id: number;
+  ci_low: number;
+  ci_high: number;
+  shrunk_pct: number;
+  raw_rank: number;
+  shrunk_rank: number;
+  p_value: number;
+  q_value: number;
+  significant: boolean;
+}
+
+export interface CampaignFunnel {
+  n: number[];
+  lo95_pct: number[];
+  hi95_pct: number[];
+  lo998_pct: number[];
+  hi998_pct: number[];
+}
+
+export interface CampaignsLensOverlay {
+  pooled_rate_pct: number | null;
+  prior: { alpha: number; beta: number } | null;
+  fdr_q: number | null;
+  n_significant: number | null;
+  rows: CampaignLensRow[];
+  funnel: CampaignFunnel | null;
+}
+
+export interface AovQuarterRow {
+  period: string;
+  orders: number;
+  revenue: number;
+  mean_order_value: number;
+  median_order_value: number;
+}
+
+export interface AovPromoRow {
+  group: string;
+  customers: number;
+  orders: number;
+  mean_ltv: number;
+  mean_net_margin: number;
+}
+
+export interface AovChartData {
+  quarters: AovQuarterRow[];
+  promo: AovPromoRow[];
+}
+
+export interface AovDistribution {
+  period: string;
+  skew: number | null;
+  mean_excl_top1pct: number | null;
+  values: number[];
+}
+
+export interface AovLensOverlay {
+  distributions: AovDistribution[];
+  wholesale_values: number[];
+  promo_adjusted: Coef | null;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Defensive narrowing helpers                                                */
+/* -------------------------------------------------------------------------- */
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function asFiniteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function asString(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
+function asNumberPair(value: unknown): [number, number] | null {
+  if (!Array.isArray(value) || value.length < 2) return null;
+  const lo = asFiniteNumber(value[0]);
+  const hi = asFiniteNumber(value[1]);
+  if (lo === null || hi === null) return null;
+  return [lo, hi];
+}
+
+function asNumberArray(value: unknown): number[] {
+  if (!Array.isArray(value)) return [];
+  const out: number[] = [];
+  for (const item of value) {
+    const n = asFiniteNumber(item);
+    if (n !== null) out.push(n);
+  }
+  return out;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Parsers                                                                    */
+/* -------------------------------------------------------------------------- */
+
+export function parseTrendData(raw: unknown): TrendChartData {
+  if (!isRecord(raw)) return { points: [] };
+  const granularity = asString(raw.granularity) ?? undefined;
+  const rawPoints = Array.isArray(raw.points) ? raw.points : [];
+  const points: TrendPoint[] = [];
+
+  for (const item of rawPoints) {
+    if (!isRecord(item)) continue;
+    const period = asString(item.period);
+    const sessions = asFiniteNumber(item.sessions);
+    const orders = asFiniteNumber(item.orders);
+    const conversion_pct = asFiniteNumber(item.conversion_pct);
+    const revenue = asFiniteNumber(item.revenue);
+    const aov = asFiniteNumber(item.aov);
+    if (
+      period !== null &&
+      sessions !== null &&
+      orders !== null &&
+      conversion_pct !== null &&
+      revenue !== null &&
+      aov !== null
+    ) {
+      points.push({ period, sessions, orders, conversion_pct, revenue, aov });
+    }
+  }
+
+  return { granularity, points };
+}
+
+export function parseTrendOverlay(raw: unknown): TrendLensOverlay | null {
+  if (!isRecord(raw)) return null;
+
+  const conversion_ci: TrendConversionCi[] = [];
+  if (Array.isArray(raw.conversion_ci)) {
+    for (const item of raw.conversion_ci) {
+      if (!isRecord(item)) continue;
+      const period = asString(item.period);
+      const ci_low = asFiniteNumber(item.ci_low);
+      const ci_high = asFiniteNumber(item.ci_high);
+      if (period !== null && ci_low !== null && ci_high !== null) {
+        conversion_ci.push({ period, ci_low, ci_high });
+      }
+    }
+  }
+
+  const changepoints: TrendChangepoint[] = [];
+  if (Array.isArray(raw.changepoints)) {
+    for (const item of raw.changepoints) {
+      if (!isRecord(item)) continue;
+      const metric = asString(item.metric);
+      const date = asString(item.date);
+      const magnitude = asFiniteNumber(item.magnitude);
+      const p_value = asFiniteNumber(item.p_value);
+      const device = asString(item.device);
+      if (
+        metric !== null &&
+        date !== null &&
+        magnitude !== null &&
+        p_value !== null
+      ) {
+        changepoints.push({ metric, device, date, magnitude, p_value });
+      }
+    }
+  }
+
+  if (conversion_ci.length === 0 && changepoints.length === 0) return null;
+  return { conversion_ci, changepoints };
+}
+
+function parseChannelQuarter(raw: unknown): ChannelQuarter | null {
+  if (!isRecord(raw)) return null;
+  const sessions = asFiniteNumber(raw.sessions);
+  const orders = asFiniteNumber(raw.orders);
+  const conversion_pct = asFiniteNumber(raw.conversion_pct);
+  const spend = asFiniteNumber(raw.spend);
+  if (
+    sessions === null ||
+    orders === null ||
+    conversion_pct === null ||
+    spend === null
+  ) {
+    return null;
+  }
+  return { sessions, orders, conversion_pct, spend };
+}
+
+export function parseChannelData(raw: unknown): ChannelChartData {
+  if (!isRecord(raw)) return { periods: [], rows: [], overall: null };
+
+  const periods = Array.isArray(raw.periods)
+    ? raw.periods.filter((p): p is string => typeof p === 'string')
+    : [];
+
+  const rows: ChannelRow[] = [];
+  if (Array.isArray(raw.rows)) {
+    for (const item of raw.rows) {
+      if (!isRecord(item)) continue;
+      const channel = asString(item.channel);
+      const q2 = parseChannelQuarter(item.q2);
+      const q3 = parseChannelQuarter(item.q3);
+      if (channel !== null && q2 && q3) {
+        rows.push({ channel, q2, q3 });
+      }
+    }
+  }
+
+  let overall: ChannelChartData['overall'] = null;
+  if (isRecord(raw.overall)) {
+    const q2 = parseChannelQuarter(raw.overall.q2);
+    const q3 = parseChannelQuarter(raw.overall.q3);
+    if (q2 && q3) overall = { q2, q3 };
+  }
+
+  return { periods, rows, overall };
+}
+
+export function parseChannelOverlay(raw: unknown): ChannelLensOverlay | null {
+  if (!isRecord(raw)) return null;
+
+  const simpson_detected = raw.simpson_detected === true;
+
+  let kitagawa: KitagawaBreakdown | null = null;
+  if (isRecord(raw.kitagawa)) {
+    const total_change_pp = asFiniteNumber(raw.kitagawa.total_change_pp);
+    const rate_effect_pp = asFiniteNumber(raw.kitagawa.rate_effect_pp);
+    const mix_effect_pp = asFiniteNumber(raw.kitagawa.mix_effect_pp);
+    if (
+      total_change_pp !== null &&
+      rate_effect_pp !== null &&
+      mix_effect_pp !== null
+    ) {
+      kitagawa = { total_change_pp, rate_effect_pp, mix_effect_pp };
+    }
+  }
+
+  const channels: ChannelLensRow[] = [];
+  if (Array.isArray(raw.channels)) {
+    for (const item of raw.channels) {
+      if (!isRecord(item)) continue;
+      const channel = asString(item.channel);
+      const q2_share_pct = asFiniteNumber(item.q2_share_pct);
+      const q3_share_pct = asFiniteNumber(item.q3_share_pct);
+      const rate_effect_pp = asFiniteNumber(item.rate_effect_pp);
+      const mix_effect_pp = asFiniteNumber(item.mix_effect_pp);
+      if (
+        channel !== null &&
+        q2_share_pct !== null &&
+        q3_share_pct !== null &&
+        rate_effect_pp !== null &&
+        mix_effect_pp !== null
+      ) {
+        channels.push({
+          channel,
+          q2_share_pct,
+          q3_share_pct,
+          q2_ci_pct: asNumberPair(item.q2_ci_pct),
+          q3_ci_pct: asNumberPair(item.q3_ci_pct),
+          rate_effect_pp,
+          mix_effect_pp,
+        });
+      }
+    }
+  }
+
+  if (!simpson_detected && !kitagawa && channels.length === 0) return null;
+  return { simpson_detected, kitagawa, channels };
+}
+
+export function parseCampaignsData(raw: unknown): CampaignsChartData {
+  if (!isRecord(raw) || !Array.isArray(raw.rows)) return { rows: [] };
+  const rows: CampaignRow[] = [];
+
+  for (const item of raw.rows) {
+    if (!isRecord(item)) continue;
+    const campaign_id = asFiniteNumber(item.campaign_id);
+    const campaign_name = asString(item.campaign_name);
+    const channel = asString(item.channel) ?? '';
+    const start_date = asString(item.start_date) ?? '';
+    const end_date = asString(item.end_date) ?? '';
+    const sessions = asFiniteNumber(item.sessions);
+    const orders = asFiniteNumber(item.orders);
+    const conversion_pct = asFiniteNumber(item.conversion_pct);
+    const spend = asFiniteNumber(item.spend);
+    const revenue = asFiniteNumber(item.revenue) ?? 0;
+    const roi = asFiniteNumber(item.roi);
+    if (
+      campaign_id !== null &&
+      campaign_name !== null &&
+      sessions !== null &&
+      orders !== null &&
+      conversion_pct !== null
+    ) {
+      rows.push({
+        campaign_id,
+        campaign_name,
+        channel,
+        start_date,
+        end_date,
+        sessions,
+        orders,
+        conversion_pct,
+        spend,
+        revenue,
+        roi,
+      });
+    }
+  }
+
+  return { rows };
+}
+
+export function parseCampaignsOverlay(
+  raw: unknown,
+): CampaignsLensOverlay | null {
+  if (!isRecord(raw)) return null;
+
+  const pooled_rate_pct = asFiniteNumber(raw.pooled_rate_pct);
+  const fdr_q = asFiniteNumber(raw.fdr_q);
+  const n_significant = asFiniteNumber(raw.n_significant);
+
+  let prior: CampaignsLensOverlay['prior'] = null;
+  if (isRecord(raw.prior)) {
+    const alpha = asFiniteNumber(raw.prior.alpha);
+    const beta = asFiniteNumber(raw.prior.beta);
+    if (alpha !== null && beta !== null) prior = { alpha, beta };
+  }
+
+  const rows: CampaignLensRow[] = [];
+  if (Array.isArray(raw.rows)) {
+    for (const item of raw.rows) {
+      if (!isRecord(item)) continue;
+      const campaign_id = asFiniteNumber(item.campaign_id);
+      const ci_low = asFiniteNumber(item.ci_low);
+      const ci_high = asFiniteNumber(item.ci_high);
+      const shrunk_pct = asFiniteNumber(item.shrunk_pct);
+      const raw_rank = asFiniteNumber(item.raw_rank);
+      const shrunk_rank = asFiniteNumber(item.shrunk_rank);
+      const p_value = asFiniteNumber(item.p_value);
+      const q_value = asFiniteNumber(item.q_value);
+      const significant = item.significant === true;
+      if (
+        campaign_id !== null &&
+        ci_low !== null &&
+        ci_high !== null &&
+        shrunk_pct !== null &&
+        raw_rank !== null &&
+        shrunk_rank !== null &&
+        p_value !== null &&
+        q_value !== null
+      ) {
+        rows.push({
+          campaign_id,
+          ci_low,
+          ci_high,
+          shrunk_pct,
+          raw_rank,
+          shrunk_rank,
+          p_value,
+          q_value,
+          significant,
+        });
+      }
+    }
+  }
+
+  let funnel: CampaignFunnel | null = null;
+  if (isRecord(raw.funnel)) {
+    const n = asNumberArray(raw.funnel.n);
+    const lo95_pct = asNumberArray(raw.funnel.lo95_pct);
+    const hi95_pct = asNumberArray(raw.funnel.hi95_pct);
+    const lo998_pct = asNumberArray(raw.funnel.lo998_pct);
+    const hi998_pct = asNumberArray(raw.funnel.hi998_pct);
+    const len = Math.min(
+      n.length,
+      lo95_pct.length,
+      hi95_pct.length,
+      lo998_pct.length,
+      hi998_pct.length,
+    );
+    if (len >= 2) {
+      funnel = {
+        n: n.slice(0, len),
+        lo95_pct: lo95_pct.slice(0, len),
+        hi95_pct: hi95_pct.slice(0, len),
+        lo998_pct: lo998_pct.slice(0, len),
+        hi998_pct: hi998_pct.slice(0, len),
+      };
+    }
+  }
+
+  if (rows.length === 0 && !funnel && pooled_rate_pct === null) return null;
+  return { pooled_rate_pct, prior, fdr_q, n_significant, rows, funnel };
+}
+
+export function parseAovData(raw: unknown): AovChartData {
+  if (!isRecord(raw)) return { quarters: [], promo: [] };
+
+  const quarters: AovQuarterRow[] = [];
+  if (Array.isArray(raw.quarters)) {
+    for (const item of raw.quarters) {
+      if (!isRecord(item)) continue;
+      const period = asString(item.period);
+      const orders = asFiniteNumber(item.orders);
+      const revenue = asFiniteNumber(item.revenue);
+      const mean_order_value = asFiniteNumber(item.mean_order_value);
+      const median_order_value = asFiniteNumber(item.median_order_value);
+      if (
+        period !== null &&
+        orders !== null &&
+        revenue !== null &&
+        mean_order_value !== null &&
+        median_order_value !== null
+      ) {
+        quarters.push({
+          period,
+          orders,
+          revenue,
+          mean_order_value,
+          median_order_value,
+        });
+      }
+    }
+  }
+
+  const promo: AovPromoRow[] = [];
+  if (Array.isArray(raw.promo)) {
+    for (const item of raw.promo) {
+      if (!isRecord(item)) continue;
+      const group = asString(item.group);
+      const customers = asFiniteNumber(item.customers);
+      const orders = asFiniteNumber(item.orders);
+      const mean_ltv = asFiniteNumber(item.mean_ltv);
+      const mean_net_margin = asFiniteNumber(item.mean_net_margin);
+      if (
+        group !== null &&
+        customers !== null &&
+        orders !== null &&
+        mean_ltv !== null &&
+        mean_net_margin !== null
+      ) {
+        promo.push({ group, customers, orders, mean_ltv, mean_net_margin });
+      }
+    }
+  }
+
+  return { quarters, promo };
+}
+
+export function parseAovOverlay(raw: unknown): AovLensOverlay | null {
+  if (!isRecord(raw)) return null;
+
+  const distributions: AovDistribution[] = [];
+  if (Array.isArray(raw.distributions)) {
+    for (const item of raw.distributions) {
+      if (!isRecord(item)) continue;
+      const period = asString(item.period);
+      const values = asNumberArray(item.values);
+      if (period !== null && values.length > 0) {
+        distributions.push({
+          period,
+          skew: asFiniteNumber(item.skew),
+          mean_excl_top1pct: asFiniteNumber(item.mean_excl_top1pct),
+          values,
+        });
+      }
+    }
+  }
+
+  const wholesale_values = asNumberArray(raw.wholesale_values);
+
+  let promo_adjusted: Coef | null = null;
+  if (isRecord(raw.promo_adjusted)) {
+    const term = asString(raw.promo_adjusted.term);
+    const estimate = asFiniteNumber(raw.promo_adjusted.estimate);
+    const ci_low = asFiniteNumber(raw.promo_adjusted.ci_low);
+    const ci_high = asFiniteNumber(raw.promo_adjusted.ci_high);
+    const p_value = asFiniteNumber(raw.promo_adjusted.p_value);
+    if (
+      term !== null &&
+      estimate !== null &&
+      ci_low !== null &&
+      ci_high !== null &&
+      p_value !== null
+    ) {
+      promo_adjusted = { term, estimate, ci_low, ci_high, p_value };
+    }
+  }
+
+  if (
+    distributions.length === 0 &&
+    wholesale_values.length === 0 &&
+    !promo_adjusted
+  ) {
+    return null;
+  }
+
+  return { distributions, wholesale_values, promo_adjusted };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Shared statistical & formatting utilities                                  */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Exact 95% Wilson score interval in percent (0–100) for a binomial proportion.
+ */
+export function wilsonCiPct(
+  orders: number,
+  sessions: number,
+): [number, number] | null {
+  if (!Number.isFinite(orders) || !Number.isFinite(sessions) || sessions <= 0) {
+    return null;
+  }
+  const p = Math.min(1, Math.max(0, orders / sessions));
+  const z = 1.959963984540054;
+  const z2 = z * z;
+  const denom = 1 + z2 / sessions;
+  const center = (p + z2 / (2 * sessions)) / denom;
+  const half =
+    (z * Math.sqrt((p * (1 - p)) / sessions + z2 / (4 * sessions * sessions))) /
+    denom;
+  return [Math.max(0, (center - half) * 100), Math.min(100, (center + half) * 100)];
+}
+
+/**
+ * Linear-interpolated quantile on an already-sorted ascending array.
+ */
+export function quantileSorted(sorted: number[], q: number): number {
+  if (sorted.length === 0) return 0;
+  if (sorted.length === 1) return sorted[0];
+  const clamped = Math.min(1, Math.max(0, q));
+  const idx = clamped * (sorted.length - 1);
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  return sorted[lo] + (idx - lo) * (sorted[hi] - sorted[lo]);
+}
+
+export interface ComputedDistribution {
+  values: number[];
+  mean: number;
+  median: number;
+  count: number;
+  excludedCount: number;
+  p99: number;
+}
+
+/**
+ * Client-side summary & top-1% outlier exclusion from raw order value samples.
+ * Matches numpy.quantile(..., 0.99) filtering (`v <= p99`), with safe fallback.
+ */
+export function computeDistributionStats(
+  rawValues: number[],
+  excludeTop1Pct: boolean,
+): ComputedDistribution {
+  if (rawValues.length === 0) {
+    return { values: [], mean: 0, median: 0, count: 0, excludedCount: 0, p99: 0 };
+  }
+  const sorted = [...rawValues].sort((a, b) => a - b);
+  const p99 = quantileSorted(sorted, 0.99);
+
+  let active = sorted;
+  if (excludeTop1Pct && sorted.length > 1) {
+    const trimmed = sorted.filter((v) => v <= p99);
+    if (trimmed.length > 0) {
+      active = trimmed;
+    }
+  }
+
+  let sum = 0;
+  for (const v of active) sum += v;
+  const mean = sum / active.length;
+  const median = quantileSorted(active, 0.5);
+
+  return {
+    values: active,
+    mean,
+    median,
+    count: active.length,
+    excludedCount: sorted.length - active.length,
+    p99,
+  };
+}
+
+export function formatPValue(pValue: number): string {
+  if (!Number.isFinite(pValue)) return 'p = n/a';
+  if (pValue < 0.001) return 'p < 0.001';
+  if (pValue < 0.01) return `p = ${pValue.toFixed(3)}`;
+  return `p = ${pValue.toFixed(2)}`;
+}
+
+export function formatSignedPp(pp: number, decimals = 2): string {
+  const sign = pp > 0 ? '+' : pp < 0 ? '−' : '';
+  return `${sign}${Math.abs(pp).toFixed(decimals)} pp`;
+}
+
+export function formatSignedPct(pct: number, decimals = 1): string {
+  const sign = pct > 0 ? '+' : pct < 0 ? '−' : '';
+  return `${sign}${Math.abs(pct).toFixed(decimals)}%`;
+}
+
+export function formatSignedUsd(amount: number, decimals = 2): string {
+  const sign = amount > 0 ? '+' : amount < 0 ? '−' : '';
+  return `${sign}$${Math.abs(amount).toFixed(decimals)}`;
+}

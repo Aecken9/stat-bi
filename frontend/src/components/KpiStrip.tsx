@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import type { components } from '../api/types';
 import { useDashboardStore } from '../state/lens';
+import { BlindspotPanel, formatPValue } from './lens';
 
 type Kpi = components['schemas']['Kpi'];
 type KpiLens = components['schemas']['KpiLens'];
@@ -52,12 +53,6 @@ function formatDeltaPct(deltaPct: number): string {
   return `${sign}${deltaPct.toFixed(1)}%`;
 }
 
-function formatPValue(pValue: number): string {
-  if (pValue < 0.001) return 'p < 0.001';
-  if (pValue < 0.01) return `p = ${pValue.toFixed(3)}`;
-  return `p = ${pValue.toFixed(2)}`;
-}
-
 function badgeMeta(badge: KpiLens['badge']): {
   label: string;
   symbol: string;
@@ -83,30 +78,6 @@ function badgeMeta(badge: KpiLens['badge']): {
         symbol: '○',
         classes: 'bg-noise-subtle text-noise border-border-strong',
       };
-  }
-}
-
-function severityClasses(severity: Blindspot['severity']): string {
-  switch (severity) {
-    case 'critical':
-      return 'border-critical/25 bg-critical-subtle text-critical';
-    case 'warn':
-      return 'border-warning/25 bg-warning-subtle text-warning';
-    case 'info':
-    default:
-      return 'border-accent/25 bg-accent-subtle text-accent-ink';
-  }
-}
-
-function severityLabel(severity: Blindspot['severity']): string {
-  switch (severity) {
-    case 'critical':
-      return 'Critical';
-    case 'warn':
-      return 'Warning';
-    case 'info':
-    default:
-      return 'Audit Note';
   }
 }
 
@@ -197,33 +168,12 @@ export function KpiStrip({
           (renderBlindspotSlot ? (
             renderBlindspotSlot(blindspots)
           ) : (
-            <div className="space-y-2">
-              {blindspots.map((bs) => (
-                <div
-                  key={bs.id}
-                  className={`flex flex-wrap items-center justify-between gap-3 rounded-md border px-3.5 py-2 text-xs ${severityClasses(
-                    bs.severity,
-                  )}`}
-                >
-                  <div className="flex min-w-0 flex-wrap items-center gap-2">
-                    <span className="rounded-sm bg-surface/80 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide">
-                      {severityLabel(bs.severity)}
-                    </span>
-                    <span className="font-semibold text-ink">{bs.title}:</span>
-                    <span className="text-ink-secondary">{bs.summary}</span>
-                  </div>
-                  {onInvestigate && (
-                    <button
-                      type="button"
-                      onClick={() => onInvestigate(bs.investigate)}
-                      className="shrink-0 font-medium text-accent-ink underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                    >
-                      Investigate in Stat Lab →
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
+            <BlindspotPanel
+              items={blindspots}
+              isStatistical={isStatistical}
+              variant="banners"
+              onInvestigate={onInvestigate}
+            />
           ))
         )}
       </div>
@@ -306,13 +256,18 @@ export function KpiStrip({
 
                 {isStatistical && lensInfo ? (
                   <div className="mt-3 space-y-1.5 border-t border-border pt-2.5">
-                    <div className="tabular-nums text-[11px] text-ink-secondary">
-                      <span className="font-medium text-ink-muted">95% CI </span>[
-                      {formatKpiValue(lensInfo.ci_low, kpi.unit, true)},{' '}
-                      {formatKpiValue(lensInfo.ci_high, kpi.unit, true)}]
-                    </div>
+                    {Number.isFinite(lensInfo.ci_low) &&
+                      Number.isFinite(lensInfo.ci_high) && (
+                        <div className="tabular-nums text-[11px] text-ink-secondary">
+                          <span className="font-medium text-ink-muted">
+                            95% CI{' '}
+                          </span>
+                          [{formatKpiValue(lensInfo.ci_low, kpi.unit, true)},{' '}
+                          {formatKpiValue(lensInfo.ci_high, kpi.unit, true)}]
+                        </div>
+                      )}
 
-                    {lensInfo.median != null && (
+                    {lensInfo.median != null && Number.isFinite(lensInfo.median) && (
                       <div className="flex items-center justify-between gap-1 rounded-sm border border-warning/25 bg-warning-subtle px-2 py-0.5 tabular-nums text-[11px] font-medium text-warning">
                         <span>Median</span>
                         <span>{formatKpiValue(lensInfo.median, kpi.unit)}</span>
@@ -328,8 +283,12 @@ export function KpiStrip({
                             {badge.symbol}
                           </span>
                           <span>{badge.label}</span>
-                          <span className="opacity-70">·</span>
-                          <span>{formatPValue(lensInfo.p_value)}</span>
+                          {Number.isFinite(lensInfo.p_value) && (
+                            <>
+                              <span className="opacity-70">·</span>
+                              <span>{formatPValue(lensInfo.p_value)}</span>
+                            </>
+                          )}
                         </span>
                       </div>
                     )}

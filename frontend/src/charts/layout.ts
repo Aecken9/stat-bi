@@ -1,11 +1,19 @@
 import type { Config, Layout, LayoutAxis } from 'plotly.js';
-import { theme } from '../theme';
+import { hexToRgbChannels, theme } from '../theme';
 
 export const defaultPlotlyConfig: Partial<Config> = {
   displayModeBar: false,
   responsive: true,
   displaylogo: false,
 };
+
+/**
+ * Convert a 6-digit hex theme token into a Plotly-compatible rgba(...) string.
+ */
+export function hexToRgba(hex: string, alpha: number): string {
+  const [r, g, b] = hexToRgbChannels(hex).split(' ');
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
 
 function mergeAxis(
   baseAxis: Partial<LayoutAxis>,
@@ -106,6 +114,8 @@ export function createPlotlyLayout(overrides: Partial<Layout> = {}): Partial<Lay
         color: colors.textSecondary,
       },
     },
+    shapes: [],
+    annotations: [],
     ...overrides,
     xaxis: mergeAxis(
       { ...baseAxis, showgrid: false, linecolor: colors.border },
