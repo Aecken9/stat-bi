@@ -20,16 +20,14 @@ import { InterpretationCard } from './InterpretationCard';
 import { ModuleErrorBanner } from './ModuleErrorBanner';
 import {
   ALPHA_OPTIONS,
-  HYPOTHESIS_GROUP_BYS,
-  HYPOTHESIS_METRICS,
+  formatGroupByLabel,
   getDefaultGroupPair,
   getGroupChoices,
   getMetricUnit,
-  isBinaryHypothesisMetric,
-  isOrderLevelHypothesisMetric,
   narrowHypothesisResult,
   type BinaryHypothesisResult,
   type ContinuousHypothesisResult,
+  type DatasetOverviewResponse,
   type FilterOptionsResponse,
   type Filters,
   type HistogramPayload,
@@ -39,12 +37,16 @@ import {
   type ModuleErrorState,
   type MultiGroupHypothesisResult,
   type SqlTraceEntry,
+  type StatLabOptionsResponse,
   type StatLabPreset,
 } from './types';
 
 export interface HypothesisModuleProps {
   filters: Filters;
   filterOptions: FilterOptionsResponse | null;
+  options: StatLabOptionsResponse | null;
+  loadingOptions?: boolean;
+  overviewData?: DatasetOverviewResponse | null;
   preset: StatLabPreset | null;
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
 }
@@ -429,6 +431,9 @@ function ContinuousResultView({
     return formatMetricValue(result.mde, unit);
   };
 
+  const unitLabel =
+    unit === 'usd' ? 'USD' : unit === 'number' ? 'units' : unit;
+
   const groupPlot = useMemo(() => {
     const plottable = groups
       .map((g) => ({
@@ -490,11 +495,11 @@ function ContinuousResultView({
       margin: { l: 54, r: 16, t: 18, b: 40 },
       xaxis: { title: { text: 'Group' }, type: 'category' },
       yaxis: {
-        title: { text: `${isRankTest ? 'Median' : 'Mean'} (${unit === 'usd' ? 'USD' : unit})` },
+        title: { text: `${isRankTest ? 'Median' : 'Mean'} (${unitLabel})` },
       },
     };
     return { data, layout };
-  }, [groups, isRankTest, unit]);
+  }, [groups, isRankTest, unitLabel]);
 
   const bootstrapPlot = useMemo(
     () =>
@@ -503,9 +508,9 @@ function ContinuousResultView({
         result.diff,
         result.ci_low,
         result.ci_high,
-        `Bootstrap ${isRankTest ? 'median' : 'mean'} difference (${unit === 'usd' ? 'USD' : unit})`,
+        `Bootstrap ${isRankTest ? 'median' : 'mean'} difference (${unitLabel})`,
       ),
-    [charts.bootstrap_diff, result.diff, result.ci_low, result.ci_high, isRankTest, unit],
+    [charts.bootstrap_diff, result.diff, result.ci_low, result.ci_high, isRankTest, unitLabel],
   );
 
   return (
@@ -952,6 +957,9 @@ function MultiGroupResultView({
 export function HypothesisModule({
   filters,
   filterOptions,
+  options,
+  loadingOptions = false,
+  overviewData = null,
   preset,
   onInspectSql,
 }: HypothesisModuleProps) {
@@ -970,12 +978,30 @@ export function HypothesisModule({
   const abortRef = useRef<AbortController | null>(null);
   const filterOptionsRef = useRef<FilterOptionsResponse | null>(filterOptions);
   filterOptionsRef.current = filterOptions;
+  const overviewRef = useRef<DatasetOverviewResponse | null>(overviewData);
+  overviewRef.current = overviewData;
+  const lastDatasetRef = useRef<string>(filters.dataset);
+  const appliedPresetRef = useRef<StatLabPreset | null>(null);
 
-  const binaryMetric = isBinaryHypothesisMetric(metric);
-  const orderLevelMetric = isOrderLevelHypothesisMetric(metric);
+  const metricOptions = useMemo(
+    () => options?.hypothesis.metrics ?? [],
+    [options],
+  );
+  const groupByOptions = useMemo(
+    () => options?.hypothesis.group_by ?? [],
+    [options],
+  );
+
+  const activeMetricMeta = useMemo(
+    () => metricOptions.find((m) => m.name === metric) ?? metricOptions[0] ?? null,
+    [metricOptions, metric],
+  );
+  const binaryMetric = activeMetricMeta?.kind === 'binary';
+  const activeGrain = activeMetricMeta?.grain ?? 'row';
+
   const baseChoices = useMemo(
-    () => getGroupChoices(groupBy, filterOptions),
-    [groupBy, filterOptions],
+    () => getGroupChoices(groupBy, filterOptions, overviewData, filters.dataset),
+    [groupBy, filterOptions, overviewData, filters.dataset],
   );
   const groupChoices = useMemo(() => {
     const merged = [...baseChoices];
@@ -1024,11 +1050,91 @@ export function HypothesisModule({
     return () => abortRef.current?.abort();
   }, []);
 
-  // Apply blindspot preset once per preset object and run immediately (StrictMode-safe).
+  // Reset form selections when dataset changes or options arrive for a new dataset.
   useEffect(() => {
-    if (!preset || preset.module !== 'hypothesis') return;
+    const datasetChanged = lastDatasetRef.current !== filters.dataset;
+    if (datasetChanged) {
+      lastDatasetRef.current = filters.dataset;
+      abortRef.current?.abort();
+      setResponse(null);
+      setError(null);
+      setLoading(false);
+      appliedPresetRef.current = null;
+    }
+
+    if (preset && preset.module === 'hypothesis') return;
+    if (!options || options.dataset !== filters.dataset) return;
+
+    const validMetrics = options.hypothesis.metrics;
+    const validGroups = options.hypothesis.group_by;
+
+    const metricStillValid = validMetrics.some((m) => m.name === metric);
+    const nextMetricObj = metricStillValid
+      ? validMetrics.find((m) => m.name === metric)!
+      : (validMetrics[0] ?? null);
+
+    const nextMetric = nextMetricObj?.name ?? '';
+    const nextGrain = nextMetricObj?.grain ?? 'row';
+    const compatibleGroups = validGroups.filter((g) =>
+      g.grains.includes(nextGrain),
+    );
+    const groupStillValid = compatibleGroups.some((g) => g.name === groupBy);
+    const nextGroupBy = groupStillValid
+      ? groupBy
+      : (compatibleGroups[0]?.name ?? validGroups[0]?.name ?? '');
+
+    if (!metricStillValid || datasetChanged) {
+      setMetric(nextMetric);
+      if (nextMetricObj?.kind !== 'binary') {
+        setCompareMode('two');
+      }
+    }
+    if (!groupStillValid || datasetChanged) {
+      setGroupBy(nextGroupBy);
+    }
+
+    const matchingOverview =
+      overviewData && overviewData.dataset_id === filters.dataset
+        ? overviewData
+        : null;
+    if (
+      nextGroupBy &&
+      (!groupStillValid ||
+        datasetChanged ||
+        !groupA ||
+        !groupB ||
+        (filters.dataset !== 'novacart' && matchingOverview && groupA === groupB))
+    ) {
+      const [a, b] = getDefaultGroupPair(
+        nextGroupBy,
+        filterOptionsRef.current,
+        matchingOverview,
+        filters.dataset,
+      );
+      setGroupA(a);
+      setGroupB(b);
+    }
+  }, [
+    filters.dataset,
+    options,
+    overviewData,
+    preset,
+    metric,
+    groupBy,
+    groupA,
+    groupB,
+  ]);
+
+  // Apply blindspot or overview check preset once per preset object and run immediately.
+  useEffect(() => {
+    if (!preset || preset.module !== 'hypothesis') {
+      appliedPresetRef.current = null;
+      return;
+    }
+    if (appliedPresetRef.current === preset) return;
 
     const p = preset.params;
+    const targetDataset = preset.filters.dataset || 'novacart';
     const nextMetric =
       typeof p.metric === 'string' && p.metric.length > 0 ? p.metric : 'converted';
     const nextGroupBy =
@@ -1040,10 +1146,42 @@ export function HypothesisModule({
       ? p.groups.filter((g): g is string => typeof g === 'string' && g.length > 0)
       : [];
 
+    const matchedMetricOpt =
+      options && options.dataset === targetDataset
+        ? options.hypothesis.metrics.find((m) => m.name === nextMetric)
+        : undefined;
+    const isBinary = matchedMetricOpt
+      ? matchedMetricOpt.kind === 'binary'
+      : nextMetric === 'converted';
+
     const hasTwoGroups = rawGroups.length === 2;
-    const nextMode: CompareMode =
-      !hasTwoGroups && isBinaryHypothesisMetric(nextMetric) ? 'all' : 'two';
-    const fallbackPair = getDefaultGroupPair(nextGroupBy, filterOptionsRef.current);
+    const nextMode: CompareMode = !hasTwoGroups && isBinary ? 'all' : 'two';
+
+    // For uploaded datasets with a continuous preset that omits `groups`,
+    // wait until `overviewData` (or options) loads so we have valid group choices.
+    if (
+      nextMode === 'two' &&
+      !hasTwoGroups &&
+      targetDataset !== 'novacart' &&
+      (!overviewData || overviewData.dataset_id !== targetDataset)
+    ) {
+      setMetric(nextMetric);
+      setGroupBy(nextGroupBy);
+      setCompareMode(nextMode);
+      setAlpha(nextAlpha);
+      return;
+    }
+
+    const matchingOverview =
+      overviewData && overviewData.dataset_id === targetDataset
+        ? overviewData
+        : overviewRef.current;
+    const fallbackPair = getDefaultGroupPair(
+      nextGroupBy,
+      filterOptionsRef.current,
+      matchingOverview,
+      targetDataset,
+    );
     const nextGroupA = hasTwoGroups ? rawGroups[0] : fallbackPair[0];
     const nextGroupB = hasTwoGroups ? rawGroups[1] : fallbackPair[1];
 
@@ -1053,6 +1191,8 @@ export function HypothesisModule({
     setGroupA(nextGroupA);
     setGroupB(nextGroupB);
     setAlpha(nextAlpha);
+
+    appliedPresetRef.current = preset;
 
     const req: HypothesisRequest = {
       filters: preset.filters,
@@ -1068,17 +1208,35 @@ export function HypothesisModule({
         abortRef.current = null;
         setLoading(false);
       }
+      if (appliedPresetRef.current === preset) {
+        appliedPresetRef.current = null;
+      }
     };
-  }, [preset, executeRun]);
+  }, [preset, options, overviewData, executeRun]);
 
   const handleMetricChange = (nextMetric: string) => {
     setMetric(nextMetric);
-    if (!isBinaryHypothesisMetric(nextMetric) && compareMode === 'all') {
+    const nextMetricOpt = metricOptions.find((m) => m.name === nextMetric);
+    const nextIsBinary = nextMetricOpt?.kind === 'binary';
+    const nextGrain = nextMetricOpt?.grain ?? 'row';
+
+    if (!nextIsBinary && compareMode === 'all') {
       setCompareMode('two');
     }
-    if (!isOrderLevelHypothesisMetric(nextMetric) && groupBy === 'promo') {
-      setGroupBy('month');
-      const [a, b] = getDefaultGroupPair('month', filterOptions);
+
+    const currentGroupOpt = groupByOptions.find((g) => g.name === groupBy);
+    if (currentGroupOpt && !currentGroupOpt.grains.includes(nextGrain)) {
+      const firstValid = groupByOptions.find((g) =>
+        g.grains.includes(nextGrain),
+      );
+      const nextGroupBy = firstValid?.name ?? groupByOptions[0]?.name ?? '';
+      setGroupBy(nextGroupBy);
+      const [a, b] = getDefaultGroupPair(
+        nextGroupBy,
+        filterOptions,
+        overviewData,
+        filters.dataset,
+      );
       setGroupA(a);
       setGroupB(b);
     }
@@ -1086,14 +1244,30 @@ export function HypothesisModule({
 
   const handleGroupByChange = (nextGroupBy: string) => {
     setGroupBy(nextGroupBy);
-    const [a, b] = getDefaultGroupPair(nextGroupBy, filterOptions);
+    const [a, b] = getDefaultGroupPair(
+      nextGroupBy,
+      filterOptions,
+      overviewData,
+      filters.dataset,
+    );
     setGroupA(a);
     setGroupB(b);
   };
 
-  const sameGroupSelected = compareMode === 'two' && groupA === groupB;
+  const hasValidVocabulary =
+    metricOptions.length > 0 && groupByOptions.length > 0;
+  const sameGroupSelected =
+    compareMode === 'two' && (groupA === groupB || !groupA || !groupB);
 
   const handleSubmit = () => {
+    if (!hasValidVocabulary) {
+      setError({
+        code: 'insufficient_data',
+        message:
+          'Hypothesis testing requires at least one numeric metric and one categorical or date grouping column.',
+      });
+      return;
+    }
     if (sameGroupSelected) {
       setError({
         code: 'bad_filter',
@@ -1111,7 +1285,9 @@ export function HypothesisModule({
     executeRun(req);
   };
 
-  const activeMetricMeta = HYPOTHESIS_METRICS.find((m) => m.value === metric);
+  const activeMetricHint = activeMetricMeta
+    ? `${activeMetricMeta.kind === 'binary' ? 'Binary' : 'Continuous'} · per ${activeMetricMeta.grain}`
+    : undefined;
   const narrowed = response ? narrowHypothesisResult(response.result) : null;
   const charts = (response?.charts ?? {}) as HypothesisChartsPayload;
 
@@ -1125,186 +1301,200 @@ export function HypothesisModule({
         }}
         className="rounded-lg border border-border bg-surface p-5 shadow-card"
       >
-        <div className="flex flex-wrap items-end gap-4">
-          <div className="min-w-[210px] flex-1">
-            <div className="flex items-center justify-between gap-2">
-              <label
-                htmlFor="hypothesis-metric"
-                className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-              >
-                Metric
-              </label>
-              {activeMetricMeta?.hint && (
-                <span className="text-[10px] text-ink-muted">
-                  {activeMetricMeta.hint}
-                </span>
-              )}
-            </div>
-            <select
-              id="hypothesis-metric"
-              data-testid="hypothesis-metric"
-              value={metric}
-              onChange={(e) => handleMetricChange(e.target.value)}
-              className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              {HYPOTHESIS_METRICS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+        {!loadingOptions && options && !hasValidVocabulary ? (
+          <div className="rounded-md border border-dashed border-border-strong bg-surface-subtle p-4 text-xs text-ink-muted">
+            Hypothesis testing requires at least one numeric metric and one grouping
+            column (categorical with 2–50 values or a date column).
           </div>
-
-          <div className="min-w-[165px] flex-1">
-            <label
-              htmlFor="hypothesis-group-by"
-              className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-            >
-              Group By
-            </label>
-            <select
-              id="hypothesis-group-by"
-              data-testid="hypothesis-group-by"
-              value={groupBy}
-              onChange={(e) => handleGroupByChange(e.target.value)}
-              className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              {HYPOTHESIS_GROUP_BYS.map((opt) => {
-                const disabled = Boolean(opt.orderOnly && !orderLevelMetric);
-                return (
-                  <option key={opt.value} value={opt.value} disabled={disabled}>
-                    {disabled ? `${opt.label} (orders only)` : opt.label}
+        ) : (
+          <div className="flex flex-wrap items-end gap-4">
+            <div className="min-w-[210px] flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="hypothesis-metric"
+                  className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                >
+                  Metric
+                </label>
+                {activeMetricHint && (
+                  <span className="text-[10px] text-ink-muted">
+                    {activeMetricHint}
+                  </span>
+                )}
+              </div>
+              <select
+                id="hypothesis-metric"
+                data-testid="hypothesis-metric"
+                value={metric}
+                disabled={loadingOptions || metricOptions.length === 0}
+                onChange={(e) => handleMetricChange(e.target.value)}
+                className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
+              >
+                {metricOptions.map((opt) => (
+                  <option key={opt.name} value={opt.name}>
+                    {opt.label || opt.name}
                   </option>
-                );
-              })}
-            </select>
-          </div>
-
-          <div>
-            <span className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-              Comparison Scope
-            </span>
-            <div className="mt-1.5 inline-flex rounded-md border border-border bg-surface-subtle p-0.5">
-              <button
-                type="button"
-                aria-pressed={compareMode === 'two'}
-                data-testid="hypothesis-mode-two"
-                onClick={() => setCompareMode('two')}
-                className={`rounded-sm px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                  compareMode === 'two'
-                    ? 'bg-accent text-surface shadow-card'
-                    : 'text-ink-secondary hover:text-ink'
-                }`}
-              >
-                Two groups
-              </button>
-              <button
-                type="button"
-                aria-pressed={compareMode === 'all'}
-                data-testid="hypothesis-mode-all"
-                disabled={!binaryMetric}
-                title={
-                  binaryMetric
-                    ? 'Compare every group against the pooled rate with BH-FDR'
-                    : 'All-groups BH-FDR requires a binary metric (Conversion Rate)'
-                }
-                onClick={() => setCompareMode('all')}
-                className={`rounded-sm px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-45 ${
-                  compareMode === 'all'
-                    ? 'bg-accent text-surface shadow-card'
-                    : 'text-ink-secondary hover:text-ink'
-                }`}
-              >
-                All groups (BH-FDR)
-              </button>
+                ))}
+              </select>
             </div>
-          </div>
 
-          {compareMode === 'two' && (
-            <>
-              <div className="min-w-[140px]">
-                <label
-                  htmlFor="hypothesis-group-a"
-                  className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-                >
-                  Group A (Baseline)
-                </label>
-                <select
-                  id="hypothesis-group-a"
-                  data-testid="hypothesis-group-a"
-                  value={groupA}
-                  onChange={(e) => setGroupA(e.target.value)}
-                  className={`mt-1.5 w-full rounded-md border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                    sameGroupSelected ? 'border-critical' : 'border-border'
+            <div className="min-w-[165px] flex-1">
+              <label
+                htmlFor="hypothesis-group-by"
+                className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+              >
+                Group By
+              </label>
+              <select
+                id="hypothesis-group-by"
+                data-testid="hypothesis-group-by"
+                value={groupBy}
+                disabled={loadingOptions || groupByOptions.length === 0}
+                onChange={(e) => handleGroupByChange(e.target.value)}
+                className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
+              >
+                {groupByOptions.map((opt) => {
+                  const disabled = !opt.grains.includes(activeGrain);
+                  const label = formatGroupByLabel(opt.name);
+                  return (
+                    <option key={opt.name} value={opt.name} disabled={disabled}>
+                      {disabled
+                        ? `${label} (${opt.grains.join('/')} only)`
+                        : label}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+
+            <div>
+              <span className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                Comparison Scope
+              </span>
+              <div className="mt-1.5 inline-flex rounded-md border border-border bg-surface-subtle p-0.5">
+                <button
+                  type="button"
+                  aria-pressed={compareMode === 'two'}
+                  data-testid="hypothesis-mode-two"
+                  onClick={() => setCompareMode('two')}
+                  className={`rounded-sm px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                    compareMode === 'two'
+                      ? 'bg-accent text-surface shadow-card'
+                      : 'text-ink-secondary hover:text-ink'
                   }`}
                 >
-                  {groupChoices.map((choice) => (
-                    <option key={choice} value={choice}>
-                      {choice}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="min-w-[140px]">
-                <label
-                  htmlFor="hypothesis-group-b"
-                  className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-                >
-                  Group B (Variant)
-                </label>
-                <select
-                  id="hypothesis-group-b"
-                  data-testid="hypothesis-group-b"
-                  value={groupB}
-                  onChange={(e) => setGroupB(e.target.value)}
-                  className={`mt-1.5 w-full rounded-md border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                    sameGroupSelected ? 'border-critical' : 'border-border'
+                  Two groups
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={compareMode === 'all'}
+                  data-testid="hypothesis-mode-all"
+                  disabled={!binaryMetric}
+                  title={
+                    binaryMetric
+                      ? 'Compare every group against the pooled rate with BH-FDR'
+                      : 'All-groups BH-FDR requires a binary (0/1) metric'
+                  }
+                  onClick={() => setCompareMode('all')}
+                  className={`rounded-sm px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-45 ${
+                    compareMode === 'all'
+                      ? 'bg-accent text-surface shadow-card'
+                      : 'text-ink-secondary hover:text-ink'
                   }`}
                 >
-                  {groupChoices.map((choice) => (
-                    <option key={choice} value={choice}>
-                      {choice}
-                    </option>
-                  ))}
-                </select>
+                  All groups (BH-FDR)
+                </button>
               </div>
-            </>
-          )}
+            </div>
 
-          <div className="w-[125px]">
-            <label
-              htmlFor="hypothesis-alpha"
-              className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+            {compareMode === 'two' && (
+              <>
+                <div className="min-w-[140px]">
+                  <label
+                    htmlFor="hypothesis-group-a"
+                    className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                  >
+                    Group A (Baseline)
+                  </label>
+                  <select
+                    id="hypothesis-group-a"
+                    data-testid="hypothesis-group-a"
+                    value={groupA}
+                    disabled={groupChoices.length === 0}
+                    onChange={(e) => setGroupA(e.target.value)}
+                    className={`mt-1.5 w-full rounded-md border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                      sameGroupSelected ? 'border-critical' : 'border-border'
+                    }`}
+                  >
+                    {groupChoices.map((choice) => (
+                      <option key={choice} value={choice}>
+                        {choice}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="min-w-[140px]">
+                  <label
+                    htmlFor="hypothesis-group-b"
+                    className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                  >
+                    Group B (Variant)
+                  </label>
+                  <select
+                    id="hypothesis-group-b"
+                    data-testid="hypothesis-group-b"
+                    value={groupB}
+                    disabled={groupChoices.length === 0}
+                    onChange={(e) => setGroupB(e.target.value)}
+                    className={`mt-1.5 w-full rounded-md border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                      sameGroupSelected ? 'border-critical' : 'border-border'
+                    }`}
+                  >
+                    {groupChoices.map((choice) => (
+                      <option key={choice} value={choice}>
+                        {choice}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            )}
+
+            <div className="w-[125px]">
+              <label
+                htmlFor="hypothesis-alpha"
+                className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+              >
+                Alpha <span className="normal-case">(α)</span>
+              </label>
+              <select
+                id="hypothesis-alpha"
+                data-testid="hypothesis-alpha"
+                value={String(alpha)}
+                onChange={(e) => setAlpha(Number(e.target.value))}
+                className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                {alphaOptions.map((opt) => (
+                  <option key={opt.value} value={String(opt.value)}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              type="submit"
+              data-testid="hypothesis-run"
+              disabled={loading || loadingOptions || !hasValidVocabulary || sameGroupSelected}
+              className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-xs font-semibold text-surface shadow-card transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
             >
-              Alpha <span className="normal-case">(α)</span>
-            </label>
-            <select
-              id="hypothesis-alpha"
-              data-testid="hypothesis-alpha"
-              value={String(alpha)}
-              onChange={(e) => setAlpha(Number(e.target.value))}
-              className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              {alphaOptions.map((opt) => (
-                <option key={opt.value} value={String(opt.value)}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+              {loading ? 'Running…' : 'Run Test'}
+            </button>
           </div>
+        )}
 
-          <button
-            type="submit"
-            data-testid="hypothesis-run"
-            disabled={loading || sameGroupSelected}
-            className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-xs font-semibold text-surface shadow-card transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {loading ? 'Running…' : 'Run Test'}
-          </button>
-        </div>
-
-        {sameGroupSelected && (
+        {hasValidVocabulary && sameGroupSelected && groupChoices.length > 0 && (
           <p
             role="alert"
             data-testid="hypothesis-same-group-warning"
@@ -1314,7 +1504,7 @@ export function HypothesisModule({
           </p>
         )}
 
-        {!binaryMetric && !sameGroupSelected && (
+        {hasValidVocabulary && !binaryMetric && !sameGroupSelected && (
           <p className="mt-2.5 text-[11px] text-ink-muted">
             Auto-selection evaluates sample size, skewness, and normality to pick between
             Welch&apos;s t-test and Mann-Whitney U. Multi-group BH-FDR is available for

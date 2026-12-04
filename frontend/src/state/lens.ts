@@ -135,17 +135,20 @@ export const useDashboardStore = create<DashboardStoreState>((set) => ({
 
   setDataset: (dataset) =>
     set((state) => {
-      const filters: Filters = { dataset: dataset || DEFAULT_DATASET };
+      const nextDataset = dataset || DEFAULT_DATASET;
+      const filters: Filters = { dataset: nextDataset };
+      const statLabPreset =
+        state.filters.dataset !== nextDataset ? null : state.statLabPreset;
       syncStateToUrl(
         {
           lens: state.lens,
           filters,
           activeNav: state.activeNav,
-          statLabPreset: state.statLabPreset,
+          statLabPreset,
         },
         'replace',
       );
-      return { filters };
+      return { filters, statLabPreset };
     }),
 
   setDateRange: (dateFrom, dateTo) =>

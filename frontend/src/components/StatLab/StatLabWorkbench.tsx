@@ -3,18 +3,24 @@ import { DistributionModule } from './DistributionModule';
 import { HypothesisModule } from './HypothesisModule';
 import { RegressionModule } from './RegressionModule';
 import { TimeSeriesModule } from './TimeSeriesModule';
-import type {
-  FilterOptionsResponse,
-  Filters,
-  SqlTraceEntry,
-  StatLabModuleId,
-  StatLabPreset,
+import {
+  DEFAULT_NOVACART_OPTIONS,
+  type DatasetOverviewResponse,
+  type FilterOptionsResponse,
+  type Filters,
+  type SqlTraceEntry,
+  type StatLabModuleId,
+  type StatLabOptionsResponse,
+  type StatLabPreset,
 } from './types';
 
 export interface StatLabWorkbenchProps {
   preset: StatLabPreset | null;
   filters: Filters;
   filterOptions: FilterOptionsResponse | null;
+  statLabOptions?: StatLabOptionsResponse | null;
+  loadingOptions?: boolean;
+  overviewData?: DatasetOverviewResponse | null;
   onClearPreset: () => void;
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
 }
@@ -58,15 +64,32 @@ function summarizePresetParams(preset: StatLabPreset): string {
   return parts.join(' · ');
 }
 
-function activeFilterChips(filters: Filters): string[] {
+function activeFilterChips(
+  filters: Filters,
+  options: StatLabOptionsResponse | null,
+): string[] {
+  const allowed = new Set(
+    options?.filters ??
+      (filters.dataset === 'novacart'
+        ? ['date', 'channels', 'regions', 'devices', 'tiers']
+        : ['date']),
+  );
   const chips: string[] = [];
-  if (filters.date_from || filters.date_to) {
+  if (allowed.has('date') && (filters.date_from || filters.date_to)) {
     chips.push(`${filters.date_from ?? 'start'} → ${filters.date_to ?? 'end'}`);
   }
-  if (filters.channels?.length) chips.push(`Channels: ${filters.channels.join(', ')}`);
-  if (filters.regions?.length) chips.push(`Regions: ${filters.regions.join(', ')}`);
-  if (filters.devices?.length) chips.push(`Devices: ${filters.devices.join(', ')}`);
-  if (filters.tiers?.length) chips.push(`Tiers: ${filters.tiers.join(', ')}`);
+  if (allowed.has('channels') && filters.channels?.length) {
+    chips.push(`Channels: ${filters.channels.join(', ')}`);
+  }
+  if (allowed.has('regions') && filters.regions?.length) {
+    chips.push(`Regions: ${filters.regions.join(', ')}`);
+  }
+  if (allowed.has('devices') && filters.devices?.length) {
+    chips.push(`Devices: ${filters.devices.join(', ')}`);
+  }
+  if (allowed.has('tiers') && filters.tiers?.length) {
+    chips.push(`Tiers: ${filters.tiers.join(', ')}`);
+  }
   return chips;
 }
 
@@ -74,6 +97,9 @@ export function StatLabWorkbench({
   preset,
   filters,
   filterOptions,
+  statLabOptions = null,
+  loadingOptions = false,
+  overviewData = null,
   onClearPreset,
   onInspectSql,
 }: StatLabWorkbenchProps) {
@@ -89,7 +115,20 @@ export function StatLabWorkbench({
     }
   }, [preset]);
 
-  const filterChips = useMemo(() => activeFilterChips(filters), [filters]);
+  const effectiveOptions = useMemo<StatLabOptionsResponse | null>(() => {
+    if (statLabOptions && statLabOptions.dataset === filters.dataset) {
+      return statLabOptions;
+    }
+    if (filters.dataset === 'novacart') {
+      return DEFAULT_NOVACART_OPTIONS;
+    }
+    return null;
+  }, [statLabOptions, filters.dataset]);
+
+  const filterChips = useMemo(
+    () => activeFilterChips(filters, effectiveOptions),
+    [filters, effectiveOptions],
+  );
   const activeMeta =
     MODULE_TABS.find((t) => t.id === activeModule) ?? MODULE_TABS[0];
 
@@ -241,6 +280,9 @@ export function StatLabWorkbench({
         <HypothesisModule
           filters={filters}
           filterOptions={filterOptions}
+          options={effectiveOptions}
+          loadingOptions={loadingOptions}
+          overviewData={overviewData}
           preset={preset?.module === 'hypothesis' ? preset : null}
           onInspectSql={onInspectSql}
         />
@@ -255,6 +297,8 @@ export function StatLabWorkbench({
       >
         <RegressionModule
           filters={filters}
+          options={effectiveOptions}
+          loadingOptions={loadingOptions}
           preset={preset?.module === 'regression' ? preset : null}
           onInspectSql={onInspectSql}
         />
@@ -270,6 +314,8 @@ export function StatLabWorkbench({
         <TimeSeriesModule
           filters={filters}
           filterOptions={filterOptions}
+          options={effectiveOptions}
+          loadingOptions={loadingOptions}
           preset={preset?.module === 'timeseries' ? preset : null}
           onInspectSql={onInspectSql}
         />
@@ -284,6 +330,8 @@ export function StatLabWorkbench({
       >
         <DistributionModule
           filters={filters}
+          options={effectiveOptions}
+          loadingOptions={loadingOptions}
           preset={preset?.module === 'distribution' ? preset : null}
           onInspectSql={onInspectSql}
         />

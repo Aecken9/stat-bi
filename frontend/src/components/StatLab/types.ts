@@ -1,7 +1,14 @@
 import type { components } from '../../api/types';
+import type { MetricUnit } from './format';
 
 export type Filters = components['schemas']['Filters'];
 export type FilterOptionsResponse = components['schemas']['FilterOptionsResponse'];
+export type StatLabOptionsResponse = components['schemas']['StatLabOptionsResponse'];
+export type DatasetOverviewResponse = components['schemas']['DatasetOverviewResponse'];
+export type MetricOption = components['schemas']['MetricOption'];
+export type GroupOption = components['schemas']['GroupOption'];
+export type OutcomeOption = components['schemas']['OutcomeOption'];
+export type Grain = components['schemas']['MetricOption']['grain'];
 export type SqlTraceEntry = components['schemas']['SqlTraceEntry'];
 export type Interpretation = components['schemas']['Interpretation'];
 export type StatLabPreset = components['schemas']['StatLabPreset'];
@@ -27,57 +34,68 @@ export interface SelectOption<T extends string = string> {
   value: T;
   label: string;
   hint?: string;
-  unit?: 'pct' | 'usd' | 'ms' | 'count';
+  unit?: MetricUnit;
   binary?: boolean;
   orderOnly?: boolean;
   defaultFamily?: 'ols' | 'logit';
 }
 
 /* -------------------------------------------------------------------------- */
-/* Stat Lab vocabulary (docs/contracts/API.md §3 Wave 2 pins)                  */
+/* Default NovaCart vocabulary (used while options load on novacart)          */
 /* -------------------------------------------------------------------------- */
 
-export const HYPOTHESIS_METRICS: readonly SelectOption[] = [
-  {
-    value: 'converted',
-    label: 'Conversion Rate',
-    hint: 'Binary · per session',
-    unit: 'pct',
-    binary: true,
+export const DEFAULT_NOVACART_OPTIONS: StatLabOptionsResponse = {
+  dataset: 'novacart',
+  filters: ['date', 'channels', 'regions', 'devices', 'tiers'],
+  hypothesis: {
+    metrics: [
+      { name: 'converted', label: 'Conversion rate', kind: 'binary', grain: 'session' },
+      { name: 'checkout_latency_ms', label: 'Checkout latency (ms)', kind: 'continuous', grain: 'session' },
+      { name: 'gross_revenue', label: 'Order value (USD)', kind: 'continuous', grain: 'order' },
+      { name: 'net_margin', label: 'Net margin (USD)', kind: 'continuous', grain: 'order' },
+    ],
+    group_by: [
+      { name: 'month', grains: ['session', 'order'] },
+      { name: 'quarter', grains: ['session', 'order'] },
+      { name: 'channel', grains: ['session', 'order'] },
+      { name: 'region', grains: ['session', 'order'] },
+      { name: 'device', grains: ['session', 'order'] },
+      { name: 'tier', grains: ['session', 'order'] },
+      { name: 'promo', grains: ['order'] },
+      { name: 'campaign_name', grains: ['session', 'order'] },
+    ],
   },
-  {
-    value: 'checkout_latency_ms',
-    label: 'Checkout Latency (ms)',
-    hint: 'Continuous · per session',
-    unit: 'ms',
-    binary: false,
+  regression: {
+    outcomes: [
+      { name: 'net_margin', family: 'ols', grain: 'order' },
+      { name: 'gross_revenue', family: 'ols', grain: 'order' },
+      { name: 'converted', family: 'logit', grain: 'session' },
+    ],
+    predictors: [
+      { name: 'promo', grains: ['order'] },
+      { name: 'tenure_days', grains: ['session', 'order'] },
+      { name: 'tier', grains: ['session', 'order'] },
+      { name: 'channel', grains: ['session', 'order'] },
+      { name: 'device', grains: ['session', 'order'] },
+      { name: 'region', grains: ['session', 'order'] },
+      { name: 'is_wholesale', grains: ['order'] },
+    ],
   },
-  {
-    value: 'gross_revenue',
-    label: 'Gross Revenue / AOV',
-    hint: 'Continuous · per order',
-    unit: 'usd',
-    binary: false,
+  timeseries: {
+    metrics: [
+      'sessions',
+      'orders',
+      'conversion_pct',
+      'revenue',
+      'net_margin',
+      'aov',
+      'checkout_latency_ms',
+    ],
   },
-  {
-    value: 'net_margin',
-    label: 'Net Margin',
-    hint: 'Continuous · per order',
-    unit: 'usd',
-    binary: false,
+  distribution: {
+    metrics: ['gross_revenue', 'net_margin', 'checkout_latency_ms'],
   },
-];
-
-export const HYPOTHESIS_GROUP_BYS: readonly SelectOption[] = [
-  { value: 'month', label: 'Month' },
-  { value: 'quarter', label: 'Quarter' },
-  { value: 'channel', label: 'Acquisition Channel' },
-  { value: 'region', label: 'Region' },
-  { value: 'device', label: 'Device' },
-  { value: 'tier', label: 'Customer Tier' },
-  { value: 'promo', label: 'Promo Code (SAVE20 vs none)', orderOnly: true },
-  { value: 'campaign_name', label: 'Campaign Name' },
-];
+};
 
 export const ALPHA_OPTIONS: readonly { value: number; label: string }[] = [
   { value: 0.01, label: '0.01 (99% CI)' },
@@ -129,110 +147,208 @@ export const NOVACART_CAMPAIGNS: readonly string[] = [
   'Influencer Collab',
 ];
 
-export const REGRESSION_OUTCOMES: readonly SelectOption[] = [
-  {
-    value: 'net_margin',
-    label: 'Net Margin (USD)',
-    hint: 'Per order · OLS',
-    unit: 'usd',
-    defaultFamily: 'ols',
-  },
-  {
-    value: 'gross_revenue',
-    label: 'Gross Revenue (USD)',
-    hint: 'Per order · OLS',
-    unit: 'usd',
-    defaultFamily: 'ols',
-  },
-  {
-    value: 'converted',
-    label: 'Converted (0/1)',
-    hint: 'Per session · Logistic',
-    unit: 'pct',
-    defaultFamily: 'logit',
-  },
-];
+const GROUP_BY_LABELS: Record<string, string> = {
+  month: 'Month',
+  quarter: 'Quarter',
+  channel: 'Acquisition Channel',
+  region: 'Region',
+  device: 'Device',
+  tier: 'Customer Tier',
+  promo: 'Promo Code (SAVE20 vs none)',
+  campaign_name: 'Campaign Name',
+};
 
-export const REGRESSION_FEATURES: readonly SelectOption[] = [
-  { value: 'promo', label: 'Promo (SAVE20)', orderOnly: true },
-  { value: 'tenure_days', label: 'Customer Tenure (days)' },
-  { value: 'tier', label: 'Customer Tier' },
-  { value: 'channel', label: 'Channel' },
-  { value: 'device', label: 'Device' },
-  { value: 'region', label: 'Region' },
-  { value: 'is_wholesale', label: 'Wholesale Order', orderOnly: true },
-];
+const OUTCOME_LABELS: Record<string, string> = {
+  net_margin: 'Net Margin (USD)',
+  gross_revenue: 'Gross Revenue (USD)',
+  converted: 'Converted (0/1)',
+};
 
-export const TIMESERIES_METRICS: readonly SelectOption[] = [
-  { value: 'checkout_latency_ms', label: 'Checkout Latency (ms)', unit: 'ms' },
-  { value: 'sessions', label: 'Sessions', unit: 'count' },
-  { value: 'orders', label: 'Orders', unit: 'count' },
-  { value: 'conversion_pct', label: 'Conversion Rate (%)', unit: 'pct' },
-  { value: 'revenue', label: 'Revenue (USD)', unit: 'usd' },
-  { value: 'net_margin', label: 'Net Margin (USD)', unit: 'usd' },
-  { value: 'aov', label: 'Average Order Value (USD)', unit: 'usd' },
-];
+const PREDICTOR_LABELS: Record<string, string> = {
+  promo: 'Promo (SAVE20)',
+  tenure_days: 'Customer Tenure (days)',
+  tier: 'Customer Tier',
+  channel: 'Channel',
+  device: 'Device',
+  region: 'Region',
+  is_wholesale: 'Wholesale Order',
+};
 
-export const DISTRIBUTION_METRICS: readonly SelectOption[] = [
-  { value: 'gross_revenue', label: 'Gross Revenue / Order Value (USD)', unit: 'usd' },
-  { value: 'net_margin', label: 'Net Margin (USD)', unit: 'usd' },
-  { value: 'checkout_latency_ms', label: 'Checkout Latency (ms)', unit: 'ms' },
-];
+const TIMESERIES_LABELS: Record<string, string> = {
+  checkout_latency_ms: 'Checkout Latency (ms)',
+  sessions: 'Sessions',
+  orders: 'Orders',
+  conversion_pct: 'Conversion Rate (%)',
+  revenue: 'Revenue (USD)',
+  net_margin: 'Net Margin (USD)',
+  aov: 'Average Order Value (USD)',
+  rows: 'Row Count per Period',
+};
+
+const DISTRIBUTION_LABELS: Record<string, string> = {
+  gross_revenue: 'Gross Revenue / Order Value (USD)',
+  net_margin: 'Net Margin (USD)',
+  checkout_latency_ms: 'Checkout Latency (ms)',
+};
+
+export function formatGroupByLabel(name: string): string {
+  if (GROUP_BY_LABELS[name]) return GROUP_BY_LABELS[name];
+  if (name.endsWith(':month')) {
+    return `${name.slice(0, -':month'.length)} (Month)`;
+  }
+  if (name.endsWith(':quarter')) {
+    return `${name.slice(0, -':quarter'.length)} (Quarter)`;
+  }
+  return name;
+}
+
+export function formatOutcomeLabel(name: string): string {
+  return OUTCOME_LABELS[name] ?? name;
+}
+
+export function formatPredictorLabel(name: string): string {
+  return PREDICTOR_LABELS[name] ?? name;
+}
+
+export function formatTimeseriesMetricLabel(name: string): string {
+  return TIMESERIES_LABELS[name] ?? name;
+}
+
+export function formatDistributionMetricLabel(name: string): string {
+  return DISTRIBUTION_LABELS[name] ?? name;
+}
+
+function deriveMonthPeriods(minIso: string, maxIso: string): string[] {
+  const [yMinStr, mMinStr] = minIso.split('-');
+  const [yMaxStr, mMaxStr] = maxIso.split('-');
+  let y = Number(yMinStr);
+  let m = Number(mMinStr);
+  const yMax = Number(yMaxStr);
+  const mMax = Number(mMaxStr);
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(yMax) || !Number.isInteger(mMax)) {
+    return [];
+  }
+  const months: string[] = [];
+  let guard = 0;
+  while ((y < yMax || (y === yMax && m <= mMax)) && guard < 120) {
+    months.push(`${y}-${String(m).padStart(2, '0')}`);
+    m += 1;
+    if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+    guard += 1;
+  }
+  return months;
+}
+
+function deriveQuarterPeriods(minIso: string, maxIso: string): string[] {
+  const months = deriveMonthPeriods(minIso, maxIso);
+  const seen = new Set<string>();
+  const quarters: string[] = [];
+  for (const ym of months) {
+    const [yStr, mStr] = ym.split('-');
+    const q = Math.floor((Number(mStr) - 1) / 3) + 1;
+    const key = `${yStr}-Q${q}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      quarters.push(key);
+    }
+  }
+  return quarters;
+}
 
 export function getGroupChoices(
   groupBy: string,
   filterOptions: FilterOptionsResponse | null,
+  overviewData?: DatasetOverviewResponse | null,
+  dataset = 'novacart',
 ): string[] {
-  switch (groupBy) {
-    case 'month':
-      return [...NOVACART_MONTHS];
-    case 'quarter':
-      return [...NOVACART_QUARTERS];
-    case 'channel':
-      return filterOptions?.channels.length
-        ? [...filterOptions.channels]
-        : ['Organic Search', 'Paid Search', 'Paid Social', 'Email', 'Referral', 'Direct'];
-    case 'region':
-      return filterOptions?.regions.length
-        ? [...filterOptions.regions]
-        : ['Northeast', 'Southeast', 'Midwest', 'Southwest', 'West', 'Pacific NW'];
-    case 'device':
-      return filterOptions?.devices.length
-        ? [...filterOptions.devices]
-        : ['desktop', 'mobile', 'tablet'];
-    case 'tier':
-      return filterOptions?.tiers.length
-        ? [...filterOptions.tiers]
-        : ['Standard', 'Plus', 'VIP'];
-    case 'promo':
-      return ['none', 'SAVE20'];
-    case 'campaign_name':
-      return [...NOVACART_CAMPAIGNS];
-    default:
-      return [];
+  if (dataset === 'novacart') {
+    switch (groupBy) {
+      case 'month':
+        return [...NOVACART_MONTHS];
+      case 'quarter':
+        return [...NOVACART_QUARTERS];
+      case 'channel':
+        return filterOptions?.channels.length
+          ? [...filterOptions.channels]
+          : ['Organic Search', 'Paid Search', 'Paid Social', 'Email', 'Referral', 'Direct'];
+      case 'region':
+        return filterOptions?.regions.length
+          ? [...filterOptions.regions]
+          : ['Northeast', 'Southeast', 'Midwest', 'Southwest', 'West', 'Pacific NW'];
+      case 'device':
+        return filterOptions?.devices.length
+          ? [...filterOptions.devices]
+          : ['desktop', 'mobile', 'tablet'];
+      case 'tier':
+        return filterOptions?.tiers.length
+          ? [...filterOptions.tiers]
+          : ['Standard', 'Plus', 'VIP'];
+      case 'promo':
+        return ['none', 'SAVE20'];
+      case 'campaign_name':
+        return [...NOVACART_CAMPAIGNS];
+      default:
+        return [];
+    }
   }
+
+  if (!overviewData) return [];
+
+  if (groupBy.endsWith(':month') || groupBy.endsWith(':quarter')) {
+    const isQuarter = groupBy.endsWith(':quarter');
+    const colName = groupBy.replace(/:(month|quarter)$/, '');
+    const dateCard =
+      overviewData.cards.find(
+        (c) => c.role === 'date' && c.column === colName,
+      ) ?? overviewData.cards.find((c) => c.role === 'date');
+    if (dateCard && dateCard.role === 'date') {
+      const minDate = dateCard.min ?? dateCard.series[0]?.period;
+      const maxDate =
+        dateCard.max ?? dateCard.series[dateCard.series.length - 1]?.period;
+      if (minDate && maxDate) {
+        return isQuarter
+          ? deriveQuarterPeriods(minDate, maxDate)
+          : deriveMonthPeriods(minDate, maxDate);
+      }
+    }
+    return [];
+  }
+
+  const catCard = overviewData.cards.find(
+    (c) => c.role === 'categorical' && c.column === groupBy,
+  );
+  if (catCard && catCard.role === 'categorical') {
+    return catCard.top.map((item) => item.value);
+  }
+  return [];
 }
 
 export function getDefaultGroupPair(
   groupBy: string,
   filterOptions: FilterOptionsResponse | null,
+  overviewData?: DatasetOverviewResponse | null,
+  dataset = 'novacart',
 ): [string, string] {
-  if (groupBy === 'month') return ['2026-10', '2026-11'];
-  if (groupBy === 'quarter') return ['2026-Q2', '2026-Q3'];
-  if (groupBy === 'promo') return ['none', 'SAVE20'];
-  const choices = getGroupChoices(groupBy, filterOptions);
+  if (dataset === 'novacart') {
+    if (groupBy === 'month') return ['2026-10', '2026-11'];
+    if (groupBy === 'quarter') return ['2026-Q2', '2026-Q3'];
+    if (groupBy === 'promo') return ['none', 'SAVE20'];
+  }
+  const choices = getGroupChoices(groupBy, filterOptions, overviewData, dataset);
+  if (
+    dataset !== 'novacart' &&
+    (groupBy.endsWith(':month') || groupBy.endsWith(':quarter')) &&
+    choices.length >= 2
+  ) {
+    return [choices[choices.length - 2], choices[choices.length - 1]];
+  }
   return [choices[0] ?? '', choices[1] ?? choices[0] ?? ''];
 }
 
-export function isBinaryHypothesisMetric(metric: string): boolean {
-  return metric === 'converted';
-}
-
-export function isOrderLevelHypothesisMetric(metric: string): boolean {
-  return metric === 'gross_revenue' || metric === 'net_margin';
-}
-
-export function getMetricUnit(metric: string): 'pct' | 'usd' | 'ms' | 'count' {
+export function getMetricUnit(metric: string): MetricUnit {
   switch (metric) {
     case 'converted':
     case 'conversion_pct':
@@ -244,8 +360,12 @@ export function getMetricUnit(metric: string): 'pct' | 'usd' | 'ms' | 'count' {
       return 'usd';
     case 'checkout_latency_ms':
       return 'ms';
-    default:
+    case 'sessions':
+    case 'orders':
+    case 'rows':
       return 'count';
+    default:
+      return 'number';
   }
 }
 

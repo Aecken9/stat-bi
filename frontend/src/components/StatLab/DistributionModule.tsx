@@ -14,7 +14,7 @@ import {
 import { InterpretationCard } from './InterpretationCard';
 import { ModuleErrorBanner } from './ModuleErrorBanner';
 import {
-  DISTRIBUTION_METRICS,
+  formatDistributionMetricLabel,
   getMetricUnit,
   type DistributionRequest,
   type DistributionResponse,
@@ -24,11 +24,14 @@ import {
   type ModuleErrorState,
   type QqPayload,
   type SqlTraceEntry,
+  type StatLabOptionsResponse,
   type StatLabPreset,
 } from './types';
 
 export interface DistributionModuleProps {
   filters: Filters;
+  options: StatLabOptionsResponse | null;
+  loadingOptions?: boolean;
   preset: StatLabPreset | null;
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
 }
@@ -46,6 +49,8 @@ function quantileLinear(sorted: number[], p: number): number {
 
 export function DistributionModule({
   filters,
+  options,
+  loadingOptions = false,
   preset,
   onInspectSql,
 }: DistributionModuleProps) {
@@ -60,6 +65,12 @@ export function DistributionModule({
 
   const abortRef = useRef<AbortController | null>(null);
   const debounceRef = useRef<number | null>(null);
+  const lastDatasetRef = useRef<string>(filters.dataset);
+
+  const metricOptions = useMemo(
+    () => options?.distribution.metrics ?? [],
+    [options],
+  );
 
   const cancelDebounce = useCallback(() => {
     if (debounceRef.current !== null) {
@@ -106,6 +117,31 @@ export function DistributionModule({
   }, [cancelDebounce]);
 
   useEffect(() => {
+    const datasetChanged = lastDatasetRef.current !== filters.dataset;
+    if (datasetChanged) {
+      lastDatasetRef.current = filters.dataset;
+      cancelDebounce();
+      abortRef.current?.abort();
+      setResponse(null);
+      setError(null);
+      setLoading(false);
+    }
+
+    if (preset && preset.module === 'distribution') return;
+    if (!options || options.dataset !== filters.dataset) return;
+
+    const validMetrics = options.distribution.metrics;
+    const metricStillValid = validMetrics.includes(metric);
+    if (metricStillValid && !datasetChanged) return;
+
+    if (filters.dataset === 'novacart') {
+      setMetric('gross_revenue');
+    } else {
+      setMetric(validMetrics[0] ?? '');
+    }
+  }, [filters.dataset, options, preset, metric, cancelDebounce]);
+
+  useEffect(() => {
     if (!preset || preset.module !== 'distribution') return;
     cancelDebounce();
 
@@ -136,8 +172,11 @@ export function DistributionModule({
     };
   }, [preset, cancelDebounce, executeRun]);
 
+  const hasValidVocabulary = metricOptions.length > 0;
+
   const handleTrimSliderChange = (nextTrim: number) => {
     setTrimPct(nextTrim);
+    if (!hasValidVocabulary) return;
     cancelDebounce();
     debounceRef.current = window.setTimeout(() => {
       debounceRef.current = null;
@@ -150,6 +189,13 @@ export function DistributionModule({
   };
 
   const handleSubmit = () => {
+    if (!hasValidVocabulary) {
+      setError({
+        code: 'insufficient_data',
+        message: 'Distribution analysis requires at least one numeric column.',
+      });
+      return;
+    }
     cancelDebounce();
     executeRun({
       filters,
@@ -159,7 +205,8 @@ export function DistributionModule({
   };
 
   const unit = getMetricUnit(runMetric);
-  const unitLabel = unit === 'usd' ? 'USD' : unit;
+  const unitLabel =
+    unit === 'usd' ? 'USD' : unit === 'number' ? 'units' : unit;
 
   const histPayload = response?.histogram as HistogramPayload | undefined;
   const kdePayload = response?.kde as KdePayload | undefined;
@@ -458,76 +505,87 @@ export function DistributionModule({
         }}
         className="rounded-lg border border-border bg-surface p-5 shadow-card"
       >
-        <div className="flex flex-wrap items-end gap-5">
-          <div className="min-w-[220px] flex-1">
-            <label
-              htmlFor="distribution-metric"
-              className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-            >
-              Metric
-            </label>
-            <select
-              id="distribution-metric"
-              data-testid="distribution-metric"
-              value={metric}
-              onChange={(e) => setMetric(e.target.value)}
-              className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              {DISTRIBUTION_METRICS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+        {!loadingOptions && options && !hasValidVocabulary ? (
+          <div className="rounded-md border border-dashed border-border-strong bg-surface-subtle p-4 text-xs text-ink-muted">
+            Distribution &amp; outlier sensitivity analysis requires at least one
+            numeric column.
           </div>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-end gap-5">
+              <div className="min-w-[220px] flex-1">
+                <label
+                  htmlFor="distribution-metric"
+                  className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                >
+                  Metric
+                </label>
+                <select
+                  id="distribution-metric"
+                  data-testid="distribution-metric"
+                  value={metric}
+                  disabled={loadingOptions || metricOptions.length === 0}
+                  onChange={(e) => setMetric(e.target.value)}
+                  className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
+                >
+                  {metricOptions.map((m) => (
+                    <option key={m} value={m}>
+                      {formatDistributionMetricLabel(m)}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-          <div className="min-w-[240px] flex-1">
-            <div className="flex items-center justify-between">
-              <label
-                htmlFor="distribution-trim-slider"
-                className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+              <div className="min-w-[240px] flex-1">
+                <div className="flex items-center justify-between">
+                  <label
+                    htmlFor="distribution-trim-slider"
+                    className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                  >
+                    Tail Trim Sensitivity (Each Tail)
+                  </label>
+                  <span className="tabular-nums rounded-sm bg-accent-subtle px-2 py-0.5 font-mono text-xs font-semibold text-accent-ink">
+                    {trimPct.toFixed(1)}%
+                  </span>
+                </div>
+                <input
+                  id="distribution-trim-slider"
+                  data-testid="distribution-trim-slider"
+                  type="range"
+                  min={0}
+                  max={5}
+                  step={0.5}
+                  value={trimPct}
+                  disabled={!hasValidVocabulary}
+                  onChange={(e) => handleTrimSliderChange(Number(e.target.value))}
+                  className="mt-2.5 h-2 w-full cursor-pointer accent-accent"
+                />
+                <div className="mt-1 flex justify-between tabular-nums text-[10px] text-ink-muted">
+                  <span>0% (raw)</span>
+                  <span>1%</span>
+                  <span>2%</span>
+                  <span>3%</span>
+                  <span>4%</span>
+                  <span>5%</span>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                data-testid="distribution-run"
+                disabled={loading || loadingOptions || !hasValidVocabulary}
+                className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-xs font-semibold text-surface shadow-card transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
               >
-                Tail Trim Sensitivity (Each Tail)
-              </label>
-              <span className="tabular-nums rounded-sm bg-accent-subtle px-2 py-0.5 font-mono text-xs font-semibold text-accent-ink">
-                {trimPct.toFixed(1)}%
-              </span>
+                {loading ? 'Updating…' : 'Analyze Distribution'}
+              </button>
             </div>
-            <input
-              id="distribution-trim-slider"
-              data-testid="distribution-trim-slider"
-              type="range"
-              min={0}
-              max={5}
-              step={0.5}
-              value={trimPct}
-              onChange={(e) => handleTrimSliderChange(Number(e.target.value))}
-              className="mt-2.5 h-2 w-full cursor-pointer accent-accent"
-            />
-            <div className="mt-1 flex justify-between tabular-nums text-[10px] text-ink-muted">
-              <span>0% (raw)</span>
-              <span>1%</span>
-              <span>2%</span>
-              <span>3%</span>
-              <span>4%</span>
-              <span>5%</span>
-            </div>
-          </div>
 
-          <button
-            type="submit"
-            data-testid="distribution-run"
-            disabled={loading}
-            className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-xs font-semibold text-surface shadow-card transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {loading ? 'Updating…' : 'Analyze Distribution'}
-          </button>
-        </div>
-
-        <p className="mt-2.5 text-[11px] text-ink-muted">
-          Dragging the trim slider updates live (debounced) to show how top/bottom tail
-          trimming pulls the mean toward the median.
-        </p>
+            <p className="mt-2.5 text-[11px] text-ink-muted">
+              Dragging the trim slider updates live (debounced) to show how top/bottom tail
+              trimming pulls the mean toward the median.
+            </p>
+          </>
+        )}
       </form>
 
       {error && <ModuleErrorBanner error={error} onRetry={handleSubmit} />}

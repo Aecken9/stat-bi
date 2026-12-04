@@ -56,9 +56,11 @@ export function formatPValue(value: number | null | undefined): string {
   return value.toFixed(3);
 }
 
+export type MetricUnit = 'pct' | 'usd' | 'ms' | 'count' | 'number';
+
 export function formatMetricValue(
   value: number | null | undefined,
-  unit: 'pct' | 'usd' | 'ms' | 'count',
+  unit: MetricUnit,
   signed = false,
 ): string {
   if (!isFiniteNumber(value)) return 'n/a';
@@ -77,6 +79,10 @@ export function formatMetricValue(
     }
     case 'ms':
       return `${sign}${value.toFixed(1)} ms`;
+    case 'number':
+      return `${sign}${new Intl.NumberFormat('en-US', {
+        maximumFractionDigits: 2,
+      }).format(value)}`;
     case 'count':
     default:
       return `${sign}${new Intl.NumberFormat('en-US', {
