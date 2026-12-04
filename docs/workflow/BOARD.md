@@ -28,7 +28,7 @@ on the W2 lanes already running on it.
 | L-DATA | W1 | G / Neon | `sql/**`, `backend/app/db/**` | L-TRAPTEST | `briefs/W1-L-DATA.md` | done |
 | L-STATS | W1 | C / Sonnet | `backend/app/services/{__init__,hypothesis,modeling,timeseries,distributions,interpret}.py`, `backend/tests/test_stats_*.py` | L-CONTRACT | `briefs/W1-L-STATS.md` | done |
 | L-FE-SHELL | W1 | G / Neon | `frontend/src/components/{HeaderBar,KpiStrip,DashboardGrid,SqlDrawer}*`, `frontend/src/App.tsx`, `frontend/src/state/**`, `frontend/package.json`, `frontend/package-lock.json`, `docs/img/w1-*.png` | L-SCAFFOLD | `briefs/W1-L-FE-SHELL.md` | done |
-| L-API | W2 | C / Sonnet | `backend/app/main.py`, `backend/app/routers/**`, `backend/app/services/blindspots.py`, `backend/tests/test_api_*.py`, additions to `backend/tests/conftest.py` | L-BIQ, L-STATS | `briefs/W2-L-API.md` | doing |
+| L-API | W2 | C / Sonnet | `backend/app/main.py`, `backend/app/routers/**`, `backend/app/services/blindspots.py`, `backend/tests/test_api_*.py`, additions to `backend/tests/conftest.py` | L-BIQ, L-STATS | `briefs/W2-L-API.md` | review |
 | L-BIQ | W2 | G / Neon | `backend/app/services/bi_queries.py`, `sql/03_audit_queries.sql`, `backend/tests/test_bi_queries.py`, additive changes to `sql/02_semantic_views.sql` | L-DATA | `briefs/W2-L-BIQ.md` | done |
 | L-FE-LENS | W2 | G / Neon | `frontend/src/components/lens/**`, `frontend/src/charts/**`, `frontend/src/components/{DashboardGrid,KpiStrip}.tsx`, `docs/img/w2-lens-*.png` | L-FE-SHELL | `briefs/W2-L-FE-LENS.md` | done |
 | L-FE-LAB | W2 | G / Neon | `frontend/src/components/StatLab/**`, `frontend/src/App.tsx`, `frontend/src/state/**`, `docs/img/w2-lab-*.png` | L-FE-SHELL | `briefs/W2-L-FE-LAB.md` | done |
@@ -45,6 +45,10 @@ on the W2 lanes already running on it.
 | 2 | L-TRAPTEST | `docs/contracts/DATA_SPEC.md` | Under "Semantic views", pin the columns `test_traps.py` reads (views may have more): `vw_monthly_kpis(month, sessions, orders)`; `vw_channel_funnel(channel, month, sessions, orders, spend)`; `vw_campaign_performance(campaign_id, sessions, orders)`, one row per campaign; `vw_order_values(order_id, customer_id, order_ts, gross_revenue, net_margin, promo_code, is_wholesale)`, one row per order; `vw_customer_ltv(customer_id, tier, tenure_days, lifetime_revenue)`, one row per customer; `vw_mobile_latency_daily(date, device, avg_checkout_latency_ms)`, one row per day for at least `mobile` and `desktop`, all 365 days. `month` and `date` are DATE columns (`month` = first day of the month). Quarterly sessions and orders in `vw_channel_funnel` must sum exactly to `vw_monthly_kpis`, so both views assign each order to the same month | DATA_SPEC names the views but no columns, so L-DATA and the tests need one agreed list. Names follow the fixtures' SQL traces where they have them | accepted with changes 2026-12-03 (see DATA_SPEC) |
 | 3 | L-TRAPTEST | `docs/contracts/DATA_SPEC.md` | T3: state the EB estimator: Beta(α, β) fitted by maximum likelihood on the beta-binomial marginal of the 18 campaigns; shrunk rate = (α + k)/(α + β + n) | The rank depends on it. On the mock campaigns, maximum likelihood (α≈298, β≈1955, as in the fixture) ranks the small campaign 7th; unweighted method of moments ranks it 1st. L-STATS `eb_beta_binomial_shrink` and L-API should use the same estimator | accepted with changes 2026-12-03 (see DATA_SPEC) |
 | 4 | L-TRAPTEST | `docs/contracts/DATA_SPEC.md` | State the readings the tests use. T4: order value = `gross_revenue`. T5: a SAVE20 user has ≥ 1 SAVE20 order; naive LTV compares purchasers only; the OLS and the promo share by tier are per order. T6: the reference step is a least-squares fit with day-of-week effects and a linear trend, sized relative to the mean before it; CUSUM dates the new level from the day after |S_t| peaks; "single" / "none" = no further mobile step, and no desktop step, of ≥ 7.5% (searched ≥ 21 days from the year's ends and ≥ 7 days from the first step). A short bump that reverts is diluted by a one-edge step fit and may pass | The T1–T6 table leaves these open | accepted with changes 2026-12-03 (see DATA_SPEC) |
+| 5 | L-API | `backend/tests/test_schemas.py` | Replace the parametrized `test_stub_route_serves_its_fixture` with a test of the one remaining stub: `def test_upload_stub_serves_its_fixture():` then `response = call("datasets-upload")`, `assert response.status_code == 200, response.text`, `assert response.json() == load("datasets-upload")`. Keep the file's other tests | Live routes cannot equal the stub fixtures, so 13 of its 14 cases fail and CI's backend job on the L-API PR stays red until this lands (the new test also passes on today's `master`). `test_api_*.py` cover the live routes; CI has no prebuilt database, so any live-route test needs a seeded fixture such as `api_client`. Verified on a clean copy of the branch: 380 passed | accepted, applied on master |
+| 6 | L-API | `docs/contracts/API.md` (and `backend/app/schemas.py` for `delta_pct`) | Wave 2 pin 1: (a) two-group binary `power` and `mde_pp` may be null (sparse cells use Fisher's test); (b) `interpretation.details.statistics` keys depend on the request: `shift_ms` only for latency with a detected shift, `shift`/`shift_pct` only with a shift, logit fits have `auc` instead of `r2`, `naive_<term>`/`adjusted_<term>` follow the first predictor; (c) make KPI `delta_pct` nullable for a zero previous value, which is sent as 0 today | Real cohorts produce all three. A zero baseline currently reads as "0% change" | (a)(b) accepted, see API.md pin 5; (c) deferred to W3/W4 |
+| 7 | L-API | `docs/contracts/API.md` | Wave 2 pin 2: decide what the Statistical Lens does when a cohort is too small for a chart's overlay (campaigns: fewer than two campaigns; AOV: under 3 orders in a quarter, or no promo comparison). Option: send `data` without `lens_overlay` | L-API ships 422 `insufficient_data` with a message naming what is missing, so switching lens replaces data that Traditional BI shows | accepted: omit lens_overlay, keep data (API.md pin 5) |
+| 8 | L-API | `backend/app/services/timeseries.py` (L-STATS) | Refine each accepted changepoint's date with a least-squares two-mean split inside its segment | When a range ends soon after a step, or a cohort is small, the CUSUM split can date it far too early (the mobile step of 08-12 as 08-01). L-API now hides such steps from the card and overlay, but the Stat Lab still shows them, and no card appears where a refined date could be reported. A `stats-verifier` scratch test of the refinement on a single break read 08-12 in all 16 cohorts tried; multi-shift segments untested | |
 
 ## Handoff Log
 <!-- Append one block per finished lane, via docs/workflow/playbooks/lane-handoff.md -->
@@ -328,3 +332,62 @@ on the W2 lanes already running on it.
 - CCR #5 accepted and applied on master (`test_schemas.py`: only the upload stub is still checked against its fixture).
 - CCR #6 (a)(b) accepted (API.md pin 5); (c) nullable `delta_pct` deferred to W3/W4.
 - CCR #7 accepted: omit `lens_overlay` and keep `data` when the overlay can't be computed (API.md pin 5). The dashboard already falls back to the plain chart.
+
+### L-API — 2026-12-04 — Claude / Sonnet 5.5
+- Delivered:
+  - `backend/app/routers/{common,health,datasets,dashboard,kpis,charts,statlab}.py`: live handlers for every API.md endpoint, one read-only connection per request, `sql: SqlTrace` on every BI and Stat Lab response; `POST /api/datasets/upload` stays a stub (L-CSV)
+  - `backend/app/services/blindspots.py` (pure): the 7 rules plus the shared analyses behind the lens overlays
+  - `backend/app/main.py`: routers and error mapping (422 `insufficient_data`, 400 `bad_filter`, 404 `dataset_not_found`; unknown routes and methods keep `{detail}`)
+  - `backend/tests/test_api_endpoints.py`, `test_api_story.py`; additive `api_client` fixture in `conftest.py`
+- Verified (rebased on b533c09): `uv sync --locked` ok · `uv run python -m app.db.seed_novacart` ok · `uv run ruff check .`: "All checks passed!" · `ruff format --check`: "33 files already formatted" · `uv run pytest -q`: **13 failed, 380 passed**, 1 warning, none skipped; all 13 are `test_schemas.py::test_stub_route_serves_its_fixture` (CCR #5; with that change on a clean copy: 380 passed) · `tests/test_api_*.py`: 137 passed · `npm run lint` clean, `npm run build` ok · `/openapi.json` unchanged (11 paths), so `types.ts` needs no regeneration
+  - Live, API on :8000 + `npm run dev` without mocks (Playwright MCP): Statistical Lens dashboard, all requests 200, all 4 overlays drawn; all 7 "Investigate in Stat Lab" buttons ran their module (hypothesis, regression, time series, distribution) with 200 and no alerts; `regions=West&date_to=2026-06-30` compared Q1 with Q2, campaign `roi` null in 15/15, no alerts or console errors. The only console errors on the default walk were 422s from the channel and AOV charts refetching under a preset's one-quarter date filters (contract behaviour)
+  - `uvicorn.exe` is blocked on this machine by Windows Application Control (os error 4551); the server was started with `uv run python -m uvicorn app.main:app`
+- Measured (default filters, seeded database)
+  - KPIs 2026-11 vs 2026-10, all badge `noise` (value / previous / delta, 95% CI, p):
+    - sessions 4,480 / 4,620 / −3.03%, [4,309.8, 4,650.2], p = 0.9310
+    - conversion 12.2768% / 12.9870% / −5.47%, [11.35, 13.27], p = 0.3080
+    - revenue $66,335.75 / $74,146.20 / −10.53%, [$58,063.87, $74,607.63], p = 0.3088
+    - AOV $120.61 / $123.58 / −2.40%, [$112.37, $128.85], median $84.68, p = 0.6132
+    - net margin $37,747.38 / $43,077.22 / −12.37%, [$33,096.30, $42,398.46], p = 0.1913
+  - Blindspots (all 7):
+    - `phantom_crisis`: p 0.3080, z −1.019, delta −5.47% (95% interval of the change −2.1 to +0.6 points)
+    - `simpson`: rate +0.589 pp, mix −0.982 pp, Paid Social share +13.86 pp
+    - `small_sample`: Alumni Pilot, n 18, raw 22.22% → shrunk 14.22%, rank 7 of 18
+    - `whale_skew`: mean +17.65%, median −3.97%, skew 18.37, 6 wholesale orders, mean change without the top 1% −3.29%, without wholesale orders −5.54%
+    - `confounding`: naive +$6.47 (p 0.00039), adjusted −$41.41 (p 3.7e-22, HC3)
+    - `changepoint`: mobile, 2026-08-12, +170.44 ms, +20.80%, p 0.001
+    - `multiple_testing`: 18 tested, 0 significant, min q 0.2647
+  - Channel Q2 → Q3: 13.064% → 12.671% (−0.393 pp), spend $12,975 → $15,709. AOV Q2 mean $127.77 / median $93.30 → Q3 $150.31 / $89.60. Campaigns pooled 13.85%, prior α 30.47, β 193.93
+  - Fewer under filters: desktop → whale, confounding, multiple_testing; Standard tier → changepoint, multiple_testing
+- Blindspot thresholds (chosen here; API.md pins none):
+  - `ALPHA` 0.05; `MIN_N` 30 per cell, month, quarter or promo arm (API.md's "too little data" example)
+  - phantom: relative drop ≥ 3% (smaller falls alarm no one), p ≥ 0.05, and a 95% interval for the change that includes zero
+  - Simpson: sign reversal with every channel × quarter cell ≥ 30
+  - small sample: every campaign tied for the top raw rate has < 30 sessions, is not significant and loses first place after shrinkage; silent when shrunk rates differ by < 0.5 pp, since the ranks then order rounding noise
+  - multiple testing: ≥ 5 campaigns of ≥ 30 sessions, none surviving BH, best raw rate ≥ 1.2 × pooled
+  - whale: mean AOV rise ≥ 10%, later-quarter skew > 3 (DATA_SPEC T4), and less than half the rise left without the top 1% (values above the linear 99th percentile); wholesale orders are named only if less than half the rise is left without them
+  - confounding: naive > 0 > adjusted, both p < 0.05
+  - changepoint: slowdown ≥ 10% that has not recovered by half; largest one. A step is used (card and overlay) only if the 7 days from its date already average at least half of it
+- Behaviour to know about:
+  - KPI tests: Welch on zero-filled daily values for sessions, revenue and net margin (interval = daily-mean t interval × days), two-proportion z for conversion, Welch on orders for AOV. Under 30 observations: badge `warning`, p 1.0
+  - Latency changepoints (card and trend overlay) are detected on the history from the dataset's first day and reported if dated inside the filtered range; the card's preset therefore drops `date_from`
+  - Requests with unpaired surrogates or lists over 1,000 values are `bad_filter`
+- Review: `stats-verifier` reproduced every default number and found 1 BLOCKER (a range starting shortly before the latency step misdated it), 6 SHOULD and NITs; `cross-reviewer`: no blockers, 3 SHOULD, 4 NIT. Fixed: the blocker and the SHOULDs on small-sample, multiple-testing, phantom, whale and surrogate input; the phantom title no longer says "within normal noise" and its summary gives the interval; AOV interval clipped at 0; multi-group intervals follow `alpha`. Contract gaps are CCR #6 and #7. The fix pass was not re-run through either subagent (new tests, a date and cohort sweep and the live check instead)
+- Deviations from brief / new deps: no new deps. The KPI statistics sit in `routers/kpis.py` (L-API owns only `blindspots.py` under `services/`)
+- Open questions / follow-ups:
+  - Orchestrator: CCR #8 (L-STATS engine)
+  - L-STATS engine limits (CCR #8): the Stat Lab time series run by hand can misdate a step when the range starts or ends close to it. The dashboard card and overlay are covered for the start (history is used) and mostly for the end (see the fix pass)
+  - L-POLISH: `simpson` is `critical` although no single channel's rise is significant; the confounding title is causal for an observational adjustment; the sessions, revenue and margin deltas compare totals while their p-values compare daily means (months differ in length)
+  - Speed: see the fix pass timings
+  - L-CSV: replace the upload stub in `routers/datasets.py`. L-BIQ: filter de-duplication is quadratic in list length (capped here)
+- Review fix pass (after Gemini's PR #13 review of `b887cb4`: LGTM, no blockers, 2 SHOULD, 3 NIT; rebased on 7cba382)
+  - CCR #5 applied on master. CCR #7 (API.md pin 5): a chart whose overlay cannot be computed returns `data` without `lens_overlay`
+  - SHOULD 1: latency shifts come from STL + CUSUM only (no ETS forecast); the audit and the trend overlay no longer take the model lock. 100 mixed concurrent requests beside logit and ETS fits matched their solo answers (run on `b01edde`'s code)
+  - SHOULD 2: the weekly time series no longer runs or traces an unused daily query. NITs 1–3: date bounds queried once per request; a continuous metric without groups is rejected before querying; the AOV interval is the latest month's own whenever it has 2 orders
+  - Timings, `b887cb4` → `6261cad` (real uvicorn server, same database, 3-run medians after one warm-up): `/dashboard/blindspots` 1,443 → 671 ms · statistical `/dashboard/chart/trend` 1,213 → 494 ms · both at once 2,347 → 1,120 ms
+  - `stats-verifier` on `b01edde`: no BLOCKER; the earlier start-of-range blocker is resolved (all 255 `date_from` values up to 08-12 give the same card) and every default number reproduces; `latency_shifts` matched `analyze_timeseries` on 60 shifts. 2 SHOULD, 3 NIT, handled in `6261cad`:
+    - SHOULD 1 (latency dated far too early when a range ends soon after the step or in narrow cohorts, e.g. 08-01 for 08-12; the earlier note here understated it): the 7-day check above. Own sweep after the fix, 17 cohorts × 23 end dates: 189 cards, 122 exact, 66 within 4 days, 1 at 5 days (VIP in West, `date_to` 09-15 reads 08-17), none beyond 7; 202 cases show no card. Unfiltered: no card for `date_to` up to 08-21, 08-08/08-09 for 08-22 to 08-25, 08-12 from 08-26. Narrow cohorts can still read a few days early after 08-26
+    - SHOULD 2: `phantom_crisis` no longer says "noise" beside an interval that excludes zero
+    - NITs: `multiple_testing` states the leader's session count and drops "survives correction" when no raw p is below 0.05; the `small_sample` spread floor rose from 0.1 to 0.5 pp; the largest shift's `shift_pct` is now the engine's own
+  - The `6261cad` changes came after the verifier run and were checked by tests and the sweep, not by another subagent run
+  - Verified: `uv run ruff check .` clean · `uv run pytest -q -rs`: 400 passed, 1 warning, none skipped · default-filter KPIs and blindspot evidence unchanged from the list above

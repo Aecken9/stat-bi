@@ -1,48 +1,26 @@
-"""Wave 0 stub of the StatLens BI API.
+"""StatLens BI API: the FastAPI app, CORS and the contract's error shape.
 
-Every route in docs/contracts/API.md is registered with its real request and response models and
-answers with the matching fixture from `frontend/src/mocks/`, so `/openapi.json` is complete before
-any engine exists. L-API replaces the fixture responses with service calls.
+The routes live in `app.routers`; they answer from NovaCart through `services.bi_queries` and the
+statistical engines. Only the CSV upload is still a stub (L-CSV, Wave 3).
 """
 
-import json
-from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Request, UploadFile
+from fastapi import FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
+from pydantic import ValidationError
 from starlette.exceptions import HTTPException
 
-from app.schemas import (
-    BlindspotsRequest,
-    BlindspotsResponse,
-    ChartId,
-    ChartRequest,
-    ChartResponse,
-    Dataset,
-    DatasetUploadResponse,
-    DistributionRequest,
-    DistributionResponse,
-    ErrorCode,
-    ErrorDetail,
-    ErrorResponse,
-    FilterOptionsResponse,
-    HealthResponse,
-    HypothesisRequest,
-    HypothesisResponse,
-    KpisRequest,
-    KpisResponse,
-    RegressionRequest,
-    RegressionResponse,
-    TimeseriesRequest,
-    TimeseriesResponse,
-)
+from app.routers import dashboard, datasets, health, statlab
+from app.routers.common import DatasetNotFoundError
+from app.routers.datasets import MOCKS_DIR, UPLOAD_PATH
+from app.schemas import ErrorCode, ErrorDetail, ErrorResponse
+from app.services import InsufficientDataError
 
-MOCKS_DIR = Path(__file__).resolve().parents[2] / "frontend" / "src" / "mocks"
-UPLOAD_PATH = "/api/datasets/upload"
+__all__ = ["MOCKS_DIR", "app"]
 
 app = FastAPI(
     title="StatLens BI API",
@@ -60,9 +38,12 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+for module in (health, datasets, dashboard, statlab):
+    app.include_router(module.router)
 
 
 def _error(status: int, code: ErrorCode, message: str) -> JSONResponse:
+    message = message.encode("utf-8", "backslashreplace").decode()  # it may echo the request
     body = ErrorResponse(error=ErrorDetail(code=code, message=message))
     return JSONResponse(status_code=status, content=body.model_dump())
 
@@ -84,65 +65,19 @@ async def http_error(request: Request, exc: HTTPException) -> Response:
     return await http_exception_handler(request, exc)
 
 
-def _fixture(name: str) -> Any:
-    return json.loads((MOCKS_DIR / f"{name}.json").read_text(encoding="utf-8"))
+@app.exception_handler(DatasetNotFoundError)
+async def dataset_not_found(request: Request, exc: DatasetNotFoundError) -> JSONResponse:
+    return _error(404, "dataset_not_found", str(exc))
 
 
-def _route_options(model: Any) -> dict[str, Any]:
-    # exclude_unset: optional fields a fixture omits stay absent instead of arriving as null.
-    return {"response_model": model, "response_model_exclude_unset": True}
+@app.exception_handler(InsufficientDataError)
+async def insufficient_data(request: Request, exc: InsufficientDataError) -> JSONResponse:
+    return _error(422, "insufficient_data", str(exc))
 
 
-@app.get("/api/health", **_route_options(HealthResponse))
-def health() -> Any:
-    return _fixture("health")
-
-
-@app.get("/api/datasets", **_route_options(list[Dataset]))
-def list_datasets() -> Any:
-    return _fixture("datasets")
-
-
-@app.post(UPLOAD_PATH, **_route_options(DatasetUploadResponse))
-def upload_dataset(file: UploadFile) -> Any:
-    return _fixture("datasets-upload")
-
-
-@app.get("/api/dashboard/filter-options", **_route_options(FilterOptionsResponse))
-def filter_options(dataset: str) -> Any:
-    return _fixture("dashboard-filter-options")
-
-
-@app.post("/api/dashboard/kpis", **_route_options(KpisResponse))
-def kpis(body: KpisRequest) -> Any:
-    return _fixture("dashboard-kpis")
-
-
-@app.post("/api/dashboard/chart/{chart_id}", **_route_options(ChartResponse))
-def chart(chart_id: ChartId, body: ChartRequest) -> Any:
-    return _fixture(f"dashboard-chart-{chart_id}")
-
-
-@app.post("/api/dashboard/blindspots", **_route_options(BlindspotsResponse))
-def blindspots(body: BlindspotsRequest) -> Any:
-    return _fixture("dashboard-blindspots")
-
-
-@app.post("/api/statlab/hypothesis", **_route_options(HypothesisResponse))
-def statlab_hypothesis(body: HypothesisRequest) -> Any:
-    return _fixture("statlab-hypothesis")
-
-
-@app.post("/api/statlab/regression", **_route_options(RegressionResponse))
-def statlab_regression(body: RegressionRequest) -> Any:
-    return _fixture("statlab-regression")
-
-
-@app.post("/api/statlab/timeseries", **_route_options(TimeseriesResponse))
-def statlab_timeseries(body: TimeseriesRequest) -> Any:
-    return _fixture("statlab-timeseries")
-
-
-@app.post("/api/statlab/distribution", **_route_options(DistributionResponse))
-def statlab_distribution(body: DistributionRequest) -> Any:
-    return _fixture("statlab-distribution")
+@app.exception_handler(ValueError)
+async def bad_value(request: Request, exc: ValueError) -> Any:
+    # A pydantic error here means we built a bad response: a server fault, not a bad filter.
+    if isinstance(exc, ValidationError):
+        raise exc
+    return _error(400, "bad_filter", str(exc))
