@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState, type KeyboardEvent } from 'react';
 import { formatStatKey, formatStatValue } from './format';
 import type { Interpretation, SqlTraceEntry } from './types';
 
@@ -18,6 +18,8 @@ export function InterpretationCard({
   onInspectSql,
 }: InterpretationCardProps) {
   const [activeTab, setActiveTab] = useState<InterpretationTab>('executive');
+  const execTabRef = useRef<HTMLButtonElement>(null);
+  const detailsTabRef = useRef<HTMLButtonElement>(null);
   const baseId = useId();
   const execTabId = `${baseId}-tab-executive`;
   const detailsTabId = `${baseId}-tab-details`;
@@ -28,11 +30,26 @@ export function InterpretationCard({
   const assumptions = interpretation.details.assumptions ?? [];
   const failedCount = assumptions.filter((a) => !a.passed).length;
 
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    let next: InterpretationTab | null = null;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      next = activeTab === 'executive' ? 'details' : 'executive';
+    } else if (event.key === 'Home') {
+      next = 'executive';
+    } else if (event.key === 'End') {
+      next = 'details';
+    }
+    if (!next) return;
+    event.preventDefault();
+    setActiveTab(next);
+    (next === 'executive' ? execTabRef.current : detailsTabRef.current)?.focus();
+  };
+
   return (
     <section
       data-testid="interpretation-card"
       aria-label="Dual-audience interpretation"
-      className="overflow-hidden rounded-lg border border-border bg-surface shadow-card"
+      className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface shadow-card"
     >
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-surface-subtle px-5 py-3">
         <div className="flex items-center gap-2.5">
@@ -53,13 +70,16 @@ export function InterpretationCard({
           className="inline-flex rounded-md border border-border bg-surface p-0.5"
         >
           <button
+            ref={execTabRef}
             id={execTabId}
             role="tab"
             type="button"
+            tabIndex={activeTab === 'executive' ? 0 : -1}
             aria-selected={activeTab === 'executive'}
             aria-controls={execPanelId}
             data-testid="interpretation-tab-executive"
             onClick={() => setActiveTab('executive')}
+            onKeyDown={handleTabKeyDown}
             className={`rounded-sm px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
               activeTab === 'executive'
                 ? 'bg-accent text-surface shadow-card'
@@ -69,13 +89,16 @@ export function InterpretationCard({
             Executive Summary
           </button>
           <button
+            ref={detailsTabRef}
             id={detailsTabId}
             role="tab"
             type="button"
+            tabIndex={activeTab === 'details' ? 0 : -1}
             aria-selected={activeTab === 'details'}
             aria-controls={detailsPanelId}
             data-testid="interpretation-tab-details"
             onClick={() => setActiveTab('details')}
+            onKeyDown={handleTabKeyDown}
             className={`rounded-sm px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
               activeTab === 'details'
                 ? 'bg-accent text-surface shadow-card'

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Data, Layout } from 'plotly.js';
 import { post } from '../../api/client';
-import { PlotlyChart } from '../../charts/PlotlyChart';
 import { theme } from '../../theme';
+import { ChartFrame } from './ChartFrame';
 import {
   formatInt,
   formatInterval,
@@ -49,7 +49,6 @@ export function RegressionModule({
   onInspectSql,
 }: RegressionModuleProps) {
   const [outcome, setOutcome] = useState<string>('net_margin');
-  const [family, setFamily] = useState<'ols' | 'logit'>('ols');
   const [predictors, setPredictors] = useState<string[]>(['promo']);
   const [controls, setControls] = useState<string[]>(['tenure_days', 'tier']);
   const [includeIntercept, setIncludeIntercept] = useState<boolean>(false);
@@ -62,6 +61,8 @@ export function RegressionModule({
   const abortRef = useRef<AbortController | null>(null);
 
   const isSessionOutcome = outcome === 'converted';
+  const family: 'ols' | 'logit' = isSessionOutcome ? 'logit' : 'ols';
+  const activeOutcomeMeta = REGRESSION_OUTCOMES.find((o) => o.value === outcome);
 
   const executeRun = useCallback((payload: RegressionRequest) => {
     abortRef.current?.abort();
@@ -105,18 +106,13 @@ export function RegressionModule({
         ? p.outcome
         : 'net_margin';
     const nextFamily: 'ols' | 'logit' =
-      p.family === 'logit' || p.family === 'ols'
-        ? p.family
-        : nextOutcome === 'converted'
-          ? 'logit'
-          : 'ols';
+      nextOutcome === 'converted' ? 'logit' : 'ols';
     const nextPredictors = parseStringList(p.predictors, ['promo']);
     const nextControls = parseStringList(p.controls, []).filter(
       (c) => !nextPredictors.includes(c),
     );
 
     setOutcome(nextOutcome);
-    setFamily(nextFamily);
     setPredictors(nextPredictors);
     setControls(nextControls);
 
@@ -127,15 +123,17 @@ export function RegressionModule({
       controls: nextControls,
       family: nextFamily,
     });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setLoading(false);
+      }
+    };
   }, [preset, executeRun]);
 
   const handleOutcomeChange = (nextOutcome: string) => {
     setOutcome(nextOutcome);
-    const meta = REGRESSION_OUTCOMES.find((o) => o.value === nextOutcome);
-    if (meta?.defaultFamily) {
-      setFamily(meta.defaultFamily);
-    }
     if (nextOutcome === 'converted') {
       const orderOnly = new Set(
         REGRESSION_FEATURES.filter((f) => f.orderOnly).map((f) => f.value),
@@ -204,12 +202,14 @@ export function RegressionModule({
     const rows = orderedTerms.map((term) => {
       const naive = naiveMap.get(term) ?? null;
       const adjusted = adjMap.get(term) ?? null;
+      const naiveExcludesZero =
+        naive !== null && (naive.ci_low > 0 || naive.ci_high < 0);
+      const adjustedExcludesZero =
+        adjusted !== null && (adjusted.ci_low > 0 || adjusted.ci_high < 0);
       const reversed =
         term !== 'Intercept' &&
-        naive !== null &&
-        adjusted !== null &&
-        Math.sign(naive.estimate) !== 0 &&
-        Math.sign(adjusted.estimate) !== 0 &&
+        naiveExcludesZero &&
+        adjustedExcludesZero &&
         Math.sign(naive.estimate) !== Math.sign(adjusted.estimate);
       return { term, naive, adjusted, reversed };
     });
@@ -430,7 +430,7 @@ export function RegressionModule({
   }, [charts.promo_share_pct_by_tier]);
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 space-y-5">
       {/* Configuration Form */}
       <form
         onSubmit={(e) => {
@@ -440,13 +440,20 @@ export function RegressionModule({
         className="space-y-4 rounded-lg border border-border bg-surface p-5 shadow-card"
       >
         <div className="flex flex-wrap items-end gap-4">
-          <div className="min-w-[200px] flex-1">
-            <label
-              htmlFor="regression-outcome"
-              className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-            >
-              Outcome (Y)
-            </label>
+          <div className="min-w-[210px] flex-1">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="regression-outcome"
+                className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+              >
+                Outcome (Y)
+              </label>
+              {activeOutcomeMeta?.hint && (
+                <span className="text-[10px] text-ink-muted">
+                  {activeOutcomeMeta.hint}
+                </span>
+              )}
+            </div>
             <select
               id="regression-outcome"
               data-testid="regression-outcome"
@@ -456,25 +463,30 @@ export function RegressionModule({
             >
               {REGRESSION_OUTCOMES.map((opt) => (
                 <option key={opt.value} value={opt.value}>
-                  {opt.label} ({opt.hint})
+                  {opt.label}
                 </option>
               ))}
             </select>
           </div>
 
-          <div className="w-[180px]">
-            <label
-              htmlFor="regression-family"
-              className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-            >
-              Model Family
-            </label>
+          <div className="w-[200px]">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="regression-family"
+                className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+              >
+                Model Family
+              </label>
+              <span className="text-[10px] text-ink-muted">Auto</span>
+            </div>
             <select
               id="regression-family"
               data-testid="regression-family"
               value={family}
-              onChange={(e) => setFamily(e.target.value as 'ols' | 'logit')}
-              className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              disabled
+              aria-label="Model family (derived from outcome)"
+              title="Derived automatically from outcome (OLS for continuous order outcomes, Logistic for binary conversion)"
+              className="mt-1.5 w-full cursor-not-allowed rounded-md border border-border bg-surface-muted px-3 py-2 text-xs font-medium text-ink-secondary"
             >
               <option value="ols">OLS (Linear)</option>
               <option value="logit">Logistic (Logit)</option>
@@ -678,7 +690,7 @@ export function RegressionModule({
           </div>
 
           {/* Forest Plot */}
-          <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
+          <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
@@ -700,7 +712,7 @@ export function RegressionModule({
             </div>
             <div className="mt-2">
               {forestPlot.count > 0 ? (
-                <PlotlyChart
+                <ChartFrame
                   data={forestPlot.data}
                   layout={forestPlot.layout}
                   heightPx={forestPlot.heightPx}
@@ -719,7 +731,7 @@ export function RegressionModule({
               promoSharePlot ? 'lg:grid-cols-2' : ''
             }`}
           >
-            <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
+            <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
               <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
                 Residuals vs. Fitted Values
               </h4>
@@ -728,7 +740,7 @@ export function RegressionModule({
               </p>
               <div className="mt-2">
                 {residualPlot ? (
-                  <PlotlyChart
+                  <ChartFrame
                     data={residualPlot.data}
                     layout={residualPlot.layout}
                     heightPx={250}
@@ -742,7 +754,7 @@ export function RegressionModule({
             </div>
 
             {promoSharePlot && (
-              <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
+              <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
                   Selection Bias Check · Promo Share by Tier
                 </h4>
@@ -750,7 +762,7 @@ export function RegressionModule({
                   Unequal promo adoption across customer tiers drives the naive bias.
                 </p>
                 <div className="mt-2">
-                  <PlotlyChart
+                  <ChartFrame
                     data={promoSharePlot.data}
                     layout={promoSharePlot.layout}
                     heightPx={250}

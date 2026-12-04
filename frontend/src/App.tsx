@@ -440,7 +440,7 @@ export default function App() {
           {activeNav === 'statlab' && (
             <div
               data-slot="statlab-workbench"
-              className="mx-auto max-w-[1440px]"
+              className="mx-auto min-w-0 max-w-[1440px]"
             >
               <StatLabWorkbench
                 preset={statLabPreset}

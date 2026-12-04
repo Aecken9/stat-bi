@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Data, Layout, Shape } from 'plotly.js';
 import { post } from '../../api/client';
-import { PlotlyChart } from '../../charts/PlotlyChart';
 import { theme } from '../../theme';
+import { ChartFrame } from './ChartFrame';
 import {
   formatInt,
   formatInterval,
@@ -327,12 +327,12 @@ function BinaryResultView({
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
+        <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
             Group Rates with {ciLevel} Wilson CIs
           </h4>
           <div className="mt-2">
-            <PlotlyChart
+            <ChartFrame
               data={groupPlot.data}
               layout={groupPlot.layout}
               heightPx={250}
@@ -340,13 +340,13 @@ function BinaryResultView({
           </div>
         </div>
 
-        <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
+        <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
             Bootstrap Difference Distribution
           </h4>
           <div className="mt-2">
             {bootstrapPlot ? (
-              <PlotlyChart
+              <ChartFrame
                 data={bootstrapPlot.data}
                 layout={bootstrapPlot.layout}
                 heightPx={250}
@@ -430,18 +430,33 @@ function ContinuousResultView({
   };
 
   const groupPlot = useMemo(() => {
-    const names = groups.map((g) => g.name);
-    const values = groups.map((g) =>
-      isRankTest ? (g.median ?? g.mean ?? 0) : (g.mean ?? g.median ?? 0),
+    const plottable = groups
+      .map((g) => ({
+        group: g,
+        point: isRankTest ? g.median : g.mean,
+      }))
+      .filter((entry): entry is { group: (typeof groups)[number]; point: number } =>
+        isFiniteNumber(entry.point),
+      );
+
+    if (plottable.length === 0) return null;
+
+    const names = plottable.map((entry) => entry.group.name);
+    const values = plottable.map((entry) => entry.point);
+    const hasCi = plottable.some(
+      (entry) =>
+        isFiniteNumber(entry.group.ci_low) &&
+        isFiniteNumber(entry.group.ci_high),
     );
-    const hasCi = groups.some(
-      (g) => isFiniteNumber(g.ci_low) && isFiniteNumber(g.ci_high),
+    const errPlus = plottable.map((entry) =>
+      isFiniteNumber(entry.group.ci_high)
+        ? Math.max(0, entry.group.ci_high - entry.point)
+        : 0,
     );
-    const errPlus = groups.map((g, idx) =>
-      isFiniteNumber(g.ci_high) ? Math.max(0, g.ci_high - values[idx]) : 0,
-    );
-    const errMinus = groups.map((g, idx) =>
-      isFiniteNumber(g.ci_low) ? Math.max(0, values[idx] - g.ci_low) : 0,
+    const errMinus = plottable.map((entry) =>
+      isFiniteNumber(entry.group.ci_low)
+        ? Math.max(0, entry.point - entry.group.ci_low)
+        : 0,
     );
 
     const data: Data[] = [
@@ -450,7 +465,9 @@ function ContinuousResultView({
         x: names,
         y: values,
         marker: {
-          color: [theme.colors.chartPalette[1], theme.colors.accent],
+          color: plottable.map((_, idx) =>
+            idx === 0 ? theme.colors.chartPalette[1] : theme.colors.accent,
+          ),
         },
         ...(hasCi
           ? {
@@ -560,26 +577,32 @@ function ContinuousResultView({
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
+        <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
             Group {isRankTest ? 'Medians' : 'Means'} &amp; {ciLevel} CIs
           </h4>
           <div className="mt-2">
-            <PlotlyChart
-              data={groupPlot.data}
-              layout={groupPlot.layout}
-              heightPx={250}
-            />
+            {groupPlot ? (
+              <ChartFrame
+                data={groupPlot.data}
+                layout={groupPlot.layout}
+                heightPx={250}
+              />
+            ) : (
+              <div className="flex h-[250px] items-center justify-center text-xs text-ink-muted">
+                Group estimates unavailable (n/a).
+              </div>
+            )}
           </div>
         </div>
 
-        <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
+        <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
             Bootstrap Difference Distribution
           </h4>
           <div className="mt-2">
             {bootstrapPlot ? (
-              <PlotlyChart
+              <ChartFrame
                 data={bootstrapPlot.data}
                 layout={bootstrapPlot.layout}
                 heightPx={250}
@@ -644,6 +667,7 @@ function MultiGroupResultView({
 }) {
   const [showShrunkOnFunnel, setShowShrunkOnFunnel] = useState(true);
   const groups = useMemo(() => result.groups ?? [], [result.groups]);
+  const ciLevel = `${Math.round((1 - result.alpha) * 100)}%`;
   const minQ = useMemo(() => {
     const qs = groups.map((g) => g.q_value).filter(isFiniteNumber);
     return qs.length > 0 ? Math.min(...qs) : null;
@@ -840,7 +864,7 @@ function MultiGroupResultView({
         </div>
       </div>
 
-      <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
+      <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
             Funnel Plot (Rate vs. Sample Size)
@@ -856,7 +880,7 @@ function MultiGroupResultView({
           </label>
         </div>
         <div className="mt-2">
-          <PlotlyChart
+          <ChartFrame
             data={funnelPlot.data}
             layout={funnelPlot.layout}
             heightPx={300}
@@ -872,7 +896,7 @@ function MultiGroupResultView({
               <th className="px-4 py-2.5 text-right">n</th>
               <th className="px-4 py-2.5 text-right">Successes</th>
               <th className="px-4 py-2.5 text-right">Raw Rate</th>
-              <th className="px-4 py-2.5 text-right">95% CI</th>
+              <th className="px-4 py-2.5 text-right">{ciLevel} CI</th>
               <th className="px-4 py-2.5 text-right">EB Shrunk</th>
               <th className="px-4 py-2.5 text-right">p-Value</th>
               <th className="px-4 py-2.5 text-right">BH q-Value</th>
@@ -1038,7 +1062,13 @@ export function HypothesisModule({
       ...(nextMode === 'two' ? { groups: [nextGroupA, nextGroupB] } : {}),
     };
     const controller = executeRun(req);
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setLoading(false);
+      }
+    };
   }, [preset, executeRun]);
 
   const handleMetricChange = (nextMetric: string) => {
@@ -1061,7 +1091,16 @@ export function HypothesisModule({
     setGroupB(b);
   };
 
+  const sameGroupSelected = compareMode === 'two' && groupA === groupB;
+
   const handleSubmit = () => {
+    if (sameGroupSelected) {
+      setError({
+        code: 'bad_filter',
+        message: 'Choose two different groups for Group A and Group B.',
+      });
+      return;
+    }
     const req: HypothesisRequest = {
       filters,
       metric,
@@ -1072,11 +1111,12 @@ export function HypothesisModule({
     executeRun(req);
   };
 
+  const activeMetricMeta = HYPOTHESIS_METRICS.find((m) => m.value === metric);
   const narrowed = response ? narrowHypothesisResult(response.result) : null;
   const charts = (response?.charts ?? {}) as HypothesisChartsPayload;
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 space-y-5">
       {/* Configuration Form */}
       <form
         onSubmit={(e) => {
@@ -1086,13 +1126,20 @@ export function HypothesisModule({
         className="rounded-lg border border-border bg-surface p-5 shadow-card"
       >
         <div className="flex flex-wrap items-end gap-4">
-          <div className="min-w-[190px] flex-1">
-            <label
-              htmlFor="hypothesis-metric"
-              className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-            >
-              Metric
-            </label>
+          <div className="min-w-[210px] flex-1">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="hypothesis-metric"
+                className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+              >
+                Metric
+              </label>
+              {activeMetricMeta?.hint && (
+                <span className="text-[10px] text-ink-muted">
+                  {activeMetricMeta.hint}
+                </span>
+              )}
+            </div>
             <select
               id="hypothesis-metric"
               data-testid="hypothesis-metric"
@@ -1102,13 +1149,13 @@ export function HypothesisModule({
             >
               {HYPOTHESIS_METRICS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
-                  {opt.label} ({opt.hint})
+                  {opt.label}
                 </option>
               ))}
             </select>
           </div>
 
-          <div className="min-w-[160px] flex-1">
+          <div className="min-w-[165px] flex-1">
             <label
               htmlFor="hypothesis-group-by"
               className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
@@ -1126,7 +1173,7 @@ export function HypothesisModule({
                 const disabled = Boolean(opt.orderOnly && !orderLevelMetric);
                 return (
                   <option key={opt.value} value={opt.value} disabled={disabled}>
-                    {disabled ? `${opt.label} — per-order metrics only` : opt.label}
+                    {disabled ? `${opt.label} (orders only)` : opt.label}
                   </option>
                 );
               })}
@@ -1140,11 +1187,12 @@ export function HypothesisModule({
             <div className="mt-1.5 inline-flex rounded-md border border-border bg-surface-subtle p-0.5">
               <button
                 type="button"
+                aria-pressed={compareMode === 'two'}
                 data-testid="hypothesis-mode-two"
                 onClick={() => setCompareMode('two')}
                 className={`rounded-sm px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                   compareMode === 'two'
-                    ? 'bg-surface text-ink shadow-card'
+                    ? 'bg-accent text-surface shadow-card'
                     : 'text-ink-secondary hover:text-ink'
                 }`}
               >
@@ -1152,6 +1200,7 @@ export function HypothesisModule({
               </button>
               <button
                 type="button"
+                aria-pressed={compareMode === 'all'}
                 data-testid="hypothesis-mode-all"
                 disabled={!binaryMetric}
                 title={
@@ -1162,7 +1211,7 @@ export function HypothesisModule({
                 onClick={() => setCompareMode('all')}
                 className={`rounded-sm px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-45 ${
                   compareMode === 'all'
-                    ? 'bg-surface text-ink shadow-card'
+                    ? 'bg-accent text-surface shadow-card'
                     : 'text-ink-secondary hover:text-ink'
                 }`}
               >
@@ -1185,7 +1234,9 @@ export function HypothesisModule({
                   data-testid="hypothesis-group-a"
                   value={groupA}
                   onChange={(e) => setGroupA(e.target.value)}
-                  className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  className={`mt-1.5 w-full rounded-md border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                    sameGroupSelected ? 'border-critical' : 'border-border'
+                  }`}
                 >
                   {groupChoices.map((choice) => (
                     <option key={choice} value={choice}>
@@ -1207,7 +1258,9 @@ export function HypothesisModule({
                   data-testid="hypothesis-group-b"
                   value={groupB}
                   onChange={(e) => setGroupB(e.target.value)}
-                  className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  className={`mt-1.5 w-full rounded-md border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                    sameGroupSelected ? 'border-critical' : 'border-border'
+                  }`}
                 >
                   {groupChoices.map((choice) => (
                     <option key={choice} value={choice}>
@@ -1244,14 +1297,24 @@ export function HypothesisModule({
           <button
             type="submit"
             data-testid="hypothesis-run"
-            disabled={loading}
+            disabled={loading || sameGroupSelected}
             className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-xs font-semibold text-surface shadow-card transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
           >
             {loading ? 'Running…' : 'Run Test'}
           </button>
         </div>
 
-        {!binaryMetric && (
+        {sameGroupSelected && (
+          <p
+            role="alert"
+            data-testid="hypothesis-same-group-warning"
+            className="mt-2.5 text-xs font-medium text-critical"
+          >
+            Group A and Group B must be different to run a two-group comparison.
+          </p>
+        )}
+
+        {!binaryMetric && !sameGroupSelected && (
           <p className="mt-2.5 text-[11px] text-ink-muted">
             Auto-selection evaluates sample size, skewness, and normality to pick between
             Welch&apos;s t-test and Mann-Whitney U. Multi-group BH-FDR is available for
@@ -1276,6 +1339,31 @@ export function HypothesisModule({
           <p className="mt-1 text-xs text-ink-muted">
             Current global filters from the header bar apply automatically to the query cohort.
           </p>
+        </div>
+      )}
+
+      {response && !narrowed && (
+        <div className="space-y-4">
+          <div className="rounded-lg border border-warning/30 bg-warning-subtle px-4 py-3 text-xs text-ink">
+            <span className="font-semibold text-warning">
+              ▲ Unrecognized Hypothesis Result Shape:{' '}
+            </span>
+            <span className="font-mono">
+              {String(response.result.test ?? 'unknown')}
+            </span>
+            . Displaying the dual-audience interpretation and raw result payload below.
+          </div>
+
+          <InterpretationCard
+            interpretation={response.interpretation}
+            sql={response.sql}
+            sqlTitle="Stat Lab · Hypothesis & A/B"
+            onInspectSql={onInspectSql}
+          />
+
+          <pre className="overflow-x-auto rounded-lg border border-border bg-surface p-4 font-mono text-xs text-ink-secondary shadow-card">
+            {JSON.stringify(response.result, null, 2)}
+          </pre>
         </div>
       )}
 

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Data, Layout, Shape } from 'plotly.js';
 import { post } from '../../api/client';
-import { PlotlyChart } from '../../charts/PlotlyChart';
 import { theme } from '../../theme';
+import { ChartFrame } from './ChartFrame';
 import {
   formatInt,
   formatMetricValue,
@@ -127,7 +127,13 @@ export function DistributionModule({
       metric: nextMetric,
       trim_pct: nextTrim,
     });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setLoading(false);
+      }
+    };
   }, [preset, cancelDebounce, executeRun]);
 
   const handleTrimSliderChange = (nextTrim: number) => {
@@ -181,8 +187,8 @@ export function DistributionModule({
 
     const regularWidths = widths.slice(0, Math.max(1, countLen - 1)).sort((a, b) => a - b);
     const typicalWidth = regularWidths[Math.floor(regularWidths.length / 2)] || widths[0];
-    const hasOverflow =
-      countLen >= 2 && widths[countLen - 1] > typicalWidth * 3;
+    // Per API.md, the last histogram bin is always the > p99 overflow bin.
+    const hasOverflow = countLen >= 2;
 
     const mainEnd = hasOverflow ? countLen - 1 : countLen;
     const mainCenters: number[] = [];
@@ -263,36 +269,27 @@ export function DistributionModule({
 
     const refLines: {
       value: number;
-      label: string;
       color: string;
       dash: 'solid' | 'dash' | 'dot';
-      yPos: number;
     }[] = [
       {
         value: response.summary.median,
-        label: `Median (${formatMetricValue(response.summary.median, unit)})`,
         color: theme.colors.signal,
         dash: 'solid',
-        yPos: 0.96,
       },
       {
         value: response.summary.trimmed_mean,
-        label: `Trimmed (${formatMetricValue(response.summary.trimmed_mean, unit)})`,
         color: theme.colors.accent,
         dash: 'dot',
-        yPos: 0.85,
       },
       {
         value: response.summary.mean,
-        label: `Mean (${formatMetricValue(response.summary.mean, unit)})`,
         color: theme.colors.critical,
         dash: 'dash',
-        yPos: 0.74,
       },
     ];
 
     const shapes: Partial<Shape>[] = [];
-    const annotations: NonNullable<Layout['annotations']> = [];
     for (const ref of refLines) {
       if (isFiniteNumber(ref.value) && ref.value <= xMaxVisible) {
         shapes.push({
@@ -304,23 +301,12 @@ export function DistributionModule({
           yref: 'paper',
           line: { color: ref.color, width: 1.75, dash: ref.dash },
         });
-        annotations.push({
-          x: ref.value,
-          y: ref.yPos,
-          yref: 'paper',
-          text: ref.label,
-          showarrow: false,
-          xanchor: 'left',
-          xshift: 4,
-          font: { size: 10, color: ref.color },
-          bgcolor: theme.colors.surface,
-        });
       }
     }
 
     const layout: Partial<Layout> = {
       barmode: 'overlay',
-      margin: { l: 50, r: 54, t: 28, b: 44 },
+      margin: { l: 50, r: 54, t: 32, b: 44 },
       xaxis: { title: { text: `${runMetric} (${unitLabel})` } },
       yaxis: { title: { text: 'Observations' }, rangemode: 'tozero' },
       yaxis2: {
@@ -331,7 +317,6 @@ export function DistributionModule({
         rangemode: 'tozero',
       },
       shapes,
-      annotations,
     };
 
     return { data: traces, layout, hasOverflow };
@@ -403,12 +388,6 @@ export function DistributionModule({
     const trimVals = pts.map((pt) => pt.trim_pct);
     const means = pts.map((pt) => pt.mean);
 
-    const activePoint = pts.reduce((best, curr) =>
-      Math.abs(curr.trim_pct - trimPct) < Math.abs(best.trim_pct - trimPct)
-        ? curr
-        : best,
-    );
-
     const data: Data[] = [
       {
         type: 'scatter',
@@ -423,15 +402,15 @@ export function DistributionModule({
       {
         type: 'scatter',
         mode: 'markers',
-        name: `Selected (${trimPct}%)`,
-        x: [activePoint.trim_pct],
-        y: [activePoint.mean],
+        name: `Active (${runTrimPct.toFixed(1)}%)`,
+        x: [runTrimPct],
+        y: [response.summary.trimmed_mean],
         marker: {
           size: 11,
           color: theme.colors.critical,
           line: { color: theme.colors.surface, width: 2 },
         },
-        hovertemplate: `Selected %{x}% trim<br>Mean: %{y:.2f} ${unitLabel}<extra></extra>`,
+        hovertemplate: `Displayed %{x:.1f}% trim<br>Trimmed Mean: %{y:.2f} ${unitLabel}<extra></extra>`,
       },
       {
         type: 'scatter',
@@ -454,7 +433,7 @@ export function DistributionModule({
     };
 
     return { data, layout };
-  }, [response, trimPct, unit, unitLabel]);
+  }, [response, runTrimPct, unit, unitLabel]);
 
   const meanMedianGap = response
     ? response.summary.mean - response.summary.median
@@ -470,7 +449,7 @@ export function DistributionModule({
   const topOutliers = response ? response.outliers.slice(0, 10) : [];
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 space-y-5">
       {/* Configuration Form */}
       <form
         onSubmit={(e) => {
@@ -710,7 +689,7 @@ export function DistributionModule({
 
           {/* Histogram + KDE and Q-Q Plot */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
+            <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
               <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
                 Histogram &amp; Kernel Density Estimate (KDE)
               </h4>
@@ -719,9 +698,32 @@ export function DistributionModule({
                   ? 'Amber overflow bar aggregates extreme values above the 99th percentile.'
                   : 'Distribution with Median, Trimmed Mean, and Mean reference markers.'}
               </p>
+              <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-border bg-surface-subtle px-3 py-1.5 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 tabular-nums font-medium text-signal">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block h-0.5 w-3.5 bg-signal"
+                  />
+                  Median {formatMetricValue(response.summary.median, unit)}
+                </span>
+                <span className="inline-flex items-center gap-1.5 tabular-nums font-medium text-accent-ink">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block w-3.5 border-t-2 border-dotted border-accent"
+                  />
+                  Trimmed {formatMetricValue(response.summary.trimmed_mean, unit)}
+                </span>
+                <span className="inline-flex items-center gap-1.5 tabular-nums font-medium text-critical">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block w-3.5 border-t-2 border-dashed border-critical"
+                  />
+                  Mean {formatMetricValue(response.summary.mean, unit)}
+                </span>
+              </div>
               <div className="mt-2">
                 {histKdePlot ? (
-                  <PlotlyChart
+                  <ChartFrame
                     data={histKdePlot.data}
                     layout={histKdePlot.layout}
                     heightPx={270}
@@ -734,7 +736,7 @@ export function DistributionModule({
               </div>
             </div>
 
-            <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
+            <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
               <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
                 Normal Q-Q Diagnostic Plot
               </h4>
@@ -743,7 +745,7 @@ export function DistributionModule({
               </p>
               <div className="mt-2">
                 {qqPlot ? (
-                  <PlotlyChart
+                  <ChartFrame
                     data={qqPlot.data}
                     layout={qqPlot.layout}
                     heightPx={270}
@@ -759,7 +761,7 @@ export function DistributionModule({
 
           {/* Trim Sensitivity Curve + Top Outliers */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-            <div className="rounded-lg border border-border bg-surface p-4 shadow-card lg:col-span-2">
+            <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card lg:col-span-2">
               <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
                 Trim Sensitivity Curve (0% to 5% Each Tail)
               </h4>
@@ -769,7 +771,7 @@ export function DistributionModule({
               </p>
               <div className="mt-2">
                 {sensitivityPlot ? (
-                  <PlotlyChart
+                  <ChartFrame
                     data={sensitivityPlot.data}
                     layout={sensitivityPlot.layout}
                     heightPx={250}

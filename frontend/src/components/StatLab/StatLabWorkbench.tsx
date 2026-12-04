@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { DistributionModule } from './DistributionModule';
 import { HypothesisModule } from './HypothesisModule';
 import { RegressionModule } from './RegressionModule';
@@ -81,6 +81,7 @@ export function StatLabWorkbench({
     () => preset?.module ?? 'hypothesis',
   );
   const tabBaseId = useId();
+  const tabRefs = useRef<Partial<Record<StatLabModuleId, HTMLButtonElement | null>>>({});
 
   useEffect(() => {
     if (preset) {
@@ -92,16 +93,37 @@ export function StatLabWorkbench({
   const activeMeta =
     MODULE_TABS.find((t) => t.id === activeModule) ?? MODULE_TABS[0];
 
+  const handleModuleTabKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    idx: number,
+  ) => {
+    let nextIdx: number | null = null;
+    if (event.key === 'ArrowRight') {
+      nextIdx = (idx + 1) % MODULE_TABS.length;
+    } else if (event.key === 'ArrowLeft') {
+      nextIdx = (idx - 1 + MODULE_TABS.length) % MODULE_TABS.length;
+    } else if (event.key === 'Home') {
+      nextIdx = 0;
+    } else if (event.key === 'End') {
+      nextIdx = MODULE_TABS.length - 1;
+    }
+    if (nextIdx === null) return;
+    event.preventDefault();
+    const nextTab = MODULE_TABS[nextIdx];
+    setActiveModule(nextTab.id);
+    tabRefs.current[nextTab.id]?.focus();
+  };
+
   return (
-    <div className="space-y-5" data-testid="statlab-workbench">
+    <div className="min-w-0 space-y-5" data-testid="statlab-workbench">
       {/* Workbench Header & Module Tabs */}
-      <div className="rounded-lg border border-border bg-surface shadow-card">
+      <div className="min-w-0 rounded-lg border border-border bg-surface shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-4">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h1 className="text-base font-semibold tracking-tight text-ink">
+              <h2 className="text-base font-semibold tracking-tight text-ink">
                 Stat Lab
-              </h1>
+              </h2>
               <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[11px] font-medium text-accent-ink">
                 {filters.dataset}
               </span>
@@ -133,22 +155,27 @@ export function StatLabWorkbench({
         <div
           role="tablist"
           aria-label="Stat Lab modules"
-          className="grid grid-cols-2 gap-1.5 bg-surface-subtle p-2 sm:grid-cols-4"
+          className="grid grid-cols-2 gap-1.5 bg-surface-subtle p-2 lg:grid-cols-4"
         >
-          {MODULE_TABS.map((tab) => {
+          {MODULE_TABS.map((tab, idx) => {
             const isActive = activeModule === tab.id;
             const isPresetTarget = preset?.module === tab.id;
             return (
               <button
                 key={tab.id}
+                ref={(el) => {
+                  tabRefs.current[tab.id] = el;
+                }}
                 id={`${tabBaseId}-tab-${tab.id}`}
                 role="tab"
                 type="button"
+                tabIndex={isActive ? 0 : -1}
                 aria-selected={isActive}
                 aria-controls={`${tabBaseId}-panel-${tab.id}`}
                 data-testid={`statlab-tab-${tab.id}`}
                 onClick={() => setActiveModule(tab.id)}
-                className={`flex flex-col rounded-md border px-3.5 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                onKeyDown={(e) => handleModuleTabKeyDown(e, idx)}
+                className={`min-w-0 flex flex-col rounded-md border px-3.5 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                   isActive
                     ? 'border-accent bg-surface text-ink shadow-card'
                     : 'border-transparent bg-transparent text-ink-secondary hover:border-border hover:bg-surface/70 hover:text-ink'
@@ -156,14 +183,14 @@ export function StatLabWorkbench({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span
-                    className={`text-xs font-semibold ${
+                    className={`truncate text-xs font-semibold ${
                       isActive ? 'text-accent-ink' : 'text-ink'
                     }`}
                   >
                     {tab.label}
                   </span>
                   {isPresetTarget && (
-                    <span className="rounded-sm bg-accent-subtle px-1.5 py-0.5 text-[10px] font-semibold text-accent-ink">
+                    <span className="shrink-0 rounded-sm bg-accent-subtle px-1.5 py-0.5 text-[10px] font-semibold text-accent-ink">
                       Preset
                     </span>
                   )}
@@ -187,7 +214,7 @@ export function StatLabWorkbench({
             <span className="font-semibold text-accent-ink">
               Investigating Dashboard Blindspot ({preset.module}):
             </span>{' '}
-            <span className="font-mono text-ink-secondary">
+            <span className="break-words font-mono text-ink-secondary">
               {summarizePresetParams(preset)}
             </span>
           </div>
@@ -202,45 +229,64 @@ export function StatLabWorkbench({
         </div>
       )}
 
-      {/* Active Module Panel */}
+      {/* Keep all 4 module panels mounted (hidden when inactive) so switching
+          tabs preserves user form edits and results without re-applying presets. */}
       <div
-        id={`${tabBaseId}-panel-${activeModule}`}
+        id={`${tabBaseId}-panel-hypothesis`}
         role="tabpanel"
-        aria-labelledby={`${tabBaseId}-tab-${activeModule}`}
+        aria-labelledby={`${tabBaseId}-tab-hypothesis`}
+        hidden={activeModule !== 'hypothesis'}
+        className="min-w-0"
       >
-        {activeModule === 'hypothesis' && (
-          <HypothesisModule
-            filters={filters}
-            filterOptions={filterOptions}
-            preset={preset?.module === 'hypothesis' ? preset : null}
-            onInspectSql={onInspectSql}
-          />
-        )}
+        <HypothesisModule
+          filters={filters}
+          filterOptions={filterOptions}
+          preset={preset?.module === 'hypothesis' ? preset : null}
+          onInspectSql={onInspectSql}
+        />
+      </div>
 
-        {activeModule === 'regression' && (
-          <RegressionModule
-            filters={filters}
-            preset={preset?.module === 'regression' ? preset : null}
-            onInspectSql={onInspectSql}
-          />
-        )}
+      <div
+        id={`${tabBaseId}-panel-regression`}
+        role="tabpanel"
+        aria-labelledby={`${tabBaseId}-tab-regression`}
+        hidden={activeModule !== 'regression'}
+        className="min-w-0"
+      >
+        <RegressionModule
+          filters={filters}
+          preset={preset?.module === 'regression' ? preset : null}
+          onInspectSql={onInspectSql}
+        />
+      </div>
 
-        {activeModule === 'timeseries' && (
-          <TimeSeriesModule
-            filters={filters}
-            filterOptions={filterOptions}
-            preset={preset?.module === 'timeseries' ? preset : null}
-            onInspectSql={onInspectSql}
-          />
-        )}
+      <div
+        id={`${tabBaseId}-panel-timeseries`}
+        role="tabpanel"
+        aria-labelledby={`${tabBaseId}-tab-timeseries`}
+        hidden={activeModule !== 'timeseries'}
+        className="min-w-0"
+      >
+        <TimeSeriesModule
+          filters={filters}
+          filterOptions={filterOptions}
+          preset={preset?.module === 'timeseries' ? preset : null}
+          onInspectSql={onInspectSql}
+        />
+      </div>
 
-        {activeModule === 'distribution' && (
-          <DistributionModule
-            filters={filters}
-            preset={preset?.module === 'distribution' ? preset : null}
-            onInspectSql={onInspectSql}
-          />
-        )}
+      <div
+        id={`${tabBaseId}-panel-distribution`}
+        role="tabpanel"
+        aria-labelledby={`${tabBaseId}-tab-distribution`}
+        hidden={activeModule !== 'distribution'}
+        className="min-w-0"
+      >
+        <DistributionModule
+          filters={filters}
+          preset={preset?.module === 'distribution' ? preset : null}
+          onInspectSql={onInspectSql}
+        />
       </div>
     </div>
   );

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Data, Layout, Shape } from 'plotly.js';
 import { post } from '../../api/client';
-import { PlotlyChart } from '../../charts/PlotlyChart';
 import { useDashboardStore } from '../../state/lens';
 import { hexToRgbChannels, theme } from '../../theme';
+import { ChartFrame } from './ChartFrame';
 import {
   formatMetricValue,
   formatPValue,
@@ -134,7 +134,13 @@ export function TimeSeriesModule({
       freq: nextFreq,
       horizon: nextHorizon,
     });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setLoading(false);
+      }
+    };
   }, [preset, executeRun]);
 
   const handleDeviceChange = (value: string) => {
@@ -392,7 +398,7 @@ export function TimeSeriesModule({
       : null;
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 space-y-5">
       {/* Configuration Form */}
       <form
         onSubmit={(e) => {
@@ -575,7 +581,7 @@ export function TimeSeriesModule({
 
           {/* 4-Panel STL Decomposition */}
           {stlPanels && (
-            <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
+            <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
@@ -593,22 +599,22 @@ export function TimeSeriesModule({
               </div>
 
               <div className="divide-y divide-border/60">
-                <PlotlyChart
+                <ChartFrame
                   data={stlPanels.observed.data}
                   layout={stlPanels.observed.layout}
                   heightPx={165}
                 />
-                <PlotlyChart
+                <ChartFrame
                   data={stlPanels.trend.data}
                   layout={stlPanels.trend.layout}
                   heightPx={125}
                 />
-                <PlotlyChart
+                <ChartFrame
                   data={stlPanels.seasonal.data}
                   layout={stlPanels.seasonal.layout}
                   heightPx={115}
                 />
-                <PlotlyChart
+                <ChartFrame
                   data={stlPanels.resid.data}
                   layout={stlPanels.resid.layout}
                   heightPx={135}
@@ -619,7 +625,7 @@ export function TimeSeriesModule({
 
           {/* Forecast with 80/95% Bands */}
           {forecastPlot && (
-            <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
+            <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
@@ -647,7 +653,7 @@ export function TimeSeriesModule({
               </div>
 
               <div className="mt-2">
-                <PlotlyChart
+                <ChartFrame
                   data={forecastPlot.data}
                   layout={forecastPlot.layout}
                   heightPx={280}
