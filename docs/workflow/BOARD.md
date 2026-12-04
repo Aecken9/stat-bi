@@ -48,6 +48,7 @@ on the W2 lanes already running on it.
 | 5 | L-API | `backend/tests/test_schemas.py` | Replace the parametrized `test_stub_route_serves_its_fixture` with a test of the one remaining stub: `def test_upload_stub_serves_its_fixture():` then `response = call("datasets-upload")`, `assert response.status_code == 200, response.text`, `assert response.json() == load("datasets-upload")`. Keep the file's other tests | Live routes cannot equal the stub fixtures, so 13 of its 14 cases fail and CI's backend job on the L-API PR stays red until this lands (the new test also passes on today's `master`). `test_api_*.py` cover the live routes; CI has no prebuilt database, so any live-route test needs a seeded fixture such as `api_client`. Verified on a clean copy of the branch: 380 passed | accepted, applied on master |
 | 6 | L-API | `docs/contracts/API.md` (and `backend/app/schemas.py` for `delta_pct`) | Wave 2 pin 1: (a) two-group binary `power` and `mde_pp` may be null (sparse cells use Fisher's test); (b) `interpretation.details.statistics` keys depend on the request: `shift_ms` only for latency with a detected shift, `shift`/`shift_pct` only with a shift, logit fits have `auc` instead of `r2`, `naive_<term>`/`adjusted_<term>` follow the first predictor; (c) make KPI `delta_pct` nullable for a zero previous value, which is sent as 0 today | Real cohorts produce all three. A zero baseline currently reads as "0% change" | (a)(b) accepted, see API.md pin 5; (c) deferred to W3/W4 |
 | 7 | L-API | `docs/contracts/API.md` | Wave 2 pin 2: decide what the Statistical Lens does when a cohort is too small for a chart's overlay (campaigns: fewer than two campaigns; AOV: under 3 orders in a quarter, or no promo comparison). Option: send `data` without `lens_overlay` | L-API ships 422 `insufficient_data` with a message naming what is missing, so switching lens replaces data that Traditional BI shows | accepted: omit lens_overlay, keep data (API.md pin 5) |
+| 8 | L-API | `backend/app/services/timeseries.py` (L-STATS) | Refine each accepted changepoint's date with a least-squares two-mean split inside its segment | When a range ends soon after a step, or a cohort is small, the CUSUM split can date it far too early (the mobile step of 08-12 as 08-01). L-API now hides such steps from the card and overlay, but the Stat Lab still shows them, and no card appears where a refined date could be reported. A `stats-verifier` scratch test of the refinement on a single break read 08-12 in all 16 cohorts tried; multi-shift segments untested | |
 
 ## Handoff Log
 <!-- Append one block per finished lane, via docs/workflow/playbooks/lane-handoff.md -->
@@ -360,13 +361,13 @@ on the W2 lanes already running on it.
   - Fewer under filters: desktop → whale, confounding, multiple_testing; Standard tier → changepoint, multiple_testing
 - Blindspot thresholds (chosen here; API.md pins none):
   - `ALPHA` 0.05; `MIN_N` 30 per cell, month, quarter or promo arm (API.md's "too little data" example)
-  - phantom: relative drop ≥ 3% (smaller falls alarm no one) and p ≥ 0.05
+  - phantom: relative drop ≥ 3% (smaller falls alarm no one), p ≥ 0.05, and a 95% interval for the change that includes zero
   - Simpson: sign reversal with every channel × quarter cell ≥ 30
-  - small sample: every campaign tied for the top raw rate has < 30 sessions, is not significant and loses first place after shrinkage; silent when shrunk rates differ by < 0.1 pp, since the ranks then order rounding noise
+  - small sample: every campaign tied for the top raw rate has < 30 sessions, is not significant and loses first place after shrinkage; silent when shrunk rates differ by < 0.5 pp, since the ranks then order rounding noise
   - multiple testing: ≥ 5 campaigns of ≥ 30 sessions, none surviving BH, best raw rate ≥ 1.2 × pooled
   - whale: mean AOV rise ≥ 10%, later-quarter skew > 3 (DATA_SPEC T4), and less than half the rise left without the top 1% (values above the linear 99th percentile); wholesale orders are named only if less than half the rise is left without them
   - confounding: naive > 0 > adjusted, both p < 0.05
-  - changepoint: slowdown ≥ 10% that has not recovered by half; largest one
+  - changepoint: slowdown ≥ 10% that has not recovered by half; largest one. A step is used (card and overlay) only if the 7 days from its date already average at least half of it
 - Behaviour to know about:
   - KPI tests: Welch on zero-filled daily values for sessions, revenue and net margin (interval = daily-mean t interval × days), two-proportion z for conversion, Welch on orders for AOV. Under 30 observations: badge `warning`, p 1.0
   - Latency changepoints (card and trend overlay) are detected on the history from the dataset's first day and reported if dated inside the filtered range; the card's preset therefore drops `date_from`
@@ -374,8 +375,19 @@ on the W2 lanes already running on it.
 - Review: `stats-verifier` reproduced every default number and found 1 BLOCKER (a range starting shortly before the latency step misdated it), 6 SHOULD and NITs; `cross-reviewer`: no blockers, 3 SHOULD, 4 NIT. Fixed: the blocker and the SHOULDs on small-sample, multiple-testing, phantom, whale and surrogate input; the phantom title no longer says "within normal noise" and its summary gives the interval; AOV interval clipped at 0; multi-group intervals follow `alpha`. Contract gaps are CCR #6 and #7. The fix pass was not re-run through either subagent (new tests, a date and cohort sweep and the live check instead)
 - Deviations from brief / new deps: no new deps. The KPI statistics sit in `routers/kpis.py` (L-API owns only `blindspots.py` under `services/`)
 - Open questions / follow-ups:
-  - Orchestrator: CCRs #5–#7; Gemini cross-provider review still due
-  - L-STATS engine limits, not fixed here: running the Stat Lab time series by hand on a range starting shortly before a step can misdate it (review: from 2026-08-01 it read 08-17); a range ending soon after it can too (`date_to` 2026-08-24 reads 08-09, +138 ms; from 08-26 it reads 08-12)
+  - Orchestrator: CCR #8 (L-STATS engine)
+  - L-STATS engine limits (CCR #8): the Stat Lab time series run by hand can misdate a step when the range starts or ends close to it. The dashboard card and overlay are covered for the start (history is used) and mostly for the end (see the fix pass)
   - L-POLISH: `simpson` is `critical` although no single channel's rise is significant; the confounding title is causal for an observational adjustment; the sessions, revenue and margin deltas compare totals while their p-values compare daily means (months differ in length)
-  - Speed: on first load the blindspot audit took about 4 s and the trend overlay about 3 s (model fits share one lock)
+  - Speed: see the fix pass timings
   - L-CSV: replace the upload stub in `routers/datasets.py`. L-BIQ: filter de-duplication is quadratic in list length (capped here)
+- Review fix pass (after Gemini's PR #13 review of `b887cb4`: LGTM, no blockers, 2 SHOULD, 3 NIT; rebased on 7cba382)
+  - CCR #5 applied on master. CCR #7 (API.md pin 5): a chart whose overlay cannot be computed returns `data` without `lens_overlay`
+  - SHOULD 1: latency shifts come from STL + CUSUM only (no ETS forecast); the audit and the trend overlay no longer take the model lock. 100 mixed concurrent requests beside logit and ETS fits matched their solo answers (run on `b01edde`'s code)
+  - SHOULD 2: the weekly time series no longer runs or traces an unused daily query. NITs 1–3: date bounds queried once per request; a continuous metric without groups is rejected before querying; the AOV interval is the latest month's own whenever it has 2 orders
+  - Timings, `b887cb4` → `6261cad` (real uvicorn server, same database, 3-run medians after one warm-up): `/dashboard/blindspots` 1,443 → 671 ms · statistical `/dashboard/chart/trend` 1,213 → 494 ms · both at once 2,347 → 1,120 ms
+  - `stats-verifier` on `b01edde`: no BLOCKER; the earlier start-of-range blocker is resolved (all 255 `date_from` values up to 08-12 give the same card) and every default number reproduces; `latency_shifts` matched `analyze_timeseries` on 60 shifts. 2 SHOULD, 3 NIT, handled in `6261cad`:
+    - SHOULD 1 (latency dated far too early when a range ends soon after the step or in narrow cohorts, e.g. 08-01 for 08-12; the earlier note here understated it): the 7-day check above. Own sweep after the fix, 17 cohorts × 23 end dates: 189 cards, 122 exact, 66 within 4 days, 1 at 5 days (VIP in West, `date_to` 09-15 reads 08-17), none beyond 7; 202 cases show no card. Unfiltered: no card for `date_to` up to 08-21, 08-08/08-09 for 08-22 to 08-25, 08-12 from 08-26. Narrow cohorts can still read a few days early after 08-26
+    - SHOULD 2: `phantom_crisis` no longer says "noise" beside an interval that excludes zero
+    - NITs: `multiple_testing` states the leader's session count and drops "survives correction" when no raw p is below 0.05; the `small_sample` spread floor rose from 0.1 to 0.5 pp; the largest shift's `shift_pct` is now the engine's own
+  - The `6261cad` changes came after the verifier run and were checked by tests and the sweep, not by another subagent run
+  - Verified: `uv run ruff check .` clean · `uv run pytest -q -rs`: 400 passed, 1 warning, none skipped · default-filter KPIs and blindspot evidence unchanged from the list above
