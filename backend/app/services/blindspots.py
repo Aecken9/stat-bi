@@ -37,7 +37,8 @@ ALPHA = 0.05
 MIN_N = 30  # smallest cell any rule will draw a conclusion from (API.md: n < 30 is too little)
 PHANTOM_MIN_DROP_PCT = 3.0  # a smaller month-on-month fall would not alarm anyone
 SMALL_CAMPAIGN_N = MIN_N  # a leader below this many sessions is a small sample
-MIN_CAMPAIGNS = 5  # fewer comparisons than this is not a multiple-testing problem
+SHRUNK_SPREAD_MIN_PP = 0.1  # shrunk rates closer together than this carry no ranking
+MIN_CAMPAIGNS = 5  # fewer campaigns of MIN_N sessions is not a multiple-testing problem
 APPARENT_WINNER_RATIO = 1.2  # some campaign must look at least 20% better than the pool
 WHALE_MIN_MEAN_RISE_PCT = 10.0  # a surge worth celebrating
 WHALE_MIN_SKEW = 3.0  # DATA_SPEC T4's definition of a whale tail
@@ -184,7 +185,8 @@ def promo_models(orders: pd.DataFrame) -> ModelComparison:
 class LatencyShift:
     """An accepted level shift in one device's daily checkout latency.
 
-    `shift_pct` is relative to the mean since the previous shift (or the start of the series).
+    `shift_pct` is relative to the seasonally adjusted mean since the previous shift (or the start
+    of the series), as the time-series engine computes it.
     """
 
     device: str
@@ -195,26 +197,40 @@ class LatencyShift:
     recovered: bool  # a later shift took the level back down by at least half of this one
 
 
-def latency_shifts(latency: pd.DataFrame) -> list[LatencyShift]:
+def latency_shifts(
+    latency: pd.DataFrame,
+    span: tuple[dt.date, dt.date] | None = None,
+    since: dt.date | None = None,
+) -> list[LatencyShift]:
     """Level shifts per device in a `(date, device, value)` frame of daily mean latency.
 
-    Devices whose series is too short or too gappy to decompose contribute nothing.
+    `span` is the date range the series covers (default: each device's first to last day). Pass the
+    history before the window of interest and `since`, its first day, to report only the shifts
+    inside it: a step shortly after the first day of a series cannot be dated correctly. Devices
+    whose series is too short or too gappy to decompose contribute nothing.
     """
     found = []
     for device, group in latency.groupby("device", sort=True):
         series = pd.Series(
             group["value"].to_numpy(dtype=float), index=pd.DatetimeIndex(group["date"])
         ).sort_index()
-        series = series.reindex(pd.date_range(series.index[0], series.index[-1]))
+        first, last = span if span is not None else (series.index[0], series.index[-1])
+        series = series.reindex(pd.date_range(first, last))
         try:
-            shifts = analyze_timeseries(series, "D", 1).changepoints
+            analysis = analyze_timeseries(series, "D", 1)
         except InsufficientDataError:
             continue
-        since = series.index[0]
+        shifts = analysis.changepoints
+        level = pd.Series(
+            [p.observed - p.seasonal for p in analysis.stl],
+            index=pd.DatetimeIndex([p.date for p in analysis.stl]),
+        )
+        previous = level.index[0]
         for i, shift in enumerate(shifts):
             at = pd.Timestamp(shift.date)
-            before = float(series[(series.index >= since) & (series.index < at)].mean())
-            if not before > 0:
+            before = float(level[(level.index >= previous) & (level.index < at)].mean())
+            previous = at
+            if not before > 0 or (since is not None and shift.date < since):
                 continue
             recovered = any(later.magnitude <= -0.5 * shift.magnitude for later in shifts[i + 1 :])
             found.append(
@@ -227,7 +243,6 @@ def latency_shifts(latency: pd.DataFrame) -> list[LatencyShift]:
                     recovered,
                 )
             )
-            since = at
     return found
 
 
@@ -267,27 +282,33 @@ def phantom_crisis(
         return None
     samples = [np.r_[np.ones(k), np.zeros(n - k)] for k, n in zip(orders, sessions, strict=True)]
     test = compare_two_groups(
-        samples[0], samples[1], "two_proportion", names=(months[0].label, months[1].label), n_boot=1
+        samples[0], samples[1], "two_proportion", names=(months[0].label, months[1].label)
     )
     delta = test.relative_lift_pct
     if delta is None or delta > -PHANTOM_MIN_DROP_PCT or test.p_value < ALPHA:
         return None
+    chance = (
+        "almost every time"
+        if test.p_value > 0.99
+        else f"about {100 * test.p_value:.0f}% of the time"
+    )
+    evidence = {"p_value": test.p_value, "z": test.statistic, "delta_pct": delta}
+    exact = test.interpretation.details.statistics.get("z_p_value")
+    if exact is not None:  # sparse cells: the p-value is Fisher's, z is shown for reference
+        evidence |= {"test": "fisher_exact", "z_p_value": exact}
     return {
         "id": "bs-phantom-crisis",
         "kind": "phantom_crisis",
         "severity": "info",
         "target": "kpi",
-        "title": "The conversion drop is within normal noise",
+        "title": "The conversion drop cannot be told apart from noise",
         "summary": (
             f"Conversion fell {-delta:.1f}% from {_month_name(months[0])} to "
             f"{_month_name(months[1])}, but with no real change a gap at least this large would "
-            f"still appear about {100 * test.p_value:.0f}% of the time."
+            f"still appear {chance}. The 95% interval for the change runs from "
+            f"{test.ci_low:+.1f} to {test.ci_high:+.1f} points."
         ),
-        "evidence": {
-            "p_value": test.p_value,
-            "z": test.statistic,
-            "delta_pct": delta,
-        },
+        "evidence": evidence,
         "investigate": _preset(
             "hypothesis",
             {
@@ -359,18 +380,39 @@ def simpson(
     }
 
 
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
 def small_sample(campaigns: pd.DataFrame, filters: Mapping[str, Any]) -> dict[str, Any] | None:
     """The top campaign by raw conversion is tiny, loses first place once shrunk, and is no
     different from the pooled rate after BH-FDR. `campaigns` is a `get_campaigns` frame.
+
+    When campaigns tie for the top raw rate, all of them must meet the conditions. Nothing is
+    reported when the shrunk rates differ by less than SHRUNK_SPREAD_MIN_PP, because their ranks
+    then order rounding noise.
     """
     if len(campaigns) < 2:
         return None
     result = campaign_shrinkage(campaigns)
-    at = int(np.argmax([row.raw_pct for row in result.rows]))
-    top = result.rows[at]
-    if top.trials >= SMALL_CAMPAIGN_N or top.shrunk_rank <= 1 or top.significant:
+    shrunk = [row.shrunk_pct for row in result.rows]
+    if max(shrunk) - min(shrunk) < SHRUNK_SPREAD_MIN_PP:
         return None
+    best = max(row.raw_pct for row in result.rows)
+    leaders = [i for i, row in enumerate(result.rows) if math.isclose(row.raw_pct, best)]
+    if any(
+        result.rows[i].trials >= SMALL_CAMPAIGN_N
+        or result.rows[i].shrunk_rank <= 1
+        or result.rows[i].significant
+        for i in leaders
+    ):
+        return None
+    at = min(leaders, key=lambda i: (result.rows[i].trials, int(campaigns["campaign_id"].iloc[i])))
+    top = result.rows[at]
     name = str(campaigns["campaign_name"].iloc[at])
+    lead = f"{name} leads"
+    if len(leaders) > 1:
+        lead = f"{name} ties with {_count(len(leaders) - 1, 'other campaign')} for the lead"
     return {
         "id": "bs-small-sample",
         "kind": "small_sample",
@@ -378,8 +420,8 @@ def small_sample(campaigns: pd.DataFrame, filters: Mapping[str, Any]) -> dict[st
         "target": "campaigns",
         "title": "The top campaign is a small-sample mirage",
         "summary": (
-            f"{name} leads on {top.trials} sessions. After shrinkage toward the portfolio average "
-            f"it ranks {top.shrunk_rank} of {len(result.rows)}."
+            f"{lead} on {_count(top.trials, 'session')}. After shrinkage toward the portfolio "
+            f"average it ranks {top.shrunk_rank} of {len(result.rows)}."
         ),
         "evidence": {
             "campaign": name,
@@ -395,8 +437,11 @@ def small_sample(campaigns: pd.DataFrame, filters: Mapping[str, Any]) -> dict[st
 
 
 def multiple_testing(campaigns: pd.DataFrame, filters: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Many campaigns are compared, some look like winners, and none survives BH-FDR."""
-    if len(campaigns) < MIN_CAMPAIGNS:
+    """Many campaigns are compared, some look like winners, and none survives BH-FDR.
+
+    Needs MIN_CAMPAIGNS campaigns with at least MIN_N sessions each.
+    """
+    if campaigns.empty or int((campaigns["sessions"] >= MIN_N).sum()) < MIN_CAMPAIGNS:
         return None
     result = campaign_shrinkage(campaigns)
     best = max(row.raw_pct for row in result.rows)
@@ -409,8 +454,10 @@ def multiple_testing(campaigns: pd.DataFrame, filters: Mapping[str, Any]) -> dic
         "target": "campaigns",
         "title": "No campaign survives multiple-testing correction",
         "summary": (
-            f"With {len(result.rows)} campaigns compared at once, apparent winners are expected by "
-            "chance. None differs from the pooled rate after Benjamini-Hochberg correction."
+            f"{len(result.rows)} campaigns are compared at once and the highest rate "
+            f"({best:.1f}% against {result.pooled_rate_pct:.1f}% pooled) looks like a winner. "
+            "No single campaign can be told apart from the pooled rate after Benjamini-Hochberg "
+            "correction."
         ),
         "evidence": {
             "campaigns_tested": len(result.rows),
@@ -455,29 +502,48 @@ def whale_skew(
         or trimmed_change >= WHALE_EXPLAINS * mean_change
     ):
         return None
-    wholesale = int(groups[1]["is_wholesale"].astype(bool).sum())
+    flags = [g["is_wholesale"].to_numpy(dtype=bool) for g in groups]
+    wholesale = int(flags[1].sum())
+    retail = [v[~f] for v, f in zip(values, flags, strict=True)]
+    retail_change = None
+    if wholesale and all(r.size and r.mean() > 0 for r in retail):
+        retail_change = 100 * float(retail[1].mean() / retail[0].mean() - 1)
+    # Wholesale orders are named as the cause only if the surge mostly goes away without them.
+    blamed = retail_change is not None and retail_change < WHALE_EXPLAINS * mean_change
+    if not blamed:
+        title = "A few very large orders drive the AOV surge"
+    elif wholesale == 1:
+        title = "One wholesale order drives the AOV surge"
+    else:
+        title = "A few wholesale orders drive the AOV surge"
     earlier, later = (q.label for q in quarters)
-    culprit = "wholesale orders" if wholesale else "very large orders"
     median_move = f"{'rose' if median_change >= 0 else 'fell'} {abs(median_change):.0f}%"
+    summary = (
+        f"Mean order value rose {mean_change:.0f}% from {earlier} to {later} while the median "
+        f"{median_move}. Without the top 1% of orders the mean changes by {trimmed_change:+.1f}%."
+    )
+    evidence = {
+        "mean_change_pct": mean_change,
+        "median_change_pct": median_change,
+        "skew": skew,
+        "wholesale_orders": wholesale,
+        "mean_change_excl_top1pct": trimmed_change,
+    }
+    if wholesale:
+        summary += f" {later} holds {_count(wholesale, 'wholesale order')}"
+        if retail_change is None:
+            summary += "."
+        else:
+            summary += f"; without wholesale orders the mean changes by {retail_change:+.1f}%."
+            evidence["mean_change_excl_wholesale_pct"] = retail_change
     return {
         "id": "bs-whale-skew",
         "kind": "whale_skew",
         "severity": "warn",
         "target": "aov",
-        "title": f"A few {culprit} drive the AOV surge",
-        "summary": (
-            f"Mean order value rose {mean_change:.0f}% from {earlier} to {later} while the median "
-            f"{median_move}. Without the top 1% of orders the mean changes by "
-            f"{trimmed_change:+.1f}%."
-            + (f" {later} holds {wholesale} wholesale orders." if wholesale else "")
-        ),
-        "evidence": {
-            "mean_change_pct": mean_change,
-            "median_change_pct": median_change,
-            "skew": skew,
-            "wholesale_orders": wholesale,
-            "mean_change_excl_top1pct": trimmed_change,
-        },
+        "title": title,
+        "summary": summary,
+        "evidence": evidence,
         "investigate": _preset(
             "distribution",
             {"metric": "gross_revenue", "trim_pct": 5},
@@ -541,15 +607,22 @@ def confounding(orders: pd.DataFrame, filters: Mapping[str, Any]) -> dict[str, A
     }
 
 
-def changepoint(latency: pd.DataFrame, filters: Mapping[str, Any]) -> dict[str, Any] | None:
+def changepoint(
+    latency: pd.DataFrame,
+    filters: Mapping[str, Any],
+    span: tuple[dt.date, dt.date] | None = None,
+    since: dt.date | None = None,
+) -> dict[str, Any] | None:
     """A device's checkout latency stepped up by at least CHANGEPOINT_MIN_SHIFT_PCT and has not
-    come back down. Reports the largest such step. `latency` is a daily-by-device frame.
+    come back down. Reports the largest such step. `latency` is a daily-by-device frame; `span`
+    and `since` are as in `latency_shifts`. With a history before `since`, the preset drops
+    `date_from` so the Stat Lab sees the same series.
     """
     if latency.empty:
         return None
     slowdowns = [
         s
-        for s in latency_shifts(latency)
+        for s in latency_shifts(latency, span, since)
         if s.shift_pct >= CHANGEPOINT_MIN_SHIFT_PCT and not s.recovered
     ]
     if not slowdowns:
@@ -576,7 +649,7 @@ def changepoint(latency: pd.DataFrame, filters: Mapping[str, Any]) -> dict[str, 
         "investigate": _preset(
             "timeseries",
             {"metric": LATENCY_METRIC, "freq": "D", "horizon": 30},
-            filters,
+            {k: v for k, v in filters.items() if since is None or k != "date_from"},
             devices=[worst.device],
         ),
     }
@@ -593,6 +666,8 @@ def detect_blindspots(
     promo_orders: pd.DataFrame,
     latency: pd.DataFrame,
     filters: Mapping[str, Any],
+    latency_span: tuple[dt.date, dt.date] | None = None,
+    latency_since: dt.date | None = None,
 ) -> list[dict[str, Any]]:
     """Run all seven rules and return the ones that fire, in the order of the API fixture.
 
@@ -604,7 +679,7 @@ def detect_blindspots(
         small_sample(campaigns, filters),
         whale_skew(order_values, quarters, filters),
         confounding(promo_orders, filters),
-        changepoint(latency, filters),
+        changepoint(latency, filters, latency_span, latency_since),
         multiple_testing(campaigns, filters),
     ]
     return [spot for spot in found if spot is not None]

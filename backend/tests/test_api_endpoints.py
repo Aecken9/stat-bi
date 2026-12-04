@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 import pytest
 from scipy import stats
+from statsmodels.stats.proportion import proportion_confint
 
 from app.main import MOCKS_DIR
 
@@ -320,6 +321,20 @@ def test_hypothesis_without_groups_tests_each_against_the_pool(api_client):
     assert set(response["charts"]) == {"funnel"}
 
 
+def test_group_intervals_follow_the_requested_alpha(api_client):
+    body = {"filters": NOVACART, "metric": "converted", "group_by": "device", "alpha": 0.3}
+    for group in post(api_client, "/api/statlab/hypothesis", body)["result"]["groups"]:
+        low, high = proportion_confint(group["successes"], group["n"], alpha=0.3, method="wilson")
+        assert (group["ci_low"], group["ci_high"]) == pytest.approx((100 * low, 100 * high))
+
+
+def test_an_order_value_interval_is_never_negative(api_client):
+    filters = {"dataset": "novacart", "channels": ["Paid Search"], "devices": ["tablet"]}
+    body = {"filters": filters, "lens": "statistical"}
+    kpis = {k["id"]: k for k in post(api_client, "/api/dashboard/kpis", body)["kpis"]}
+    assert kpis["aov"]["lens"]["ci_low"] >= 0
+
+
 def test_logit_regression_reports_auc(api_client):
     body = {
         "filters": NOVACART,
@@ -469,6 +484,64 @@ def test_invalid_requests_stay_422_without_a_database(api_client, monkeypatch, t
     monkeypatch.setenv("STATLENS_DATA_DIR", str(tmp_path))
     response = api_client.post("/api/dashboard/kpis", json={"filters": NOVACART, "lens": "x"})
     assert_error(response, 422, "bad_filter")
+
+
+@pytest.mark.parametrize(
+    ("url", "raw", "status"),
+    [
+        (
+            "/api/dashboard/kpis",
+            r'{"filters":{"dataset":"novacart","channels":["\ud800"]},"lens":"traditional"}',
+            400,
+        ),
+        ("/api/dashboard/blindspots", r'{"filters":{"dataset":"\ud800"}}', 400),
+        (
+            "/api/statlab/hypothesis",
+            r'{"filters":{"dataset":"novacart"},"metric":"converted","group_by":"channel",'
+            r'"groups":["Email","\ud800"]}',
+            400,
+        ),
+        ("/api/dashboard/kpis", r'{"filters":{"dataset":"novacart"},"lens":"\ud800"}', 422),
+    ],
+)
+def test_unpaired_surrogates_are_bad_filters(api_client, url, raw, status):
+    response = api_client.post(url, content=raw, headers={"content-type": "application/json"})
+    assert_error(response, status, "bad_filter")
+
+
+def test_an_oversized_filter_list_is_a_bad_filter(api_client):
+    filters = {"dataset": "novacart", "channels": ["x"] * 1001}
+    response = api_client.post("/api/dashboard/blindspots", json={"filters": filters})
+    assert_error(response, 400, "bad_filter")
+
+
+@pytest.mark.parametrize(
+    ("chart_id", "extra", "needs"),
+    [
+        ("campaigns", {"channels": ["Organic Search"]}, "at least two campaigns"),
+        (
+            "aov",
+            {
+                "channels": ["Email"],
+                "tiers": ["Standard"],
+                "regions": ["West"],
+                "devices": ["tablet"],
+            },
+            "Statistical Lens",
+        ),
+    ],
+)
+def test_a_cohort_too_small_for_a_lens_says_what_is_missing(api_client, chart_id, extra, needs):
+    url = f"/api/dashboard/chart/{chart_id}"
+    filters = {"dataset": "novacart"} | extra
+    assert post(api_client, url, {"filters": filters, "lens": "traditional"})["data"]
+    response = api_client.post(url, json={"filters": filters, "lens": "statistical"})
+    message = assert_error(response, 422, "insufficient_data")
+    assert needs in message and "Traditional BI" in message
+
+
+def test_an_upload_without_a_file_is_upload_invalid(api_client):
+    assert_error(api_client.post("/api/datasets/upload"), 422, "upload_invalid")
 
 
 def test_unknown_routes_and_methods_keep_fastapis_body(api_client):

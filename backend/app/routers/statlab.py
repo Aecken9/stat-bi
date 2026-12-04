@@ -38,7 +38,7 @@ from app.services.distributions import (
     qq_payload,
     trim_sensitivity,
 )
-from app.services.hypothesis import compare_two_groups
+from app.services.hypothesis import compare_two_groups, wilson_ci
 from app.services.modeling import ShrinkageResult, eb_beta_binomial_shrink, naive_vs_adjusted
 from app.services.timeseries import analyze_timeseries
 
@@ -63,6 +63,7 @@ def _route_options(model: Any) -> dict[str, Any]:
 
 def _against_pooled(result: ShrinkageResult, alpha: float) -> dict[str, Any]:
     rows = sorted(result.rows, key=lambda r: (-r.raw_pct, r.label))
+    intervals = [wilson_ci(r.successes, r.trials, alpha) for r in rows]  # at the request's level
     return {
         "test": "bh_fdr_vs_pooled",
         "reason": (
@@ -78,21 +79,21 @@ def _against_pooled(result: ShrinkageResult, alpha: float) -> dict[str, Any]:
                 "n": r.trials,
                 "successes": r.successes,
                 "rate_pct": r.raw_pct,
-                "ci_low": r.ci_low_pct,
-                "ci_high": r.ci_high_pct,
+                "ci_low": ci.ci_low_pct,
+                "ci_high": ci.ci_high_pct,
                 "shrunk_pct": r.shrunk_pct,
                 "p_value": r.p_value,
                 "q_value": r.q_value,
                 "significant": r.significant,
             }
-            for r in rows
+            for r, ci in zip(rows, intervals, strict=True)
         ],
     }
 
 
 @router.post("/api/statlab/hypothesis", **_route_options(HypothesisResponse))
 def statlab_hypothesis(body: HypothesisRequest, db: Db) -> Any:
-    queries = open_queries(db, body.filters)
+    queries = open_queries(db, body)
     if body.group_by == "promo" and bi_queries.HYPOTHESIS_METRICS.get(body.metric) == "session":
         raise ValueError("group_by 'promo' is only valid for per-order metrics")
     if body.groups is not None and body.groups[0] == body.groups[1]:
@@ -147,7 +148,7 @@ def statlab_hypothesis(body: HypothesisRequest, db: Db) -> Any:
 
 @router.post("/api/statlab/regression", **_route_options(RegressionResponse))
 def statlab_regression(body: RegressionRequest, db: Db) -> Any:
-    queries = open_queries(db, body.filters)
+    queries = open_queries(db, body)
     frame = queries.run(
         bi_queries.get_regression_frame,
         body.filters,
@@ -226,7 +227,7 @@ def series_for(queries: Queries, filters: Filters, metric: str, freq: str) -> pd
 
 @router.post("/api/statlab/timeseries", **_route_options(TimeseriesResponse))
 def statlab_timeseries(body: TimeseriesRequest, db: Db) -> Any:
-    queries = open_queries(db, body.filters)
+    queries = open_queries(db, body)
     series = series_for(queries, body.filters, body.metric, body.freq)
     with MODEL_LOCK:
         analysis = analyze_timeseries(series, body.freq, body.horizon)
@@ -249,7 +250,7 @@ def statlab_timeseries(body: TimeseriesRequest, db: Db) -> Any:
 
 @router.post("/api/statlab/distribution", **_route_options(DistributionResponse))
 def statlab_distribution(body: DistributionRequest, db: Db) -> Any:
-    queries = open_queries(db, body.filters)
+    queries = open_queries(db, body)
     frame = queries.run(bi_queries.get_distribution_frame, body.filters, metric=body.metric)
     if frame.empty:
         raise InsufficientDataError("no observations match these filters")

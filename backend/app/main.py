@@ -43,6 +43,7 @@ for module in (health, datasets, dashboard, statlab):
 
 
 def _error(status: int, code: ErrorCode, message: str) -> JSONResponse:
+    message = message.encode("utf-8", "backslashreplace").decode()  # it may echo the request
     body = ErrorResponse(error=ErrorDetail(code=code, message=message))
     return JSONResponse(status_code=status, content=body.model_dump())
 

@@ -5,7 +5,14 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from app.routers.common import LATENCY_METRIC, MODEL_LOCK, Queries, date_range, iso
+from app.routers.common import (
+    LATENCY_METRIC,
+    MODEL_LOCK,
+    Queries,
+    date_range,
+    iso,
+    latency_history,
+)
 from app.schemas import Filters, Lens
 from app.services import InsufficientDataError, bi_queries
 from app.services.blindspots import (
@@ -22,7 +29,7 @@ from app.services.distributions import describe
 from app.services.hypothesis import wilson_ci
 
 Chart = tuple[dict[str, Any], dict[str, Any] | None]
-PROMO_COLUMNS = ["net_margin", "promo"], ["tenure_days", "tier"]
+MIN_LENS_ORDERS = 3  # skewness needs three values
 
 
 def trend(queries: Queries, filters: Filters, lens: Lens) -> Chart:
@@ -42,11 +49,9 @@ def trend(queries: Queries, filters: Filters, lens: Lens) -> Chart:
     if lens == "traditional":
         return data, None
     intervals = [(p["period"], wilson_ci(p["orders"], p["sessions"])) for p in points]
-    latency = queries.run(
-        bi_queries.get_daily_series, filters, metric=LATENCY_METRIC, split_by_device=True
-    )
+    latency, span, since = latency_history(queries, filters)
     with MODEL_LOCK:
-        shifts = latency_shifts(latency)
+        shifts = latency_shifts(latency, span, since)
     overlay = {
         "conversion_ci": [
             {"period": period, "ci_low": ci.ci_low_pct, "ci_high": ci.ci_high_pct}
@@ -145,6 +150,11 @@ def campaigns(queries: Queries, filters: Filters, lens: Lens) -> Chart:
     }
     if lens == "traditional":
         return data, None
+    if len(frame) < 2:
+        raise InsufficientDataError(
+            "the campaign leaderboard's Statistical Lens needs at least two campaigns in this "
+            "cohort; Traditional BI still shows the data"
+        )
     result = campaign_shrinkage(frame)
     overlay = {
         "pooled_rate_pct": result.pooled_rate_pct,
@@ -220,6 +230,11 @@ def aov(queries: Queries, filters: Filters, lens: Lens) -> Chart:
     }
     if lens == "traditional":
         return data, None
+    if summary["orders"].min() < MIN_LENS_ORDERS:
+        raise InsufficientDataError(
+            f"the order value chart's Statistical Lens needs at least {MIN_LENS_ORDERS} orders in "
+            f"each of {labels[0]} and {labels[1]}; Traditional BI still shows the data"
+        )
     orders = queries.run(bi_queries.get_order_values, filters, periods=labels)
     wholesale = orders[(orders["period"] == labels[1]) & orders["is_wholesale"].astype(bool)]
     frame = queries.run(
@@ -230,7 +245,13 @@ def aov(queries: Queries, filters: Filters, lens: Lens) -> Chart:
         controls=["tenure_days", "tier"],
         family="ols",
     )
-    models = promo_models(frame)  # OLS: no warnings filter involved, so no lock
+    try:
+        models = promo_models(frame)  # OLS: no warnings filter involved, so no lock
+    except InsufficientDataError as error:
+        raise InsufficientDataError(
+            "the order value chart's Statistical Lens cannot compare promo and other orders in "
+            "this cohort; Traditional BI still shows the data"
+        ) from error
     overlay = {
         "distributions": [_distribution(label, orders) for label in labels],
         "wholesale_values": np.sort(wholesale["gross_revenue"].to_numpy(dtype=float))[

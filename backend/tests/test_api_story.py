@@ -6,6 +6,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import pytest
+from scipy import stats
 
 from app import schemas as s
 from app.services import blindspots as b
@@ -173,9 +174,32 @@ def test_t6_mobile_latency_steps_up_in_august(api_client, spots):
     evidence = spot["evidence"]
     assert (evidence["date"], evidence["device"]) == ("2026-08-12", "mobile")
     assert evidence["shift_ms"] == pytest.approx(shift["magnitude"])
-    assert evidence["shift_pct"] == pytest.approx(20.81, abs=0.01)
+    assert evidence["shift_pct"] == pytest.approx(20.80, abs=0.01)
+    assert evidence["shift_pct"] == pytest.approx(
+        response["interpretation"]["details"]["statistics"]["shift_pct"]
+    )
     (overlay,) = chart(api_client, "trend")["lens_overlay"]["changepoints"]
     assert (overlay["device"], overlay["date"]) == ("mobile", "2026-08-12")
+
+
+@pytest.mark.parametrize("date_from", ["2026-07-29", "2026-08-01", "2026-08-12"])
+def test_a_range_that_starts_near_the_step_still_dates_it(api_client, date_from):
+    spot = audit(api_client, date_from=date_from)["changepoint"]
+    assert spot["evidence"]["date"] == "2026-08-12"
+    assert spot["evidence"]["shift_ms"] == pytest.approx(170.44, abs=0.01)
+    assert "date_from" not in spot["investigate"]["filters"]
+    (shift,) = run_preset(api_client, spot)["changepoints"]
+    assert (shift["date"], shift["magnitude"]) == (
+        "2026-08-12",
+        pytest.approx(spot["evidence"]["shift_ms"]),
+    )
+    body = {"filters": NOVACART | {"date_from": date_from}, "lens": "statistical"}
+    trend = post(api_client, "/api/dashboard/chart/trend", body)
+    assert [c["date"] for c in trend["lens_overlay"]["changepoints"]] == ["2026-08-12"]
+
+
+def test_a_step_before_the_range_is_not_reported(api_client):
+    assert "changepoint" not in audit(api_client, date_from="2026-08-13")
 
 
 # --- The audit as a whole -------------------------------------------------------------------
@@ -192,20 +216,37 @@ def test_every_preset_runs(api_client, spots):
 
 
 @pytest.mark.parametrize(
-    ("filters", "gone"),
+    ("filters", "gone", "kept"),
     [
         # No mobile sessions, so there is no slow-down; the Simpson pattern also breaks.
-        ({"devices": ["desktop"]}, {"changepoint", "simpson", "small_sample", "phantom_crisis"}),
+        (
+            {"devices": ["desktop"]},
+            {"changepoint", "simpson", "small_sample", "phantom_crisis"},
+            {"whale_skew", "confounding", "multiple_testing"},
+        ),
         # Standard accounts hold no wholesale orders, and the promo never looks profitable.
-        ({"tiers": ["Standard"]}, {"whale_skew", "confounding", "simpson"}),
+        (
+            {"tiers": ["Standard"]},
+            {"whale_skew", "confounding", "simpson"},
+            {"changepoint", "multiple_testing"},
+        ),
         # A range that ends before August cannot contain the latency step or the Q3 surge.
-        ({"date_to": "2026-06-30"}, {"changepoint", "whale_skew", "simpson"}),
+        (
+            {"date_to": "2026-06-30"},
+            {"changepoint", "whale_skew", "simpson"},
+            {"confounding"},
+        ),
     ],
 )
-def test_a_filter_that_removes_a_condition_removes_its_blindspot(api_client, filters, gone):
+def test_a_filter_that_removes_a_condition_removes_its_blindspot(api_client, filters, gone, kept):
     found = audit(api_client, **filters)
-    assert len(found) < len(ALL_KINDS)
+    assert kept <= set(found)
     assert not gone & set(found)
+
+
+def test_campaigns_of_one_or_two_sessions_are_not_a_multiple_testing_problem(api_client):
+    found = audit(api_client, date_from="2026-03-01", date_to="2026-03-02")
+    assert "multiple_testing" not in found
 
 
 def test_presets_keep_the_request_filters(api_client):
@@ -253,6 +294,17 @@ def monthly(sessions: tuple[int, int], orders: tuple[int, int]) -> pd.DataFrame:
 def test_phantom_crisis_rule(sessions, orders, fires):
     spot = b.phantom_crisis(monthly(sessions, orders), MONTHS, NOVACART)
     assert (spot is not None) == fires
+    if spot is not None:
+        assert "95% interval for the change runs from -" in spot["summary"]
+        assert "test" not in spot["evidence"]
+
+
+def test_phantom_crisis_names_fishers_test_when_cells_are_sparse():
+    spot = b.phantom_crisis(monthly((40, 40), (6, 2)), MONTHS, NOVACART)
+    evidence = spot["evidence"]
+    assert evidence["test"] == "fisher_exact"
+    assert evidence["p_value"] == pytest.approx(stats.fisher_exact([[6, 34], [2, 38]]).pvalue)
+    assert evidence["z_p_value"] == pytest.approx(2 * stats.norm.sf(abs(evidence["z"])))
 
 
 def campaigns(sessions: list[int], orders: list[int]) -> pd.DataFrame:
@@ -268,15 +320,34 @@ def campaigns(sessions: list[int], orders: list[int]) -> pd.DataFrame:
 
 
 def test_campaign_rules_need_a_tiny_leader_and_no_survivor():
-    noisy = campaigns([500, 500, 500, 500, 500, 15], [50, 55, 45, 52, 48, 3])
-    assert b.small_sample(noisy, NOVACART)["evidence"]["campaign"] == "C6"
+    noisy = campaigns([500, 500, 500, 500, 500, 15], [50, 62, 40, 55, 45, 4])
+    spot = b.small_sample(noisy, NOVACART)
+    assert spot["evidence"]["campaign"] == "C6"
+    assert spot["summary"].startswith("C6 leads on 15 sessions.")
     assert b.multiple_testing(noisy, NOVACART)["evidence"]["campaigns_tested"] == 6
     real = campaigns([500, 500, 500, 500, 500, 500], [50, 55, 45, 52, 48, 150])
     assert b.small_sample(real, NOVACART) is None  # the leader is large
     assert b.multiple_testing(real, NOVACART) is None  # and it survives correction
     flat = campaigns([500] * 6, [50, 51, 49, 50, 52, 48])
     assert b.multiple_testing(flat, NOVACART) is None  # nothing looks like a winner
-    assert b.multiple_testing(noisy.head(4), NOVACART) is None  # too few comparisons
+    assert b.multiple_testing(noisy.tail(5), NOVACART) is None  # only four of MIN_N sessions
+    tiny = campaigns([2] * 6, [1, 0, 0, 0, 0, 0])
+    assert b.multiple_testing(tiny, NOVACART) is None
+
+
+def test_small_sample_is_silent_when_shrunk_rates_cannot_be_ranked():
+    # No more spread than binomial noise: the prior hits its cap and every rate shrinks alike.
+    even = campaigns([500, 500, 500, 500, 500, 15], [50, 55, 45, 52, 48, 3])
+    shrunk = [row.shrunk_pct for row in b.campaign_shrinkage(even).rows]
+    assert max(shrunk) - min(shrunk) < b.SHRUNK_SPREAD_MIN_PP
+    assert b.small_sample(even, NOVACART) is None
+
+
+def test_small_sample_discloses_a_tie_for_the_lead():
+    tied = campaigns([500, 500, 500, 500, 500, 4, 2], [50, 80, 30, 65, 40, 2, 1])
+    spot = b.small_sample(tied, NOVACART)
+    assert spot["evidence"]["campaign"] == "C7"  # the smaller of the two
+    assert spot["summary"].startswith("C7 ties with 1 other campaign for the lead on 2 sessions.")
 
 
 def quarter_orders(later: np.ndarray) -> pd.DataFrame:
@@ -301,6 +372,29 @@ def test_whale_rule_needs_the_surge_to_come_from_the_tail():
     assert b.whale_skew(quarter_orders(base + 25), QUARTERS, NOVACART) is None  # everyone rose
     assert b.whale_skew(quarter_orders(base), QUARTERS, NOVACART) is None  # no surge
     assert b.whale_skew(whales, None, NOVACART) is None
+
+
+@pytest.mark.parametrize(
+    ("extra", "flagged", "title"),
+    [
+        ([4000, 4000, 4000], [True, True, True], "A few wholesale orders drive the AOV surge"),
+        ([12000], [True], "One wholesale order drives the AOV surge"),
+        # An ordinary-sized wholesale order is not what moved the mean.
+        (
+            [100, 4000, 4000, 4000],
+            [True, False, False, False],
+            "A few very large orders drive the AOV surge",
+        ),
+    ],
+)
+def test_whale_rule_blames_wholesale_only_when_it_explains_the_surge(extra, flagged, title):
+    base = np.random.default_rng(7).normal(98, 10, 500)
+    frame = quarter_orders(np.r_[base, extra])
+    frame.loc[frame.index[-len(flagged) :], "is_wholesale"] = flagged
+    spot = b.whale_skew(frame, QUARTERS, NOVACART)
+    assert spot["title"] == title
+    count = sum(flagged)
+    assert f"holds {count} wholesale order{'' if count == 1 else 's'};" in spot["summary"]
 
 
 def promo_frame(effect: float) -> pd.DataFrame:
@@ -345,6 +439,15 @@ def test_changepoint_rule_needs_a_lasting_slowdown():
     assert b.changepoint(latency(40), NOVACART) is None  # 5% is below the threshold
     assert b.changepoint(latency(160, back=160), NOVACART) is None  # it recovered
     assert b.changepoint(latency(160).head(20), NOVACART) is None  # too short
+
+
+def test_changepoint_rule_reports_only_shifts_inside_the_window():
+    span = (dt.date(2026, 1, 1), dt.date(2026, 7, 19))
+    filters = NOVACART | {"date_from": "2026-03-20"}
+    spot = b.changepoint(latency(160), filters, span, dt.date(2026, 3, 20))
+    assert spot["evidence"]["date"] == "2026-03-22"
+    assert spot["investigate"]["filters"] == NOVACART | {"devices": ["mobile"]}
+    assert b.changepoint(latency(160), filters, span, dt.date(2026, 3, 23)) is None
 
 
 def test_rules_accept_empty_frames():

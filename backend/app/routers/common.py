@@ -18,6 +18,7 @@ from app.services import bi_queries
 MODEL_LOCK = threading.RLock()
 
 LATENCY_METRIC = "checkout_latency_ms"
+MAX_LIST_ITEMS = 1000  # far above any real filter list
 
 
 class DatasetNotFoundError(LookupError):
@@ -65,8 +66,31 @@ class Queries:
         return result.frame
 
 
-def open_queries(db: RequestDb, filters: Filters) -> Queries:
-    """Check the dataset and the filters, then connect. An inverted date range is a ValueError."""
+def check_input(value: Any) -> None:
+    """Reject request values the database cannot take: unpaired surrogates and oversized lists."""
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError as error:
+            raise ValueError("request text must be valid Unicode") from error
+    elif isinstance(value, dict):
+        check_input(list(value))
+        for item in value.values():
+            check_input(item)
+    elif isinstance(value, list | tuple):  # `groups` is a pair
+        if len(value) > MAX_LIST_ITEMS:
+            raise ValueError(f"a list may hold at most {MAX_LIST_ITEMS} values")
+        for item in value:
+            check_input(item)
+
+
+def open_queries(db: RequestDb, body: Any) -> Queries:
+    """Check a request body (with `filters`) and its dataset, then connect.
+
+    An inverted date range is a ValueError.
+    """
+    check_input(body.model_dump())
+    filters: Filters = body.filters
     conn = db.open(filters.dataset)
     bi_queries.build_filter_clause(filters)
     return Queries(conn)
@@ -90,6 +114,22 @@ def as_date(value: Any) -> dt.date:
 def iso(value: Any) -> str:
     """DuckDB date columns arrive as pandas Timestamps."""
     return as_date(value).isoformat()
+
+
+def latency_history(
+    queries: Queries, filters: Filters
+) -> tuple[pd.DataFrame, tuple[dt.date, dt.date], dt.date]:
+    """Daily latency per device from the dataset's first day to the end of the filtered range,
+    that span, and the first filtered day: a step soon after `date_from` can only be dated with
+    what came before it.
+    """
+    history = filters.model_copy(update={"date_from": None})
+    span = date_range(queries, history)
+    since = date_range(queries, filters)[0]
+    frame = queries.run(
+        bi_queries.get_daily_series, history, metric=LATENCY_METRIC, split_by_device=True
+    )
+    return frame, span, since
 
 
 def daily_series(

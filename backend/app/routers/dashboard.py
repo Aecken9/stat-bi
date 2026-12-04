@@ -7,12 +7,12 @@ from fastapi import APIRouter
 
 from app.routers.charts import CHARTS
 from app.routers.common import (
-    LATENCY_METRIC,
     MODEL_LOCK,
     Db,
     Queries,
     date_range,
     iso,
+    latency_history,
     open_queries,
 )
 from app.routers.kpis import build_kpis
@@ -57,9 +57,7 @@ def audit(queries: Queries, filters: Filters) -> list[dict[str, Any]]:
         controls=["tenure_days", "tier"],
         family="ols",
     )
-    latency = queries.run(
-        bi_queries.get_daily_series, filters, metric=LATENCY_METRIC, split_by_device=True
-    )
+    latency, latency_span, latency_since = latency_history(queries, filters)
     with MODEL_LOCK:
         return detect_blindspots(
             monthly=monthly,
@@ -70,6 +68,8 @@ def audit(queries: Queries, filters: Filters) -> list[dict[str, Any]]:
             campaigns=campaigns,
             promo_orders=promo_orders,
             latency=latency,
+            latency_span=latency_span,
+            latency_since=latency_since,
             filters=filters.model_dump(mode="json", exclude_none=True),
         )
 
@@ -83,13 +83,13 @@ def filter_options(dataset: str, db: Db) -> Any:
 
 @router.post("/api/dashboard/kpis", **_route_options(KpisResponse))
 def kpis(body: KpisRequest, db: Db) -> Any:
-    queries = open_queries(db, body.filters)
+    queries = open_queries(db, body)
     return {"kpis": build_kpis(queries, body.filters, body.lens), "sql": queries.sql}
 
 
 @router.post("/api/dashboard/chart/{chart_id}", **_route_options(ChartResponse))
 def chart(chart_id: ChartId, body: ChartRequest, db: Db) -> Any:
-    queries = open_queries(db, body.filters)
+    queries = open_queries(db, body)
     data, overlay = CHARTS[chart_id](queries, body.filters, body.lens)
     response = {"chart_id": chart_id, "data": data, "sql": queries.sql}
     if overlay is not None:
@@ -99,5 +99,5 @@ def chart(chart_id: ChartId, body: ChartRequest, db: Db) -> Any:
 
 @router.post("/api/dashboard/blindspots", **_route_options(BlindspotsResponse))
 def blindspots(body: BlindspotsRequest, db: Db) -> Any:
-    queries = open_queries(db, body.filters)
+    queries = open_queries(db, body)
     return {"blindspots": audit(queries, body.filters), "sql": queries.sql}
