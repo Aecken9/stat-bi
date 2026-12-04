@@ -24,7 +24,7 @@ Gemini models: **Neon** (`gemini-4-neon`, the "Pro" tier) for heavy coding and a
 | L-CONTRACT | W0 | C / Sonnet (plan mode) | `backend/pyproject.toml`, `backend/uv.lock`, `backend/app/{__init__,schemas,main}.py`, `backend/tests/test_schemas.py`, `frontend/src/mocks/**`, `docs/contracts/**`, `.github/**` | — | `briefs/W0-L-CONTRACT.md` | done |
 | L-SCAFFOLD | W0 | G / Gemini 4 Hydrogen | `frontend/**` except `src/mocks`, `src/api/types.ts`; `docs/img/w0-shell.png` | — | `briefs/W0-L-SCAFFOLD.md` | done |
 | L-TRAPTEST | W1 | C / Sonnet | `backend/tests/test_traps.py`, `backend/tests/conftest.py` | L-CONTRACT | `briefs/W1-L-TRAPTEST.md` | done |
-| L-DATA | W1 | G / Neon | `sql/**`, `backend/app/db/**` | L-TRAPTEST | `briefs/W1-L-DATA.md` | review |
+| L-DATA | W1 | G / Neon | `sql/**`, `backend/app/db/**` | L-TRAPTEST | `briefs/W1-L-DATA.md` | done |
 | L-STATS | W1 | C / Sonnet | `backend/app/services/{__init__,hypothesis,modeling,timeseries,distributions,interpret}.py`, `backend/tests/test_stats_*.py` | L-CONTRACT | `briefs/W1-L-STATS.md` | done |
 | L-FE-SHELL | W1 | G / Neon | `frontend/src/components/{HeaderBar,KpiStrip,DashboardGrid,SqlDrawer}*`, `frontend/src/App.tsx`, `frontend/src/state/**`, `frontend/package.json`, `frontend/package-lock.json`, `docs/img/w1-*.png` | L-SCAFFOLD | `briefs/W1-L-FE-SHELL.md` | done |
 | L-API | W2 | C / Sonnet | `backend/app/main.py`, `backend/app/routers/**`, `backend/app/services/blindspots.py`, `backend/tests/test_api_*.py` | L-DATA, L-STATS | write at W1 gate | todo |
@@ -192,3 +192,11 @@ Gemini models: **Neon** (`gemini-4-neon`, the "Pro" tier) for heavy coding and a
 - Open questions / follow-ups:
   - `L-BIQ` / `L-API`: use `vw_sessions` for arbitrary multi-filter queries (date/channel/region/device/tier) without touching base tables; map `InvalidUploadError` → `upload_invalid`.
   - `L-CSV`: `load_csv(path, table, *, dataset=None, overwrite=False)` writes atomically to `backend/data/uploads/<dataset>.duckdb` and returns row count; `get_conn(dataset, read_only=True)` enforces `enable_external_access=False`.
+
+### Orchestrator notes after L-DATA merged — 2026-12-03
+- PR #9 merged (7d60eb1) after one fix pass. On master: `pytest -q` 246 passed with the seeded database; ruff clean.
+- DATA_SPEC determinism now means identical table contents, not identical file bytes (approved by the user).
+- The `analyze_timeseries` dating deviation needs no change for NovaCart: the engine reports the planted mobile shift on 2026-08-12 exactly.
+- **PAUSED at the user's request.** Next, when the user says continue: run the W1 gate on master, then write the W2 briefs. Nothing in W2 is dispatched.
+- For the W2 briefs: use `vw_sessions` for filtered queries; map `InvalidUploadError` to `upload_invalid` without echoing its message (it can contain server paths); the campaign leaderboard ranks by conversion (the small-sample pilot does not top ROI).
+- Known data limits, no trap depends on them: daily session volume steps down on 2026-10-01 (about -14 per day, p=.007); every customer signed up before the 12-month window, so there are no new customers during the year.
