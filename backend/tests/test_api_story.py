@@ -201,16 +201,51 @@ def test_a_range_that_starts_near_the_step_still_dates_it(api_client, date_from)
     assert [c["date"] for c in trend["lens_overlay"]["changepoints"]] == ["2026-08-12"]
 
 
-@pytest.mark.parametrize(
-    "filters", [{"date_to": "2026-08-21"}, {"tiers": ["VIP"], "date_to": "2026-08-31"}]
-)
-def test_a_step_dated_before_it_shows_is_not_reported(api_client, filters):
-    # The engine dates both 2026-08-01, eleven days early.
-    assert "changepoint" not in audit(api_client, **filters)
+def trend_shifts(client, **filters) -> list[dict[str, Any]]:
     body = {"filters": NOVACART | filters, "lens": "statistical"}
-    assert (
-        post(api_client, "/api/dashboard/chart/trend", body)["lens_overlay"]["changepoints"] == []
-    )
+    return post(client, "/api/dashboard/chart/trend", body)["lens_overlay"]["changepoints"]
+
+
+@pytest.mark.parametrize(
+    ("filters", "shift_ms"),
+    [
+        ({"date_to": "2026-08-18"}, 165.98),
+        ({"date_to": "2026-08-21"}, 164.03),
+        ({"date_to": "2026-08-22"}, 162.37),
+        ({"tiers": ["VIP"], "date_to": "2026-08-31"}, 168.00),
+        ({"regions": ["Pacific NW"], "date_to": "2026-08-24"}, 170.49),
+    ],
+)
+def test_a_range_that_ends_soon_after_the_step_dates_it(api_client, filters, shift_ms):
+    # The CUSUM splits alone date these between 07-31 and 08-08.
+    spot = audit(api_client, **filters)["changepoint"]
+    assert spot["evidence"]["date"] == "2026-08-12"
+    assert spot["evidence"]["shift_ms"] == pytest.approx(shift_ms, abs=0.01)
+    (shift,) = run_preset(api_client, spot)["changepoints"]
+    assert (shift["date"], shift["magnitude"]) == ("2026-08-12", pytest.approx(shift_ms, abs=0.01))
+    (overlay,) = trend_shifts(api_client, **filters)
+    assert (overlay["date"], overlay["magnitude"]) == (shift["date"], shift["magnitude"])
+
+
+def test_a_range_that_ends_five_days_after_the_step_reports_none(api_client):
+    filters = {"date_to": "2026-08-16"}
+    assert "changepoint" not in audit(api_client, **filters)
+    assert trend_shifts(api_client, **filters) == []
+
+
+def test_a_step_split_in_two_is_shown_once_on_the_dashboard(api_client):
+    # A small cohort: the engine accepts two rises, which re-dating brings five days apart.
+    filters = {"tiers": ["VIP"], "regions": ["West"], "date_to": "2026-09-15"}
+    body = {"filters": NOVACART | filters | {"devices": ["mobile"]}}
+    body |= {"metric": "checkout_latency_ms", "freq": "D", "horizon": 30}
+    found = post(api_client, "/api/statlab/timeseries", body)["changepoints"]
+    assert [c["date"] for c in found] == ["2026-08-12", "2026-08-17"]
+    assert [c["magnitude"] for c in found] == pytest.approx([122.26, 54.24], abs=0.01)
+    spot = audit(api_client, **filters)["changepoint"]
+    assert spot["evidence"]["date"] == "2026-08-12"
+    assert spot["evidence"]["shift_ms"] == pytest.approx(122.26, abs=0.01)
+    mobile = [c for c in trend_shifts(api_client, **filters) if c["device"] == "mobile"]
+    assert [c["date"] for c in mobile] == ["2026-08-12"]
 
 
 @pytest.mark.parametrize("date_to", ["2026-08-26", "2026-08-31", "2026-09-30"])
@@ -500,6 +535,25 @@ def test_latency_detection_fits_no_forecast(api_client, monkeypatch, url, body):
 
     monkeypatch.setattr("app.services.timeseries.ETSModel", unwanted)
     post(api_client, url, body)
+
+
+@pytest.mark.parametrize(
+    ("shifts", "pieces"),
+    [
+        ([(12, 120.0), (17, 55.0)], {1}),  # one rise in two pieces: the larger stays
+        ([(7, 40.0), (12, 130.0)], {0}),
+        ([(12, 120.0), (26, 55.0)], set()),  # a minimum segment apart: two shifts
+        ([(12, 120.0), (17, -55.0)], set()),  # opposite directions
+        ([(12, -120.0), (17, -55.0)], {1}),
+        ([(1, 90.0), (10, 80.0), (19, 70.0)], {1, 2}),
+    ],
+)
+def test_pieces_of_one_transition(shifts, pieces):
+    found = [
+        s.Changepoint(date=dt.date(2026, 8, day), magnitude=size, p_value=0.001)
+        for day, size in shifts
+    ]
+    assert b._lesser_pieces(found, 14) == pieces
 
 
 def test_changepoint_rule_reports_only_shifts_inside_the_window():

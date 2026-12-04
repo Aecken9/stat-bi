@@ -17,6 +17,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from app.schemas import Changepoint
 from app.services import InsufficientDataError, finite_values
 from app.services.distributions import describe
 from app.services.hypothesis import compare_two_groups, wilson_ci
@@ -45,8 +46,6 @@ WHALE_MIN_SKEW = 3.0  # DATA_SPEC T4's definition of a whale tail
 WHALE_TOP_SHARE = 0.01  # "a few orders": those above the 99th percentile ...
 WHALE_EXPLAINS = 0.5  # ... without which the rise shrinks to less than this share of itself
 CHANGEPOINT_MIN_SHIFT_PCT = 10.0  # latency steps below this are not worth a card
-STEP_CHECK_DAYS = 7  # a dated latency step must already show in the days that follow ...
-STEP_CHECK_SHARE = 0.5  # ... by at least this share of its size
 
 PROMO_CODE = "SAVE20"
 PAID_SOCIAL = "Paid Social"
@@ -200,6 +199,20 @@ class LatencyShift:
     recovered: bool  # a later shift took the level back down by at least half of this one
 
 
+def _lesser_pieces(shifts: list[Changepoint], days: int) -> set[int]:
+    """Positions of the shifts that have a larger one in the same direction under `days` away."""
+    return {
+        i
+        for i, shift in enumerate(shifts)
+        if any(
+            abs((other.date - shift.date).days) < days
+            and other.magnitude * shift.magnitude > 0
+            and abs(other.magnitude) > abs(shift.magnitude)
+            for other in shifts
+        )
+    }
+
+
 def latency_shifts(
     latency: pd.DataFrame,
     span: tuple[dt.date, dt.date] | None = None,
@@ -213,10 +226,10 @@ def latency_shifts(
     whose series is too short or too gappy to decompose contribute nothing.
 
     The shifts are those the Stat Lab's `analyze_timeseries` finds on daily data (STL, then CUSUM
-    on the seasonally adjusted series), without the forecast it also fits, less any whose date the
-    data do not bear out: the first STEP_CHECK_DAYS from that date must already average at least
-    STEP_CHECK_SHARE of the step above (or below) the level before it. This drops steps the engine
-    dates well too early, as it can when a range ends soon after a step or a cohort is small.
+    on the seasonally adjusted series, then least-squares dating), without the forecast it also
+    fits, with one exception. The engine accepts no two shifts closer than its minimum segment, so
+    two that re-dating has brought closer than that, in the same direction, are pieces of one
+    transition: only the larger is reported here.
     """
     period, _, block, min_segment = FREQUENCIES["D"]
     found = []
@@ -237,15 +250,13 @@ def latency_shifts(
         except InsufficientDataError:
             continue
         shifts, main = result.changepoints, result.interpretation.details.statistics
+        pieces = _lesser_pieces(shifts, min_segment)
         previous = level.index[0]
         for i, shift in enumerate(shifts):
             at = pd.Timestamp(shift.date)
             before = float(level[(level.index >= previous) & (level.index < at)].mean())
             previous = at
-            if not before > 0 or shift.magnitude == 0 or (since is not None and shift.date < since):
-                continue
-            first_days = float(level[level.index >= at].iloc[:STEP_CHECK_DAYS].mean())
-            if (first_days - before) / shift.magnitude < STEP_CHECK_SHARE:
+            if not before > 0 or i in pieces or (since is not None and shift.date < since):
                 continue
             relative = 100 * shift.magnitude / before
             if shift.magnitude == main.get("shift"):
