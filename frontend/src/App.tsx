@@ -9,6 +9,7 @@ import {
 import { HeaderBar } from './components/HeaderBar';
 import { KpiStrip } from './components/KpiStrip';
 import { SqlDrawer } from './components/SqlDrawer';
+import { StatLabWorkbench } from './components/StatLab';
 import { useDashboardStore, type NavSection } from './state/lens';
 
 type HealthResponse = components['schemas']['HealthResponse'];
@@ -38,32 +39,6 @@ const NAV_ITEMS: { id: NavSection; label: string; description: string }[] = [
   { id: 'statlab', label: 'Stat Lab', description: '4 modeling studios' },
   { id: 'data', label: 'Data', description: 'NovaCart & BYO CSV' },
 ];
-
-const STATLAB_MODULES = [
-  {
-    id: 'hypothesis',
-    title: 'Hypothesis & A/B Studio',
-    description:
-      'Auto-selected parametric/non-parametric tests, bootstrap CIs, power & BH-FDR',
-  },
-  {
-    id: 'regression',
-    title: 'Driver & Confounding Modeler',
-    description:
-      'Naive vs. adjusted OLS/logit forest plots, VIF diagnostics & residuals',
-  },
-  {
-    id: 'timeseries',
-    title: 'Time-Series Intelligence',
-    description: 'STL decomposition, CUSUM changepoints & prediction intervals',
-  },
-  {
-    id: 'distribution',
-    title: 'Distribution & Outlier Sensitivity',
-    description:
-      'Histogram + KDE + Q-Q diagnostics and interactive trim sensitivity',
-  },
-] as const;
 
 function NavIcon({ id }: { id: NavSection }) {
   if (id === 'dashboard') {
@@ -465,59 +440,15 @@ export default function App() {
           {activeNav === 'statlab' && (
             <div
               data-slot="statlab-workbench"
-              className="mx-auto max-w-[1440px] space-y-4"
+              className="mx-auto max-w-[1440px]"
             >
-              {statLabPreset && (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-accent/25 bg-accent-subtle px-4 py-3 text-xs">
-                  <div className="min-w-0">
-                    <span className="font-semibold text-accent-ink">
-                      Handoff preset received ({statLabPreset.module}):
-                    </span>{' '}
-                    <span className="font-mono text-ink-secondary">
-                      {JSON.stringify(statLabPreset.params)}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={clearStatLabPreset}
-                    className="rounded-sm border border-accent/25 bg-surface px-2 py-1 font-medium text-accent-ink hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                  >
-                    Clear preset
-                  </button>
-                </div>
-              )}
-
-              <div className="rounded-lg border border-border bg-surface p-6 shadow-card">
-                <h2 className="text-sm font-semibold text-ink">
-                  Stat Lab Workbench Slot (L-FE-LAB)
-                </h2>
-                <p className="mt-1 text-xs text-ink-muted">
-                  Four statistical studios will mount here with Executive Summary and
-                  Statistical Details tabs wired to the active filter store.
-                </p>
-                <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                  {STATLAB_MODULES.map((mod) => {
-                    const isTargeted = statLabPreset?.module === mod.id;
-                    return (
-                      <div
-                        key={mod.id}
-                        className={`rounded-md border p-4 ${
-                          isTargeted
-                            ? 'border-accent bg-accent-subtle/60'
-                            : 'border-dashed border-border-strong bg-surface-subtle'
-                        }`}
-                      >
-                        <div className="text-sm font-medium text-ink">
-                          {mod.title}
-                        </div>
-                        <p className="mt-1 text-xs text-ink-muted">
-                          {mod.description}
-                        </p>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
+              <StatLabWorkbench
+                preset={statLabPreset}
+                filters={filters}
+                filterOptions={filterOptions}
+                onClearPreset={clearStatLabPreset}
+                onInspectSql={handleInspectSql}
+              />
             </div>
           )}
 
