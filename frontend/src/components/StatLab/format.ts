@@ -80,9 +80,12 @@ export function formatMetricValue(
     case 'ms':
       return `${sign}${value.toFixed(1)} ms`;
     case 'number':
-      return `${sign}${new Intl.NumberFormat('en-US', {
-        maximumFractionDigits: 2,
-      }).format(value)}`;
+      return `${sign}${new Intl.NumberFormat(
+        'en-US',
+        Math.abs(value) < 1
+          ? { maximumSignificantDigits: 3 }
+          : { maximumFractionDigits: 2 },
+      ).format(value)}`;
     case 'count':
     default:
       return `${sign}${new Intl.NumberFormat('en-US', {

@@ -40,32 +40,38 @@ function severityMeta(severity: OverviewCheck['severity']): {
   }
 }
 
-function formatEvidenceKey(key: string): string {
-  return key
-    .replace(/_pp$/i, '')
-    .replace(/_pct$/i, '')
-    .replace(/_/g, ' ');
-}
+const EVIDENCE_LABELS: Record<string, string> = {
+  skew: 'skew',
+  mean: 'mean',
+  median: 'median',
+  value: 'value',
+  n: 'rows',
+  n_small_values: 'values under 30 rows',
+  n_missing: 'missing rows',
+  pct_missing: 'missing',
+  groups_tested: 'groups tested',
+  groups_skipped: 'groups skipped',
+  significant_after_bh: 'significant after BH',
+  min_p_value: 'min p',
+  min_q_value: 'min q',
+};
 
 function formatEvidenceValue(key: string, value: number | string): string {
   if (typeof value === 'string') return value;
   if (!Number.isFinite(value)) return 'n/a';
-  if (/p_value|q_value/i.test(key)) {
-    if (value < 0.001) return '< 0.001';
-    return value.toFixed(3);
+  if (/(p|q)_value$/.test(key)) {
+    return value < 0.001 ? '< 0.001' : value.toFixed(3);
   }
-  if (/pct/i.test(key)) {
-    return `${value.toFixed(1)}%`;
-  }
-  if (Number.isInteger(value)) {
-    return value.toLocaleString();
-  }
-  return value.toFixed(2);
+  if (key.startsWith('pct_')) return `${value.toFixed(1)}%`;
+  return value.toLocaleString(
+    'en-US',
+    Math.abs(value) < 1 ? { maximumSignificantDigits: 3 } : { maximumFractionDigits: 2 },
+  );
 }
 
 export function CheckCallout({ check, onInvestigate }: CheckCalloutProps) {
   const meta = severityMeta(check.severity);
-  const evidenceEntries = Object.entries(check.evidence ?? {}).slice(0, 4);
+  const evidenceEntries = Object.entries(check.evidence);
 
   return (
     <div
@@ -74,8 +80,8 @@ export function CheckCallout({ check, onInvestigate }: CheckCalloutProps) {
       data-check-column={check.column}
       className={`rounded-md border p-3 text-xs ${meta.cardClasses}`}
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0 flex-1 space-y-1">
+      <div className="flex flex-col items-start gap-2">
+        <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span
               className={`inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${meta.badgeClasses}`}
@@ -86,7 +92,7 @@ export function CheckCallout({ check, onInvestigate }: CheckCalloutProps) {
               {meta.label}
             </span>
             <span className="rounded-sm bg-surface/80 px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
-              {check.kind}
+              {check.kind.replace(/_/g, ' ')}
             </span>
           </div>
           <p className="font-semibold text-ink">{check.title}</p>
@@ -98,7 +104,7 @@ export function CheckCallout({ check, onInvestigate }: CheckCalloutProps) {
                   key={k}
                   className="tabular-nums rounded-sm border border-border/80 bg-surface/90 px-1.5 py-0.5 font-mono text-[10px] text-ink-secondary"
                 >
-                  {formatEvidenceKey(k)}: {formatEvidenceValue(k, v)}
+                  {EVIDENCE_LABELS[k] ?? k.replace(/_/g, ' ')}: {formatEvidenceValue(k, v)}
                 </span>
               ))}
             </div>

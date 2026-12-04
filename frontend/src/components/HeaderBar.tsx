@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { components } from '../api/types';
+import { DEFAULT_DATASET } from '../state/urlSync';
 import {
   isValidIsoDate,
   useDashboardStore,
@@ -15,6 +16,8 @@ export interface HeaderBarProps {
   datasets: Dataset[];
   filterOptions: FilterOptionsResponse | null;
   statLabOptions?: StatLabOptionsResponse | null;
+  /** First and last date of the active dataset, once known. */
+  dateBounds?: { min?: string | null; max?: string | null };
   isLoadingOptions?: boolean;
   onOpenUpload?: () => void;
 }
@@ -175,6 +178,7 @@ export function HeaderBar({
   datasets,
   filterOptions,
   statLabOptions = null,
+  dateBounds,
   isLoadingOptions = false,
   onOpenUpload,
 }: HeaderBarProps) {
@@ -206,9 +210,12 @@ export function HeaderBar({
   }, [effectiveDateFrom, effectiveDateTo]);
 
   const activeDataset = datasets.find((d) => d.id === filters.dataset);
-  const isUploadDataset = activeDataset
-    ? activeDataset.source === 'upload'
-    : filters.dataset !== 'novacart';
+  const isUploadDataset = filters.dataset !== DEFAULT_DATASET;
+  // Two uploads can share a file name; the id tells them apart.
+  const datasetLabel = (ds: Dataset) =>
+    datasets.some((other) => other.id !== ds.id && other.name === ds.name)
+      ? `${ds.name} · ${ds.id.replace(/^upload_/, '')}`
+      : ds.name;
   const hasUnknownDataset =
     datasets.length > 0 && !activeDataset && filters.dataset.length > 0;
 
@@ -349,7 +356,7 @@ export function HeaderBar({
               value={filters.dataset}
               onChange={(e) => setDataset(e.target.value)}
               aria-label="Active dataset"
-              className="max-w-[240px] rounded-sm border border-border bg-surface-subtle px-2.5 py-1.5 text-xs font-medium text-ink transition-colors hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="max-w-[240px] xl:max-w-[300px] rounded-sm border border-border bg-surface-subtle px-2.5 py-1.5 text-xs font-medium text-ink transition-colors hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
               {datasets.length === 0 ? (
                 <option value={filters.dataset}>
@@ -364,7 +371,7 @@ export function HeaderBar({
                   )}
                   {datasets.map((ds) => (
                     <option key={ds.id} value={ds.id}>
-                      {ds.name} ({ds.source === 'builtin' ? 'Built-in' : 'CSV'})
+                      {datasetLabel(ds)} ({ds.source === 'builtin' ? 'Built-in' : 'CSV'})
                     </option>
                   ))}
                 </>
@@ -489,8 +496,8 @@ export function HeaderBar({
                   data-testid="filter-date-from"
                   type="date"
                   value={draftFrom}
-                  min={filterOptions?.date_min}
-                  max={filterOptions?.date_max}
+                  min={dateBounds?.min ?? undefined}
+                  max={dateBounds?.max ?? undefined}
                   disabled={isLoadingOptions}
                   aria-invalid={dateRangeError !== null}
                   onChange={(e) => handleDateFromChange(e.target.value)}
@@ -507,8 +514,8 @@ export function HeaderBar({
                   data-testid="filter-date-to"
                   type="date"
                   value={draftTo}
-                  min={filterOptions?.date_min}
-                  max={filterOptions?.date_max}
+                  min={dateBounds?.min ?? undefined}
+                  max={dateBounds?.max ?? undefined}
                   disabled={isLoadingOptions}
                   aria-invalid={dateRangeError !== null}
                   onChange={(e) => handleDateToChange(e.target.value)}

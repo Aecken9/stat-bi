@@ -1,26 +1,32 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { DistributionModule } from './DistributionModule';
 import { HypothesisModule } from './HypothesisModule';
+import { ModuleErrorBanner } from './ModuleErrorBanner';
 import { RegressionModule } from './RegressionModule';
 import { TimeSeriesModule } from './TimeSeriesModule';
 import {
-  DEFAULT_NOVACART_OPTIONS,
   type DatasetOverviewResponse,
   type FilterOptionsResponse,
   type Filters,
+  type ModuleErrorState,
   type SqlTraceEntry,
   type StatLabModuleId,
   type StatLabOptionsResponse,
   type StatLabPreset,
 } from './types';
+import { isNovaCart } from './vocabulary';
 
 export interface StatLabWorkbenchProps {
   preset: StatLabPreset | null;
   filters: Filters;
   filterOptions: FilterOptionsResponse | null;
-  statLabOptions?: StatLabOptionsResponse | null;
-  loadingOptions?: boolean;
-  overviewData?: DatasetOverviewResponse | null;
+  /** `/api/statlab/options` for `filters.dataset`; null until it arrives. */
+  options: StatLabOptionsResponse | null;
+  optionsError: ModuleErrorState | null;
+  onRetryOptions: () => void;
+  /** Uploads only. */
+  overview: DatasetOverviewResponse | null;
+  overviewError: string | null;
   onClearPreset: () => void;
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
 }
@@ -68,26 +74,22 @@ function activeFilterChips(
   filters: Filters,
   options: StatLabOptionsResponse | null,
 ): string[] {
-  const allowed = new Set(
-    options?.filters ??
-      (filters.dataset === 'novacart'
-        ? ['date', 'channels', 'regions', 'devices', 'tiers']
-        : ['date']),
-  );
+  const applies = (name: StatLabOptionsResponse['filters'][number]) =>
+    options ? options.filters.includes(name) : isNovaCart(filters.dataset);
   const chips: string[] = [];
-  if (allowed.has('date') && (filters.date_from || filters.date_to)) {
+  if (applies('date') && (filters.date_from || filters.date_to)) {
     chips.push(`${filters.date_from ?? 'start'} → ${filters.date_to ?? 'end'}`);
   }
-  if (allowed.has('channels') && filters.channels?.length) {
+  if (applies('channels') && filters.channels?.length) {
     chips.push(`Channels: ${filters.channels.join(', ')}`);
   }
-  if (allowed.has('regions') && filters.regions?.length) {
+  if (applies('regions') && filters.regions?.length) {
     chips.push(`Regions: ${filters.regions.join(', ')}`);
   }
-  if (allowed.has('devices') && filters.devices?.length) {
+  if (applies('devices') && filters.devices?.length) {
     chips.push(`Devices: ${filters.devices.join(', ')}`);
   }
-  if (allowed.has('tiers') && filters.tiers?.length) {
+  if (applies('tiers') && filters.tiers?.length) {
     chips.push(`Tiers: ${filters.tiers.join(', ')}`);
   }
   return chips;
@@ -97,9 +99,11 @@ export function StatLabWorkbench({
   preset,
   filters,
   filterOptions,
-  statLabOptions = null,
-  loadingOptions = false,
-  overviewData = null,
+  options,
+  optionsError,
+  onRetryOptions,
+  overview,
+  overviewError,
   onClearPreset,
   onInspectSql,
 }: StatLabWorkbenchProps) {
@@ -115,19 +119,9 @@ export function StatLabWorkbench({
     }
   }, [preset]);
 
-  const effectiveOptions = useMemo<StatLabOptionsResponse | null>(() => {
-    if (statLabOptions && statLabOptions.dataset === filters.dataset) {
-      return statLabOptions;
-    }
-    if (filters.dataset === 'novacart') {
-      return DEFAULT_NOVACART_OPTIONS;
-    }
-    return null;
-  }, [statLabOptions, filters.dataset]);
-
   const filterChips = useMemo(
-    () => activeFilterChips(filters, effectiveOptions),
-    [filters, effectiveOptions],
+    () => activeFilterChips(filters, options),
+    [filters, options],
   );
   const activeMeta =
     MODULE_TABS.find((t) => t.id === activeModule) ?? MODULE_TABS[0];
@@ -251,7 +245,10 @@ export function StatLabWorkbench({
         >
           <div className="min-w-0 flex-1">
             <span className="font-semibold text-accent-ink">
-              Investigating Dashboard Blindspot ({preset.module}):
+              {isNovaCart(preset.filters.dataset)
+                ? 'Investigating Dashboard Blindspot'
+                : 'Investigating Overview Check'}{' '}
+              ({preset.module}):
             </span>{' '}
             <span className="break-words font-mono text-ink-secondary">
               {summarizePresetParams(preset)}
@@ -268,74 +265,69 @@ export function StatLabWorkbench({
         </div>
       )}
 
-      {/* Keep all 4 module panels mounted (hidden when inactive) so switching
-          tabs preserves user form edits and results without re-applying presets. */}
-      <div
-        id={`${tabBaseId}-panel-hypothesis`}
-        role="tabpanel"
-        aria-labelledby={`${tabBaseId}-tab-hypothesis`}
-        hidden={activeModule !== 'hypothesis'}
-        className="min-w-0"
-      >
-        <HypothesisModule
-          filters={filters}
-          filterOptions={filterOptions}
-          options={effectiveOptions}
-          loadingOptions={loadingOptions}
-          overviewData={overviewData}
-          preset={preset?.module === 'hypothesis' ? preset : null}
-          onInspectSql={onInspectSql}
-        />
-      </div>
+      {!options &&
+        (optionsError ? (
+          <ModuleErrorBanner error={optionsError} onRetry={onRetryOptions} />
+        ) : (
+          <div
+            aria-busy="true"
+            className="rounded-lg border border-border bg-surface p-8 text-center text-xs text-ink-muted shadow-card"
+          >
+            Loading the Stat Lab vocabulary…
+          </div>
+        ))}
 
-      <div
-        id={`${tabBaseId}-panel-regression`}
-        role="tabpanel"
-        aria-labelledby={`${tabBaseId}-tab-regression`}
-        hidden={activeModule !== 'regression'}
-        className="min-w-0"
-      >
-        <RegressionModule
-          filters={filters}
-          options={effectiveOptions}
-          loadingOptions={loadingOptions}
-          preset={preset?.module === 'regression' ? preset : null}
-          onInspectSql={onInspectSql}
-        />
-      </div>
-
-      <div
-        id={`${tabBaseId}-panel-timeseries`}
-        role="tabpanel"
-        aria-labelledby={`${tabBaseId}-tab-timeseries`}
-        hidden={activeModule !== 'timeseries'}
-        className="min-w-0"
-      >
-        <TimeSeriesModule
-          filters={filters}
-          filterOptions={filterOptions}
-          options={effectiveOptions}
-          loadingOptions={loadingOptions}
-          preset={preset?.module === 'timeseries' ? preset : null}
-          onInspectSql={onInspectSql}
-        />
-      </div>
-
-      <div
-        id={`${tabBaseId}-panel-distribution`}
-        role="tabpanel"
-        aria-labelledby={`${tabBaseId}-tab-distribution`}
-        hidden={activeModule !== 'distribution'}
-        className="min-w-0"
-      >
-        <DistributionModule
-          filters={filters}
-          options={effectiveOptions}
-          loadingOptions={loadingOptions}
-          preset={preset?.module === 'distribution' ? preset : null}
-          onInspectSql={onInspectSql}
-        />
-      </div>
+      {/* All 4 module panels stay mounted (hidden when inactive) so switching
+          tabs preserves form edits and results without re-applying presets. The
+          dataset key gives every dataset fresh forms. */}
+      {options &&
+        MODULE_TABS.map((tab) => (
+          <div
+            key={`${options.dataset}-${tab.id}`}
+            id={`${tabBaseId}-panel-${tab.id}`}
+            role="tabpanel"
+            aria-labelledby={`${tabBaseId}-tab-${tab.id}`}
+            hidden={activeModule !== tab.id}
+            className="min-w-0"
+          >
+            {tab.id === 'hypothesis' && (
+              <HypothesisModule
+                filters={filters}
+                filterOptions={filterOptions}
+                options={options}
+                overview={overview}
+                overviewError={overviewError}
+                preset={preset?.module === 'hypothesis' ? preset : null}
+                onInspectSql={onInspectSql}
+              />
+            )}
+            {tab.id === 'regression' && (
+              <RegressionModule
+                filters={filters}
+                options={options}
+                preset={preset?.module === 'regression' ? preset : null}
+                onInspectSql={onInspectSql}
+              />
+            )}
+            {tab.id === 'timeseries' && (
+              <TimeSeriesModule
+                filters={filters}
+                filterOptions={filterOptions}
+                options={options}
+                preset={preset?.module === 'timeseries' ? preset : null}
+                onInspectSql={onInspectSql}
+              />
+            )}
+            {tab.id === 'distribution' && (
+              <DistributionModule
+                filters={filters}
+                options={options}
+                preset={preset?.module === 'distribution' ? preset : null}
+                onInspectSql={onInspectSql}
+              />
+            )}
+          </div>
+        ))}
     </div>
   );
 }

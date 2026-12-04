@@ -13,8 +13,6 @@ import {
 import { InterpretationCard } from './InterpretationCard';
 import { ModuleErrorBanner } from './ModuleErrorBanner';
 import {
-  formatTimeseriesMetricLabel,
-  getMetricUnit,
   type FilterOptionsResponse,
   type Filters,
   type ModuleErrorState,
@@ -24,12 +22,20 @@ import {
   type TimeseriesRequest,
   type TimeseriesResponse,
 } from './types';
+import {
+  isNovaCart,
+  metricUnit,
+  pickDefault,
+  presetRequest,
+  timeseriesLabel,
+  unitText,
+} from './vocabulary';
 
 export interface TimeSeriesModuleProps {
   filters: Filters;
   filterOptions: FilterOptionsResponse | null;
-  options: StatLabOptionsResponse | null;
-  loadingOptions?: boolean;
+  /** Vocabulary of the active dataset; the workbench remounts on dataset change. */
+  options: StatLabOptionsResponse;
   preset: StatLabPreset | null;
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
 }
@@ -45,29 +51,27 @@ export function TimeSeriesModule({
   filters,
   filterOptions,
   options,
-  loadingOptions = false,
   preset,
   onInspectSql,
 }: TimeSeriesModuleProps) {
   const setFilterValues = useDashboardStore((s) => s.setFilterValues);
 
-  const [metric, setMetric] = useState<string>('checkout_latency_ms');
+  const dataset = options.dataset;
+  const metricOptions = options.timeseries.metrics;
+  const [metric, setMetric] = useState<string>(() =>
+    pickDefault(dataset, metricOptions, 'checkout_latency_ms'),
+  );
   const [freq, setFreq] = useState<'D' | 'W'>('D');
   const [horizonInput, setHorizonInput] = useState<string>('30');
 
   const [response, setResponse] = useState<TimeseriesResponse | null>(null);
-  const [runMetric, setRunMetric] = useState<string>('checkout_latency_ms');
+  const [runMetric, setRunMetric] = useState<string>(metric);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<ModuleErrorState | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
-  const lastDatasetRef = useRef<string>(filters.dataset);
 
-  const metricOptions = useMemo(
-    () => options?.timeseries.metrics ?? [],
-    [options],
-  );
-  const supportsDeviceFilter = Boolean(options?.filters.includes('devices'));
+  const supportsDeviceFilter = options.filters.includes('devices');
 
   const deviceOptions = useMemo(
     () =>
@@ -122,54 +126,16 @@ export function TimeSeriesModule({
     return () => abortRef.current?.abort();
   }, []);
 
+  // Mirror a preset in the form and run it as sent (StrictMode-safe).
   useEffect(() => {
-    const datasetChanged = lastDatasetRef.current !== filters.dataset;
-    if (datasetChanged) {
-      lastDatasetRef.current = filters.dataset;
-      abortRef.current?.abort();
-      setResponse(null);
-      setError(null);
-      setLoading(false);
-    }
-
-    if (preset && preset.module === 'timeseries') return;
-    if (!options || options.dataset !== filters.dataset) return;
-
-    const validMetrics = options.timeseries.metrics;
-    const metricStillValid = validMetrics.includes(metric);
-    if (metricStillValid && !datasetChanged) return;
-
-    if (filters.dataset === 'novacart') {
-      setMetric('checkout_latency_ms');
-    } else {
-      setMetric(validMetrics[0] ?? '');
-    }
-  }, [filters.dataset, options, preset, metric]);
-
-  useEffect(() => {
-    if (!preset || preset.module !== 'timeseries') return;
+    if (!preset) return;
 
     const p = preset.params;
-    const nextMetric =
-      typeof p.metric === 'string' && p.metric.length > 0
-        ? p.metric
-        : 'checkout_latency_ms';
-    const nextFreq: 'D' | 'W' = p.freq === 'W' ? 'W' : 'D';
-    const nextHorizon =
-      typeof p.horizon === 'number' && p.horizon >= 1 && p.horizon <= 365
-        ? Math.round(p.horizon)
-        : 30;
+    if (typeof p.metric === 'string') setMetric(p.metric);
+    setFreq(p.freq === 'W' ? 'W' : 'D');
+    setHorizonInput(String(typeof p.horizon === 'number' ? p.horizon : 30));
 
-    setMetric(nextMetric);
-    setFreq(nextFreq);
-    setHorizonInput(String(nextHorizon));
-
-    const controller = executeRun({
-      filters: preset.filters,
-      metric: nextMetric,
-      freq: nextFreq,
-      horizon: nextHorizon,
-    });
+    const controller = executeRun(presetRequest<TimeseriesRequest>(preset));
     return () => {
       controller.abort();
       if (abortRef.current === controller) {
@@ -213,15 +179,14 @@ export function TimeSeriesModule({
     });
   };
 
-  const unit = getMetricUnit(runMetric);
-  const unitLabel =
-    unit === 'usd'
-      ? 'USD'
-      : unit === 'pct'
-        ? '%'
-        : unit === 'number'
-          ? 'units'
-          : unit;
+  const unit =
+    !isNovaCart(dataset) && runMetric === 'rows'
+      ? 'count'
+      : metricUnit(dataset, runMetric);
+  const unitLabel = isNovaCart(dataset) ? unitText(unit) : '';
+  const valueAxisTitle = isNovaCart(dataset)
+    ? unitLabel
+    : timeseriesLabel(dataset, runMetric);
 
   const stlPanels = useMemo(() => {
     if (!response || response.stl.length === 0) return null;
@@ -415,7 +380,7 @@ export function TimeSeriesModule({
     const layout: Partial<Layout> = {
       margin: { l: 58, r: 18, t: 28, b: 44 },
       xaxis: { title: { text: 'Date' } },
-      yaxis: { title: { text: unitLabel } },
+      yaxis: { title: { text: valueAxisTitle } },
       shapes: [
         {
           type: 'line',
@@ -442,7 +407,7 @@ export function TimeSeriesModule({
     };
 
     return { data: traces, layout };
-  }, [response, unitLabel]);
+  }, [response, unitLabel, valueAxisTitle]);
 
   const lastForecast =
     response && response.forecast.length > 0
@@ -459,7 +424,7 @@ export function TimeSeriesModule({
         }}
         className="rounded-lg border border-border bg-surface p-5 shadow-card"
       >
-        {!loadingOptions && options && !hasValidVocabulary ? (
+        {!hasValidVocabulary ? (
           <div className="rounded-md border border-dashed border-border-strong bg-surface-subtle p-4 text-xs text-ink-muted">
             Time-Series decomposition and forecasting require a date column in the
             uploaded dataset.
@@ -478,13 +443,12 @@ export function TimeSeriesModule({
                   id="timeseries-metric"
                   data-testid="timeseries-metric"
                   value={metric}
-                  disabled={loadingOptions || metricOptions.length === 0}
                   onChange={(e) => setMetric(e.target.value)}
                   className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
                 >
                   {metricOptions.map((m) => (
                     <option key={m} value={m}>
-                      {formatTimeseriesMetricLabel(m)}
+                      {timeseriesLabel(dataset, m)}
                     </option>
                   ))}
                 </select>
@@ -563,12 +527,7 @@ export function TimeSeriesModule({
               <button
                 type="submit"
                 data-testid="timeseries-run"
-                disabled={
-                  loading ||
-                  loadingOptions ||
-                  !hasValidVocabulary ||
-                  !horizonValid
-                }
+                disabled={loading || !horizonValid}
                 className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-xs font-semibold text-surface shadow-card transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {loading ? 'Decomposing…' : 'Analyze Series'}

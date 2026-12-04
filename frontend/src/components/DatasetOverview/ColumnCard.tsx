@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Data, Layout, Shape } from 'plotly.js';
 import type { components } from '../../api/types';
 import { createPlotlyLayout, hexToRgba } from '../../charts/layout';
@@ -26,26 +26,26 @@ function isFiniteNum(value: number | null | undefined): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
+/** Plain column values: no unit is known for an uploaded column. */
 function formatNumber(value: number | null | undefined): string {
   if (!isFiniteNum(value)) return 'n/a';
   const abs = Math.abs(value);
-  if (abs >= 1000) {
-    return new Intl.NumberFormat('en-US', {
-      maximumFractionDigits: 1,
-    }).format(value);
-  }
-  if (abs >= 10) return value.toFixed(1);
-  if (abs === 0) return '0';
-  return value.toFixed(2);
+  if (abs >= 1e12 || (abs > 0 && abs < 1e-4)) return value.toExponential(2);
+  return new Intl.NumberFormat(
+    'en-US',
+    abs < 1 ? { maximumSignificantDigits: 3 } : { maximumFractionDigits: 2 },
+  ).format(value);
 }
 
-function formatBinEdge(value: number): string {
-  const abs = Math.abs(value);
-  if (abs >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
-  if (abs >= 10_000) return `${(value / 1000).toFixed(1)}k`;
-  if (abs >= 1000) return Math.round(value).toLocaleString();
-  if (Number.isInteger(value)) return String(value);
-  return value.toFixed(1);
+const SMALL_N = 30;
+/** `small_n` is only checked on columns with at most this many values (pin 2). */
+const SMALL_N_MAX_UNIQUE = 50;
+const MAX_TICK_CHARS = 24;
+
+function truncateLabel(label: string): string {
+  return label.length > MAX_TICK_CHARS
+    ? `${label.slice(0, MAX_TICK_CHARS - 1)}…`
+    : label;
 }
 
 function roleBadgeLabel(role: OverviewCard['role']): {
@@ -78,7 +78,8 @@ function buildNumericPlot(
 ): {
   data: Data[];
   layout: Partial<Layout>;
-  hasOverflow: boolean;
+  /** Lower edge of the bucket drawn narrower than its range, if any. */
+  tailFrom: number | null;
 } | null {
   const { bin_edges: edges, counts } = card.histogram;
   const countLen = Math.min(counts.length, edges.length - 1);
@@ -109,7 +110,7 @@ function buildNumericPlot(
     mainCenters.push((left + right) / 2);
     mainWidths.push(Math.max(right - left, 1e-6));
     mainCounts.push(counts[i]);
-    mainHover.push([formatBinEdge(left), formatBinEdge(right)]);
+    mainHover.push([formatNumber(left), formatNumber(right)]);
   }
 
   const traces: Data[] = [
@@ -135,7 +136,7 @@ function buildNumericPlot(
     const ovCount = counts[countLen - 1];
     traces.push({
       type: 'bar',
-      name: `Tail (≥ ${formatBinEdge(ovStart)})`,
+      name: `Tail (≥ ${formatNumber(ovStart)})`,
       x: [ovStart + typicalWidth * 0.65],
       y: [ovCount],
       width: [typicalWidth * 1.1],
@@ -143,15 +144,11 @@ function buildNumericPlot(
         color: theme.colors.warningSubtle,
         line: { color: theme.colors.warning, width: 1.5 },
       },
-      customdata: [[formatBinEdge(ovStart), formatBinEdge(ovEnd)]],
+      customdata: [[formatNumber(ovStart), formatNumber(ovEnd)]],
       hovertemplate:
         '<b>Upper tail bin</b><br>Range: %{customdata[0]} – %{customdata[1]}<br>Rows: %{y:,}<extra></extra>',
     });
   }
-
-  const xMaxVisible = hasOverflow
-    ? edges[countLen - 1] + typicalWidth * 1.4
-    : edges[countLen];
 
   const shapes: Partial<Shape>[] = [];
   if (isStatistical) {
@@ -168,7 +165,8 @@ function buildNumericPlot(
       },
     ];
     for (const ref of refLines) {
-      if (isFiniteNum(ref.value) && ref.value <= xMaxVisible) {
+      const xMaxToScale = hasOverflow ? edges[countLen - 1] : edges[countLen];
+      if (isFiniteNum(ref.value) && ref.value <= xMaxToScale) {
         shapes.push({
           type: 'line',
           x0: ref.value,
@@ -184,14 +182,14 @@ function buildNumericPlot(
 
   const layout = createPlotlyLayout({
     barmode: 'overlay',
-    showlegend: hasOverflow,
-    margin: { l: 44, r: 14, t: hasOverflow ? 28 : 12, b: 36 },
+    showlegend: false,
+    margin: { l: 44, r: 14, t: 12, b: 36 },
     xaxis: { title: { text: card.column } },
     yaxis: { title: { text: 'Rows' }, rangemode: 'tozero' },
     shapes,
   });
 
-  return { data: traces, layout, hasOverflow };
+  return { data: traces, layout, tailFrom: hasOverflow ? edges[countLen - 1] : null };
 }
 
 function buildCategoricalPlot(
@@ -202,37 +200,47 @@ function buildCategoricalPlot(
 
   // Reverse so the highest-count category sits at the top of the horizontal bar chart.
   const ordered = [...card.top].reverse();
-  const labels = ordered.map((item) => item.value);
-  const counts = ordered.map((item) => item.count);
-  const pcts = ordered.map((item) => item.pct);
-
-  const colors = ordered.map((item) =>
-    isStatistical && item.count < 30
-      ? theme.colors.warning
-      : theme.colors.chartPalette[1],
-  );
+  // Bars are placed by index: two long values may truncate to the same tick text.
+  const positions = ordered.map((_, idx) => idx);
+  const flagSmall = isStatistical && card.n_unique <= SMALL_N_MAX_UNIQUE;
+  const isSmall = (count: number) => flagSmall && count < SMALL_N;
 
   const data: Data[] = [
     {
       type: 'bar',
       orientation: 'h',
-      x: counts,
-      y: labels,
-      marker: { color: colors },
-      customdata: pcts,
-      text: ordered.map((item) => `${item.pct.toFixed(1)}%`),
+      x: ordered.map((item) => item.count),
+      y: positions,
+      marker: {
+        color: ordered.map((item) =>
+          isSmall(item.count) ? theme.colors.warning : theme.colors.chartPalette[1],
+        ),
+      },
+      customdata: ordered.map((item) => [item.value, item.pct]),
+      text: ordered.map(
+        (item) =>
+          `${item.pct.toFixed(1)}%${isSmall(item.count) ? ` · n=${item.count}` : ''}`,
+      ),
       textposition: 'outside',
       cliponaxis: false,
       hovertemplate:
-        '<b>%{y}</b><br>Rows: %{x:,}<br>Share: %{customdata:.1f}%<extra></extra>',
+        '<b>%{customdata[0]}</b><br>Rows: %{x:,}<br>Share: %{customdata[1]:.1f}%<extra></extra>',
     },
   ];
 
+  const maxCount = Math.max(...ordered.map((item) => item.count));
   const layout = createPlotlyLayout({
     showlegend: false,
-    margin: { l: 110, r: 44, t: 10, b: 34 },
-    xaxis: { title: { text: 'Row count' }, rangemode: 'tozero' },
-    yaxis: { type: 'category', automargin: true },
+    margin: { l: 110, r: 16, t: 10, b: 34 },
+    // Headroom keeps the outside labels inside the plot.
+    xaxis: { title: { text: 'Row count' }, range: [0, maxCount * 1.3] },
+    yaxis: {
+      tickmode: 'array',
+      tickvals: positions,
+      ticktext: ordered.map((item) => truncateLabel(item.value)),
+      automargin: true,
+      showgrid: false,
+    },
   });
 
   return { data, layout };
@@ -269,6 +277,41 @@ function buildDatePlot(
   });
 
   return { data, layout };
+}
+
+/** Mounts its chart only once it nears the viewport: a wide CSV has hundreds of cards. */
+function LazyChart({
+  data,
+  layout,
+  heightPx,
+}: {
+  data: Data[];
+  layout: Partial<Layout>;
+  heightPx: number;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(
+    () => typeof IntersectionObserver === 'undefined',
+  );
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || visible) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) setVisible(true);
+      },
+      { rootMargin: '400px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visible]);
+
+  return (
+    <div ref={ref} style={{ minHeight: `${heightPx}px` }}>
+      {visible && <PlotlyChart data={data} layout={layout} heightPx={heightPx} />}
+    </div>
+  );
 }
 
 export function ColumnCard({
@@ -331,8 +374,9 @@ export function ColumnCard({
 
             {card.role === 'categorical' && (
               <p className="mt-1 tabular-nums text-xs text-ink-muted">
-                {card.n_unique.toLocaleString()} unique values · showing top{' '}
-                {card.top.length}
+                {card.n_unique.toLocaleString()}{' '}
+                {card.n_unique === 1 ? 'unique value' : 'unique values'}
+                {card.n_unique > card.top.length ? ` · showing top ${card.top.length}` : ''}
               </p>
             )}
 
@@ -401,36 +445,40 @@ export function ColumnCard({
           </div>
         )}
 
-        {/* Statistical Lens mean/median legend on numeric cards */}
-        {card.role === 'numeric' && isStatistical && numericPlot && (
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
-            <span className="inline-flex items-center gap-1.5 tabular-nums font-medium text-signal">
-              <span
-                aria-hidden="true"
-                className="inline-block h-0.5 w-3.5 bg-signal"
-              />
-              Median {formatNumber(card.summary.median)}
-            </span>
-            <span className="inline-flex items-center gap-1.5 tabular-nums font-medium text-critical">
-              <span
-                aria-hidden="true"
-                className="inline-block w-3.5 border-t-2 border-dashed border-critical"
-              />
-              Mean {formatNumber(card.summary.mean)}
-            </span>
-            {numericPlot.hasOverflow && (
-              <span className="text-warning">
-                Amber bar = upper tail bucket
-              </span>
-            )}
-          </div>
-        )}
+        {/* Chart key: reference lines in the Statistical Lens, tail bucket in both */}
+        {card.role === 'numeric' &&
+          numericPlot &&
+          (isStatistical || numericPlot.tailFrom !== null) && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
+              {isStatistical && (
+                <>
+                  <span className="inline-flex items-center gap-1.5 tabular-nums font-medium text-signal">
+                    <span aria-hidden="true" className="inline-block h-0.5 w-3.5 bg-signal" />
+                    Median {formatNumber(card.summary.median)}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 tabular-nums font-medium text-critical">
+                    <span
+                      aria-hidden="true"
+                      className="inline-block w-3.5 border-t-2 border-dashed border-critical"
+                    />
+                    Mean {formatNumber(card.summary.mean)}
+                  </span>
+                </>
+              )}
+              {numericPlot.tailFrom !== null && (
+                <span className="tabular-nums text-warning">
+                  Amber bar = all values from {formatNumber(numericPlot.tailFrom)} up
+                  (not to scale)
+                </span>
+              )}
+            </div>
+          )}
 
         {/* Chart body */}
         <div className="min-w-0 overflow-hidden">
           {card.role === 'numeric' &&
             (numericPlot ? (
-              <PlotlyChart
+              <LazyChart
                 data={numericPlot.data}
                 layout={numericPlot.layout}
                 heightPx={220}
@@ -443,7 +491,7 @@ export function ColumnCard({
 
           {card.role === 'categorical' &&
             (categoricalPlot ? (
-              <PlotlyChart
+              <LazyChart
                 data={categoricalPlot.data}
                 layout={categoricalPlot.layout}
                 heightPx={catHeightPx}
@@ -456,7 +504,7 @@ export function ColumnCard({
 
           {card.role === 'date' &&
             (datePlot ? (
-              <PlotlyChart
+              <LazyChart
                 data={datePlot.data}
                 layout={datePlot.layout}
                 heightPx={220}

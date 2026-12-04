@@ -12,7 +12,10 @@ import { HeaderBar } from './components/HeaderBar';
 import { KpiStrip } from './components/KpiStrip';
 import { SqlDrawer } from './components/SqlDrawer';
 import { StatLabWorkbench } from './components/StatLab';
+import { toModuleError } from './components/StatLab/format';
+import type { ModuleErrorState } from './components/StatLab/types';
 import { useDashboardStore, type NavSection } from './state/lens';
+import { DEFAULT_DATASET } from './state/urlSync';
 
 type HealthResponse = components['schemas']['HealthResponse'];
 type Dataset = components['schemas']['Dataset'];
@@ -124,13 +127,19 @@ export default function App() {
 
   const [healthLabel, setHealthLabel] = useState<string>('Checking connection…');
   const [datasets, setDatasets] = useState<Dataset[]>([]);
-  const [filterOptions, setFilterOptions] =
+  // NovaCart is the only built-in dataset; every other id is an upload, which has
+  // an overview instead of the dashboard (the dashboard endpoints reject it).
+  const isUploadDataset = filters.dataset !== DEFAULT_DATASET;
+
+  const [filterOptionsData, setFilterOptionsData] =
     useState<FilterOptionsResponse | null>(null);
-  const [loadingOptions, setLoadingOptions] = useState<boolean>(true);
-  const [statLabOptions, setStatLabOptions] =
+  const [loadingFilterOptions, setLoadingFilterOptions] = useState<boolean>(true);
+
+  const [statLabOptionsData, setStatLabOptionsData] =
     useState<StatLabOptionsResponse | null>(null);
-  const [loadingStatLabOptions, setLoadingStatLabOptions] =
-    useState<boolean>(true);
+  const [statLabOptionsError, setStatLabOptionsError] =
+    useState<ModuleErrorState | null>(null);
+  const [statLabOptionsRetrySeq, setStatLabOptionsRetrySeq] = useState<number>(0);
 
   const [uploadModalOpen, setUploadModalOpen] = useState<boolean>(false);
 
@@ -139,6 +148,23 @@ export default function App() {
   const [overviewLoading, setOverviewLoading] = useState<boolean>(false);
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const [overviewRetrySeq, setOverviewRetrySeq] = useState<number>(0);
+
+  // Responses still in state from the previous dataset are never shown.
+  const filterOptions = isUploadDataset ? null : filterOptionsData;
+  const statLabOptions =
+    statLabOptionsData?.dataset === filters.dataset ? statLabOptionsData : null;
+  const overview =
+    isUploadDataset && overviewData?.dataset_id === filters.dataset
+      ? overviewData
+      : null;
+  const overviewDateCard = overview?.cards.find(
+    (c) => c.column === overview.date_column,
+  );
+  const dateBounds = isUploadDataset
+    ? overviewDateCard?.role === 'date'
+      ? { min: overviewDateCard.min, max: overviewDateCard.max }
+      : undefined
+    : { min: filterOptions?.date_min, max: filterOptions?.date_max };
 
   const [kpisData, setKpisData] = useState<KpisResponse | null>(null);
   const [kpisLoading, setKpisLoading] = useState<boolean>(true);
@@ -153,10 +179,8 @@ export default function App() {
   const [blindspotsLoading, setBlindspotsLoading] = useState<boolean>(true);
   const [blindspotsError, setBlindspotsError] = useState<string | null>(null);
 
-  const activeDatasetMeta = datasets.find((d) => d.id === filters.dataset);
-  const isUploadDataset = activeDatasetMeta
-    ? activeDatasetMeta.source === 'upload'
-    : filters.dataset !== 'novacart';
+  const activeDatasetName =
+    datasets.find((d) => d.id === filters.dataset)?.name ?? filters.dataset;
 
   const [sqlDrawerState, setSqlDrawerState] = useState<{
     open: boolean;
@@ -204,58 +228,56 @@ export default function App() {
     return () => controller.abort();
   }, [mocksEnabled]);
 
-  // Fetch filter options and Stat Lab vocabulary whenever active dataset changes.
+  // Fetch filter options for NovaCart (uploads have no segment filters).
   useEffect(() => {
+    if (isUploadDataset) return;
     const controller = new AbortController();
-    setLoadingOptions(true);
-    setLoadingStatLabOptions(true);
+    setLoadingFilterOptions(true);
 
     get<FilterOptionsResponse>('/api/dashboard/filter-options', {
       params: { dataset: filters.dataset },
       signal: controller.signal,
     })
       .then((res) => {
-        setFilterOptions(res);
-        setLoadingOptions(false);
+        setFilterOptionsData(res);
+        setLoadingFilterOptions(false);
       })
       .catch((err: unknown) => {
         if (isAbortError(err)) return;
-        setFilterOptions(null);
-        setLoadingOptions(false);
+        setFilterOptionsData(null);
+        setLoadingFilterOptions(false);
       });
+
+    return () => controller.abort();
+  }, [filters.dataset, isUploadDataset]);
+
+  // Fetch the Stat Lab vocabulary of the active dataset.
+  useEffect(() => {
+    const controller = new AbortController();
+    setStatLabOptionsError(null);
 
     get<StatLabOptionsResponse>(
       `/api/statlab/options/${encodeURIComponent(filters.dataset)}`,
       { signal: controller.signal },
     )
       .then((res) => {
-        setStatLabOptions(res);
-        setLoadingStatLabOptions(false);
+        setStatLabOptionsData(res);
       })
       .catch((err: unknown) => {
         if (isAbortError(err)) return;
-        setStatLabOptions(null);
-        setLoadingStatLabOptions(false);
+        setStatLabOptionsData(null);
+        setStatLabOptionsError(toModuleError(err));
       });
 
     return () => controller.abort();
-  }, [filters.dataset]);
+  }, [filters.dataset, statLabOptionsRetrySeq]);
 
-  // Fetch uploaded dataset overview whenever an upload is active or lens changes.
+  // Fetch the overview of an uploaded dataset; the lens decides whether it has checks.
   useEffect(() => {
-    if (!isUploadDataset) {
-      setOverviewData(null);
-      setOverviewLoading(false);
-      setOverviewError(null);
-      return;
-    }
-
+    if (!isUploadDataset) return;
     const controller = new AbortController();
     setOverviewLoading(true);
     setOverviewError(null);
-    setOverviewData((prev) =>
-      prev && prev.dataset_id === filters.dataset ? prev : null,
-    );
 
     post<DatasetOverviewResponse, DatasetOverviewRequest>(
       `/api/datasets/${encodeURIComponent(filters.dataset)}/overview`,
@@ -281,14 +303,9 @@ export default function App() {
   useEffect(() => {
     if (isUploadDataset) {
       setKpisData(null);
-      setKpisLoading(false);
+      setKpisLoading(true);
       setKpisError(null);
-      setChartsState({
-        trend: { data: null, loading: false, error: null },
-        channel: { data: null, loading: false, error: null },
-        campaigns: { data: null, loading: false, error: null },
-        aov: { data: null, loading: false, error: null },
-      });
+      setChartsState(createInitialChartsState());
       return;
     }
 
@@ -347,7 +364,7 @@ export default function App() {
   useEffect(() => {
     if (isUploadDataset) {
       setBlindspotsData(null);
-      setBlindspotsLoading(false);
+      setBlindspotsLoading(true);
       setBlindspotsError(null);
       return;
     }
@@ -416,23 +433,18 @@ export default function App() {
           // Keep optimistic dataset entry if background refresh fails.
         });
       setDataset(res.dataset_id);
-      if (activeNav === 'data') {
-        setActiveNav('dashboard');
-      }
+      setActiveNav('dashboard');
     },
-    [activeNav, setActiveNav, setDataset],
+    [setActiveNav, setDataset],
   );
 
   const allBlindspots = blindspotsData?.blindspots ?? [];
   const kpiBlindspots = allBlindspots.filter((b) => b.target === 'kpi');
   const navBadgeCount = isUploadDataset
-    ? (overviewData?.checks?.length ?? 0)
+    ? (overview?.checks?.length ?? 0)
     : allBlindspots.length;
   const auditSqlDisabled = isUploadDataset
-    ? overviewLoading ||
-      Boolean(overviewError) ||
-      !overviewData ||
-      overviewData.sql.length === 0
+    ? overviewLoading || !overview || overview.sql.length === 0
     : blindspotsLoading ||
       Boolean(blindspotsError) ||
       !blindspotsData ||
@@ -510,8 +522,8 @@ export default function App() {
               onClick={() =>
                 isUploadDataset
                   ? handleInspectSql(
-                      `Dataset Overview · ${overviewData?.table ?? filters.dataset}`,
-                      overviewData?.sql ?? [],
+                      `Dataset Overview · ${overview?.table ?? filters.dataset}`,
+                      overview?.sql ?? [],
                     )
                   : handleInspectSql('Blindspot Auditor', blindspotsData?.sql ?? [])
               }
@@ -522,7 +534,7 @@ export default function App() {
               </span>
               <span className="tabular-nums rounded-sm bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
                 {isUploadDataset
-                  ? (overviewData?.sql.length ?? 0)
+                  ? (overview?.sql.length ?? 0)
                   : (blindspotsData?.sql.length ?? 0)}
               </span>
             </button>
@@ -551,7 +563,8 @@ export default function App() {
           datasets={datasets}
           filterOptions={filterOptions}
           statLabOptions={statLabOptions}
-          isLoadingOptions={loadingOptions}
+          dateBounds={dateBounds}
+          isLoadingOptions={!isUploadDataset && loadingFilterOptions}
           onOpenUpload={() => setUploadModalOpen(true)}
         />
 
@@ -563,11 +576,12 @@ export default function App() {
             <div className="mx-auto max-w-[1440px] space-y-6">
               {isUploadDataset ? (
                 <DatasetOverview
-                  datasetName={activeDatasetMeta?.name ?? filters.dataset}
-                  overview={overviewData}
+                  datasetName={activeDatasetName}
+                  overview={overview}
                   loading={overviewLoading}
                   error={overviewError}
                   onRetry={() => setOverviewRetrySeq((n) => n + 1)}
+                  onLeave={() => setDataset(DEFAULT_DATASET)}
                   onInspectSql={handleInspectSql}
                   onInvestigate={openStatLabWithPreset}
                 />
@@ -605,9 +619,11 @@ export default function App() {
                 preset={statLabPreset}
                 filters={filters}
                 filterOptions={filterOptions}
-                statLabOptions={statLabOptions}
-                loadingOptions={loadingStatLabOptions}
-                overviewData={overviewData}
+                options={statLabOptions}
+                optionsError={statLabOptionsError}
+                onRetryOptions={() => setStatLabOptionsRetrySeq((n) => n + 1)}
+                overview={overview}
+                overviewError={isUploadDataset ? overviewError : null}
                 onClearPreset={clearStatLabPreset}
                 onInspectSql={handleInspectSql}
               />
@@ -621,7 +637,7 @@ export default function App() {
                   Registered Datasets
                 </h2>
                 <p className="mt-1 text-xs text-ink-muted">
-                  Switch active dataset or upload a custom CSV in the BYO CSV slot.
+                  Switch the active dataset or upload your own CSV.
                 </p>
 
                 <div className="mt-4 grid grid-cols-1 gap-grid-gap md:grid-cols-2">

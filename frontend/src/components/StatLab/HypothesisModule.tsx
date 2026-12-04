@@ -20,10 +20,6 @@ import { InterpretationCard } from './InterpretationCard';
 import { ModuleErrorBanner } from './ModuleErrorBanner';
 import {
   ALPHA_OPTIONS,
-  formatGroupByLabel,
-  getDefaultGroupPair,
-  getGroupChoices,
-  getMetricUnit,
   narrowHypothesisResult,
   type BinaryHypothesisResult,
   type ContinuousHypothesisResult,
@@ -40,13 +36,26 @@ import {
   type StatLabOptionsResponse,
   type StatLabPreset,
 } from './types';
+import {
+  getDefaultGroupPair,
+  getGroupChoices,
+  groupByLabel,
+  isNovaCart,
+  metricUnit,
+  pickDefault,
+  presetRequest,
+  unitText,
+  type HypothesisMetric,
+} from './vocabulary';
 
 export interface HypothesisModuleProps {
   filters: Filters;
   filterOptions: FilterOptionsResponse | null;
-  options: StatLabOptionsResponse | null;
-  loadingOptions?: boolean;
-  overviewData?: DatasetOverviewResponse | null;
+  /** Vocabulary of the active dataset; the workbench remounts on dataset change. */
+  options: StatLabOptionsResponse;
+  /** Uploads only: the group values offered by the form come from its cards. */
+  overview: DatasetOverviewResponse | null;
+  overviewError: string | null;
   preset: StatLabPreset | null;
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
 }
@@ -203,9 +212,13 @@ function buildBootstrapHistogram(
 function BinaryResultView({
   result,
   charts,
+  rateLabel,
+  countLabel,
 }: {
   result: BinaryHypothesisResult;
   charts: HypothesisChartsPayload;
+  rateLabel: string;
+  countLabel: string;
 }) {
   const groups = useMemo(
     () => result.groups ?? charts.group_rates ?? [],
@@ -248,10 +261,10 @@ function BinaryResultView({
       showlegend: false,
       margin: { l: 48, r: 16, t: 18, b: 40 },
       xaxis: { title: { text: 'Group' }, type: 'category' },
-      yaxis: { title: { text: 'Conversion Rate (%)' }, rangemode: 'tozero' },
+      yaxis: { title: { text: rateLabel }, rangemode: 'tozero' },
     };
     return { data, layout };
-  }, [groups]);
+  }, [groups, rateLabel]);
 
   const bootstrapPlot = useMemo(
     () =>
@@ -367,7 +380,7 @@ function BinaryResultView({
           <thead className="border-b border-border bg-surface-subtle text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
             <tr>
               <th className="px-4 py-2.5">Group</th>
-              <th className="px-4 py-2.5 text-right">Sessions (n)</th>
+              <th className="px-4 py-2.5 text-right">{countLabel}</th>
               <th className="px-4 py-2.5 text-right">Successes</th>
               <th className="px-4 py-2.5 text-right">Rate</th>
               <th className="px-4 py-2.5 text-right">{ciLevel} Wilson CI</th>
@@ -402,12 +415,14 @@ function ContinuousResultView({
   result,
   charts,
   metric,
+  dataset,
 }: {
   result: ContinuousHypothesisResult;
   charts: HypothesisChartsPayload;
   metric: string;
+  dataset: string;
 }) {
-  const unit = getMetricUnit(metric);
+  const unit = metricUnit(dataset, metric);
   const groups = useMemo(
     () => result.groups ?? charts.group_summaries ?? [],
     [result.groups, charts.group_summaries],
@@ -431,8 +446,7 @@ function ContinuousResultView({
     return formatMetricValue(result.mde, unit);
   };
 
-  const unitLabel =
-    unit === 'usd' ? 'USD' : unit === 'number' ? 'units' : unit;
+  const unitLabel = unitText(unit) || metric;
 
   const groupPlot = useMemo(() => {
     const plottable = groups
@@ -954,61 +968,80 @@ function MultiGroupResultView({
   );
 }
 
+function asGroupPair(value: unknown): [string, string] | null {
+  if (!Array.isArray(value) || value.length !== 2) return null;
+  const [a, b]: unknown[] = value;
+  return typeof a === 'string' && typeof b === 'string' ? [a, b] : null;
+}
+
+function firstGroupBy(
+  options: StatLabOptionsResponse,
+  metric: HypothesisMetric | undefined,
+): string {
+  const compatible = options.hypothesis.group_by.filter(
+    (g) => !metric || g.grains.includes(metric.grain),
+  );
+  return pickDefault(
+    options.dataset,
+    compatible.map((g) => g.name),
+    'month',
+  );
+}
+
 export function HypothesisModule({
   filters,
   filterOptions,
   options,
-  loadingOptions = false,
-  overviewData = null,
+  overview,
+  overviewError,
   preset,
   onInspectSql,
 }: HypothesisModuleProps) {
-  const [metric, setMetric] = useState<string>('converted');
-  const [groupBy, setGroupBy] = useState<string>('month');
+  const dataset = options.dataset;
+  const metricOptions = options.hypothesis.metrics;
+  const groupByOptions = options.hypothesis.group_by;
+
+  const [metric, setMetric] = useState<string>(() =>
+    pickDefault(
+      dataset,
+      metricOptions.map((m) => m.name),
+      'converted',
+    ),
+  );
+  const [groupBy, setGroupBy] = useState<string>(() =>
+    firstGroupBy(
+      options,
+      metricOptions.find((m) => m.name === metric),
+    ),
+  );
   const [compareMode, setCompareMode] = useState<CompareMode>('two');
-  const [groupA, setGroupA] = useState<string>('2026-10');
-  const [groupB, setGroupB] = useState<string>('2026-11');
+  // null = follow the default pair for the current group-by (it can arrive late:
+  // an upload's group values come with its overview).
+  const [pickedPair, setPickedPair] = useState<[string, string] | null>(null);
   const [alpha, setAlpha] = useState<number>(0.05);
 
   const [response, setResponse] = useState<HypothesisResponse | null>(null);
-  const [runMetric, setRunMetric] = useState<string>('converted');
+  const [runMetric, setRunMetric] = useState<string>(metric);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<ModuleErrorState | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
-  const filterOptionsRef = useRef<FilterOptionsResponse | null>(filterOptions);
-  filterOptionsRef.current = filterOptions;
-  const overviewRef = useRef<DatasetOverviewResponse | null>(overviewData);
-  overviewRef.current = overviewData;
-  const lastDatasetRef = useRef<string>(filters.dataset);
-  const appliedPresetRef = useRef<StatLabPreset | null>(null);
 
-  const metricOptions = useMemo(
-    () => options?.hypothesis.metrics ?? [],
-    [options],
-  );
-  const groupByOptions = useMemo(
-    () => options?.hypothesis.group_by ?? [],
-    [options],
-  );
-
-  const activeMetricMeta = useMemo(
-    () => metricOptions.find((m) => m.name === metric) ?? metricOptions[0] ?? null,
-    [metricOptions, metric],
-  );
+  const activeMetricMeta = metricOptions.find((m) => m.name === metric) ?? null;
   const binaryMetric = activeMetricMeta?.kind === 'binary';
-  const activeGrain = activeMetricMeta?.grain ?? 'row';
+  const mode: CompareMode = binaryMetric ? compareMode : 'two';
 
-  const baseChoices = useMemo(
-    () => getGroupChoices(groupBy, filterOptions, overviewData, filters.dataset),
-    [groupBy, filterOptions, overviewData, filters.dataset],
+  const groupSource = useMemo(
+    () => ({ dataset, filters, filterOptions, overview }),
+    [dataset, filters, filterOptions, overview],
   );
+  const [groupA, groupB] = pickedPair ?? getDefaultGroupPair(groupBy, groupSource);
   const groupChoices = useMemo(() => {
-    const merged = [...baseChoices];
+    const merged = getGroupChoices(groupBy, groupSource);
     if (groupA && !merged.includes(groupA)) merged.unshift(groupA);
     if (groupB && !merged.includes(groupB)) merged.push(groupB);
     return merged;
-  }, [baseChoices, groupA, groupB]);
+  }, [groupBy, groupSource, groupA, groupB]);
 
   const alphaOptions = useMemo(() => {
     const exists = ALPHA_OPTIONS.some((opt) => Math.abs(opt.value - alpha) < 1e-9);
@@ -1050,243 +1083,71 @@ export function HypothesisModule({
     return () => abortRef.current?.abort();
   }, []);
 
-  // Reset form selections when dataset changes or options arrive for a new dataset.
+  // Mirror a blindspot or overview-check preset in the form and run it as sent
+  // (StrictMode-safe).
   useEffect(() => {
-    const datasetChanged = lastDatasetRef.current !== filters.dataset;
-    if (datasetChanged) {
-      lastDatasetRef.current = filters.dataset;
-      abortRef.current?.abort();
-      setResponse(null);
-      setError(null);
-      setLoading(false);
-      appliedPresetRef.current = null;
-    }
-
-    if (preset && preset.module === 'hypothesis') return;
-    if (!options || options.dataset !== filters.dataset) return;
-
-    const validMetrics = options.hypothesis.metrics;
-    const validGroups = options.hypothesis.group_by;
-
-    const metricStillValid = validMetrics.some((m) => m.name === metric);
-    const nextMetricObj = metricStillValid
-      ? validMetrics.find((m) => m.name === metric)!
-      : (validMetrics[0] ?? null);
-
-    const nextMetric = nextMetricObj?.name ?? '';
-    const nextGrain = nextMetricObj?.grain ?? 'row';
-    const compatibleGroups = validGroups.filter((g) =>
-      g.grains.includes(nextGrain),
-    );
-    const groupStillValid = compatibleGroups.some((g) => g.name === groupBy);
-    const nextGroupBy = groupStillValid
-      ? groupBy
-      : (compatibleGroups[0]?.name ?? validGroups[0]?.name ?? '');
-
-    if (!metricStillValid || datasetChanged) {
-      setMetric(nextMetric);
-      if (nextMetricObj?.kind !== 'binary') {
-        setCompareMode('two');
-      }
-    }
-    if (!groupStillValid || datasetChanged) {
-      setGroupBy(nextGroupBy);
-    }
-
-    const matchingOverview =
-      overviewData && overviewData.dataset_id === filters.dataset
-        ? overviewData
-        : null;
-    if (
-      nextGroupBy &&
-      (!groupStillValid ||
-        datasetChanged ||
-        !groupA ||
-        !groupB ||
-        (filters.dataset !== 'novacart' && matchingOverview && groupA === groupB))
-    ) {
-      const [a, b] = getDefaultGroupPair(
-        nextGroupBy,
-        filterOptionsRef.current,
-        matchingOverview,
-        filters.dataset,
-      );
-      setGroupA(a);
-      setGroupB(b);
-    }
-  }, [
-    filters.dataset,
-    options,
-    overviewData,
-    preset,
-    metric,
-    groupBy,
-    groupA,
-    groupB,
-  ]);
-
-  // Apply blindspot or overview check preset once per preset object and run immediately.
-  useEffect(() => {
-    if (!preset || preset.module !== 'hypothesis') {
-      appliedPresetRef.current = null;
-      return;
-    }
-    if (appliedPresetRef.current === preset) return;
+    if (!preset) return;
 
     const p = preset.params;
-    const targetDataset = preset.filters.dataset || 'novacart';
-    const nextMetric =
-      typeof p.metric === 'string' && p.metric.length > 0 ? p.metric : 'converted';
-    const nextGroupBy =
-      typeof p.group_by === 'string' && p.group_by.length > 0 ? p.group_by : 'month';
-    const nextAlpha =
-      typeof p.alpha === 'number' && p.alpha > 0 && p.alpha < 1 ? p.alpha : 0.05;
+    if (typeof p.metric === 'string') setMetric(p.metric);
+    if (typeof p.group_by === 'string') setGroupBy(p.group_by);
+    const pair = asGroupPair(p.groups);
+    setPickedPair(pair);
+    setCompareMode(pair ? 'two' : 'all');
+    setAlpha(typeof p.alpha === 'number' ? p.alpha : 0.05);
 
-    const rawGroups = Array.isArray(p.groups)
-      ? p.groups.filter((g): g is string => typeof g === 'string' && g.length > 0)
-      : [];
-
-    const matchedMetricOpt =
-      options && options.dataset === targetDataset
-        ? options.hypothesis.metrics.find((m) => m.name === nextMetric)
-        : undefined;
-    const isBinary = matchedMetricOpt
-      ? matchedMetricOpt.kind === 'binary'
-      : nextMetric === 'converted';
-
-    const hasTwoGroups = rawGroups.length === 2;
-    const nextMode: CompareMode = !hasTwoGroups && isBinary ? 'all' : 'two';
-
-    // For uploaded datasets with a continuous preset that omits `groups`,
-    // wait until `overviewData` (or options) loads so we have valid group choices.
-    if (
-      nextMode === 'two' &&
-      !hasTwoGroups &&
-      targetDataset !== 'novacart' &&
-      (!overviewData || overviewData.dataset_id !== targetDataset)
-    ) {
-      setMetric(nextMetric);
-      setGroupBy(nextGroupBy);
-      setCompareMode(nextMode);
-      setAlpha(nextAlpha);
-      return;
-    }
-
-    const matchingOverview =
-      overviewData && overviewData.dataset_id === targetDataset
-        ? overviewData
-        : overviewRef.current;
-    const fallbackPair = getDefaultGroupPair(
-      nextGroupBy,
-      filterOptionsRef.current,
-      matchingOverview,
-      targetDataset,
-    );
-    const nextGroupA = hasTwoGroups ? rawGroups[0] : fallbackPair[0];
-    const nextGroupB = hasTwoGroups ? rawGroups[1] : fallbackPair[1];
-
-    setMetric(nextMetric);
-    setGroupBy(nextGroupBy);
-    setCompareMode(nextMode);
-    setGroupA(nextGroupA);
-    setGroupB(nextGroupB);
-    setAlpha(nextAlpha);
-
-    appliedPresetRef.current = preset;
-
-    const req: HypothesisRequest = {
-      filters: preset.filters,
-      metric: nextMetric,
-      group_by: nextGroupBy,
-      alpha: nextAlpha,
-      ...(nextMode === 'two' ? { groups: [nextGroupA, nextGroupB] } : {}),
-    };
-    const controller = executeRun(req);
+    const controller = executeRun(presetRequest<HypothesisRequest>(preset));
     return () => {
       controller.abort();
       if (abortRef.current === controller) {
         abortRef.current = null;
         setLoading(false);
       }
-      if (appliedPresetRef.current === preset) {
-        appliedPresetRef.current = null;
-      }
     };
-  }, [preset, options, overviewData, executeRun]);
+  }, [preset, executeRun]);
 
   const handleMetricChange = (nextMetric: string) => {
     setMetric(nextMetric);
-    const nextMetricOpt = metricOptions.find((m) => m.name === nextMetric);
-    const nextIsBinary = nextMetricOpt?.kind === 'binary';
-    const nextGrain = nextMetricOpt?.grain ?? 'row';
-
-    if (!nextIsBinary && compareMode === 'all') {
-      setCompareMode('two');
-    }
-
-    const currentGroupOpt = groupByOptions.find((g) => g.name === groupBy);
-    if (currentGroupOpt && !currentGroupOpt.grains.includes(nextGrain)) {
-      const firstValid = groupByOptions.find((g) =>
-        g.grains.includes(nextGrain),
-      );
-      const nextGroupBy = firstValid?.name ?? groupByOptions[0]?.name ?? '';
-      setGroupBy(nextGroupBy);
-      const [a, b] = getDefaultGroupPair(
-        nextGroupBy,
-        filterOptions,
-        overviewData,
-        filters.dataset,
-      );
-      setGroupA(a);
-      setGroupB(b);
+    const next = metricOptions.find((m) => m.name === nextMetric);
+    if (next?.kind !== 'binary') setCompareMode('two');
+    const current = groupByOptions.find((g) => g.name === groupBy);
+    if (next && current && !current.grains.includes(next.grain)) {
+      setGroupBy(firstGroupBy(options, next));
+      setPickedPair(null);
     }
   };
 
   const handleGroupByChange = (nextGroupBy: string) => {
     setGroupBy(nextGroupBy);
-    const [a, b] = getDefaultGroupPair(
-      nextGroupBy,
-      filterOptions,
-      overviewData,
-      filters.dataset,
-    );
-    setGroupA(a);
-    setGroupB(b);
+    setPickedPair(null);
   };
 
   const hasValidVocabulary =
     metricOptions.length > 0 && groupByOptions.length > 0;
-  const sameGroupSelected =
-    compareMode === 'two' && (groupA === groupB || !groupA || !groupB);
+  const awaitingGroups =
+    mode === 'two' && !isNovaCart(dataset) && !overview && !overviewError;
+  const sameGroupSelected = mode === 'two' && Boolean(groupA) && groupA === groupB;
+  const missingGroups = mode === 'two' && (!groupA || !groupB);
 
   const handleSubmit = () => {
-    if (!hasValidVocabulary) {
-      setError({
-        code: 'insufficient_data',
-        message:
-          'Hypothesis testing requires at least one numeric metric and one categorical or date grouping column.',
-      });
-      return;
-    }
-    if (sameGroupSelected) {
+    if (sameGroupSelected || missingGroups) {
       setError({
         code: 'bad_filter',
         message: 'Choose two different groups for Group A and Group B.',
       });
       return;
     }
-    const req: HypothesisRequest = {
+    executeRun({
       filters,
       metric,
       group_by: groupBy,
       alpha,
-      ...(compareMode === 'two' ? { groups: [groupA, groupB] } : {}),
-    };
-    executeRun(req);
+      ...(mode === 'two' ? { groups: [groupA, groupB] } : {}),
+    });
   };
 
   const activeMetricHint = activeMetricMeta
-    ? `${activeMetricMeta.kind === 'binary' ? 'Binary' : 'Continuous'} · per ${activeMetricMeta.grain}`
+    ? `${binaryMetric ? 'Binary' : 'Continuous'} · per ${activeMetricMeta.grain}`
     : undefined;
   const narrowed = response ? narrowHypothesisResult(response.result) : null;
   const charts = (response?.charts ?? {}) as HypothesisChartsPayload;
@@ -1301,7 +1162,7 @@ export function HypothesisModule({
         }}
         className="rounded-lg border border-border bg-surface p-5 shadow-card"
       >
-        {!loadingOptions && options && !hasValidVocabulary ? (
+        {!hasValidVocabulary ? (
           <div className="rounded-md border border-dashed border-border-strong bg-surface-subtle p-4 text-xs text-ink-muted">
             Hypothesis testing requires at least one numeric metric and one grouping
             column (categorical with 2–50 values or a date column).
@@ -1326,7 +1187,7 @@ export function HypothesisModule({
                 id="hypothesis-metric"
                 data-testid="hypothesis-metric"
                 value={metric}
-                disabled={loadingOptions || metricOptions.length === 0}
+                
                 onChange={(e) => handleMetricChange(e.target.value)}
                 className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
               >
@@ -1349,13 +1210,15 @@ export function HypothesisModule({
                 id="hypothesis-group-by"
                 data-testid="hypothesis-group-by"
                 value={groupBy}
-                disabled={loadingOptions || groupByOptions.length === 0}
+                
                 onChange={(e) => handleGroupByChange(e.target.value)}
                 className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
               >
                 {groupByOptions.map((opt) => {
-                  const disabled = !opt.grains.includes(activeGrain);
-                  const label = formatGroupByLabel(opt.name);
+                  const disabled =
+                    activeMetricMeta !== null &&
+                    !opt.grains.includes(activeMetricMeta.grain);
+                  const label = groupByLabel(dataset, opt.name);
                   return (
                     <option key={opt.name} value={opt.name} disabled={disabled}>
                       {disabled
@@ -1374,11 +1237,11 @@ export function HypothesisModule({
               <div className="mt-1.5 inline-flex rounded-md border border-border bg-surface-subtle p-0.5">
                 <button
                   type="button"
-                  aria-pressed={compareMode === 'two'}
+                  aria-pressed={mode === 'two'}
                   data-testid="hypothesis-mode-two"
                   onClick={() => setCompareMode('two')}
                   className={`rounded-sm px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                    compareMode === 'two'
+                    mode === 'two'
                       ? 'bg-accent text-surface shadow-card'
                       : 'text-ink-secondary hover:text-ink'
                   }`}
@@ -1387,7 +1250,7 @@ export function HypothesisModule({
                 </button>
                 <button
                   type="button"
-                  aria-pressed={compareMode === 'all'}
+                  aria-pressed={mode === 'all'}
                   data-testid="hypothesis-mode-all"
                   disabled={!binaryMetric}
                   title={
@@ -1397,7 +1260,7 @@ export function HypothesisModule({
                   }
                   onClick={() => setCompareMode('all')}
                   className={`rounded-sm px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-45 ${
-                    compareMode === 'all'
+                    mode === 'all'
                       ? 'bg-accent text-surface shadow-card'
                       : 'text-ink-secondary hover:text-ink'
                   }`}
@@ -1407,7 +1270,7 @@ export function HypothesisModule({
               </div>
             </div>
 
-            {compareMode === 'two' && (
+            {mode === 'two' && (
               <>
                 <div className="min-w-[140px]">
                   <label
@@ -1421,7 +1284,7 @@ export function HypothesisModule({
                     data-testid="hypothesis-group-a"
                     value={groupA}
                     disabled={groupChoices.length === 0}
-                    onChange={(e) => setGroupA(e.target.value)}
+                    onChange={(e) => setPickedPair([e.target.value, groupB])}
                     className={`mt-1.5 w-full rounded-md border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                       sameGroupSelected ? 'border-critical' : 'border-border'
                     }`}
@@ -1446,7 +1309,7 @@ export function HypothesisModule({
                     data-testid="hypothesis-group-b"
                     value={groupB}
                     disabled={groupChoices.length === 0}
-                    onChange={(e) => setGroupB(e.target.value)}
+                    onChange={(e) => setPickedPair([groupA, e.target.value])}
                     className={`mt-1.5 w-full rounded-md border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                       sameGroupSelected ? 'border-critical' : 'border-border'
                     }`}
@@ -1486,7 +1349,7 @@ export function HypothesisModule({
             <button
               type="submit"
               data-testid="hypothesis-run"
-              disabled={loading || loadingOptions || !hasValidVocabulary || sameGroupSelected}
+              disabled={loading || sameGroupSelected || missingGroups}
               className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-xs font-semibold text-surface shadow-card transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
             >
               {loading ? 'Running…' : 'Run Test'}
@@ -1494,13 +1357,26 @@ export function HypothesisModule({
           </div>
         )}
 
-        {hasValidVocabulary && sameGroupSelected && groupChoices.length > 0 && (
+        {hasValidVocabulary && sameGroupSelected && (
           <p
             role="alert"
             data-testid="hypothesis-same-group-warning"
             className="mt-2.5 text-xs font-medium text-critical"
           >
             Group A and Group B must be different to run a two-group comparison.
+          </p>
+        )}
+
+        {hasValidVocabulary && awaitingGroups && (
+          <p className="mt-2.5 text-[11px] text-ink-muted" aria-live="polite">
+            Loading group values from the dataset overview…
+          </p>
+        )}
+
+        {hasValidVocabulary && missingGroups && overviewError && (
+          <p role="alert" className="mt-2.5 text-xs font-medium text-critical">
+            Group values are unavailable because the dataset overview failed:{' '}
+            {overviewError}
           </p>
         )}
 
@@ -1616,7 +1492,16 @@ export function HypothesisModule({
           />
 
           {narrowed.test === 'two_proportion_z' && (
-            <BinaryResultView result={narrowed} charts={charts} />
+            <BinaryResultView
+              result={narrowed}
+              charts={charts}
+              rateLabel={
+                isNovaCart(dataset)
+                  ? 'Conversion Rate (%)'
+                  : `Rate of ${runMetric} = 1 (%)`
+              }
+              countLabel={isNovaCart(dataset) ? 'Sessions (n)' : 'Rows (n)'}
+            />
           )}
 
           {(narrowed.test === 'welch_t' || narrowed.test === 'mann_whitney_u') && (
@@ -1624,6 +1509,7 @@ export function HypothesisModule({
               result={narrowed}
               charts={charts}
               metric={runMetric}
+              dataset={dataset}
             />
           )}
 

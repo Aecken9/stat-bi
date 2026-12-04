@@ -15,8 +15,6 @@ import {
 import { InterpretationCard } from './InterpretationCard';
 import { ModuleErrorBanner } from './ModuleErrorBanner';
 import {
-  formatOutcomeLabel,
-  formatPredictorLabel,
   type Coef,
   type Filters,
   type ModuleErrorState,
@@ -27,35 +25,67 @@ import {
   type StatLabOptionsResponse,
   type StatLabPreset,
 } from './types';
+import {
+  isNovaCart,
+  outcomeLabel,
+  predictorLabel,
+  presetRequest,
+} from './vocabulary';
 
 export interface RegressionModuleProps {
   filters: Filters;
-  options: StatLabOptionsResponse | null;
-  loadingOptions?: boolean;
+  /** Vocabulary of the active dataset; the workbench remounts on dataset change. */
+  options: StatLabOptionsResponse;
   preset: StatLabPreset | null;
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
 }
 
 const VIF_WARN_THRESHOLD = 5;
 
-function parseStringList(value: unknown, fallback: string[]): string[] {
-  if (!Array.isArray(value)) return fallback;
-  const cleaned = value.filter(
-    (entry): entry is string => typeof entry === 'string' && entry.length > 0,
-  );
-  return cleaned.length > 0 ? Array.from(new Set(cleaned)) : fallback;
+function asStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((entry): entry is string => typeof entry === 'string');
+}
+
+/** Predictors or controls that can sit beside `outcome` (same grain, not itself). */
+function compatibleFeatures(
+  options: StatLabOptionsResponse,
+  outcome: string,
+): string[] {
+  const grain = options.regression.outcomes.find((o) => o.name === outcome)?.grain;
+  return options.regression.predictors
+    .filter((f) => f.name !== outcome && (!grain || f.grains.includes(grain)))
+    .map((f) => f.name);
+}
+
+function defaultForm(options: StatLabOptionsResponse) {
+  const outcomes = options.regression.outcomes.map((o) => o.name);
+  if (isNovaCart(options.dataset) && outcomes.includes('net_margin')) {
+    return {
+      outcome: 'net_margin',
+      predictors: ['promo'],
+      controls: ['tenure_days', 'tier'],
+    };
+  }
+  const outcome = outcomes[0] ?? '';
+  return {
+    outcome,
+    predictors: compatibleFeatures(options, outcome).slice(0, 1),
+    controls: [] as string[],
+  };
 }
 
 export function RegressionModule({
   filters,
   options,
-  loadingOptions = false,
   preset,
   onInspectSql,
 }: RegressionModuleProps) {
-  const [outcome, setOutcome] = useState<string>('net_margin');
-  const [predictors, setPredictors] = useState<string[]>(['promo']);
-  const [controls, setControls] = useState<string[]>(['tenure_days', 'tier']);
+  const dataset = options.dataset;
+  const [initialForm] = useState(() => defaultForm(options));
+  const [outcome, setOutcome] = useState<string>(initialForm.outcome);
+  const [predictors, setPredictors] = useState<string[]>(initialForm.predictors);
+  const [controls, setControls] = useState<string[]>(initialForm.controls);
   const [includeIntercept, setIncludeIntercept] = useState<boolean>(false);
 
   const [response, setResponse] = useState<RegressionResponse | null>(null);
@@ -64,27 +94,14 @@ export function RegressionModule({
   const [error, setError] = useState<ModuleErrorState | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
-  const lastDatasetRef = useRef<string>(filters.dataset);
-  const optionsRef = useRef<StatLabOptionsResponse | null>(options);
-  optionsRef.current = options;
 
-  const outcomeOptions = useMemo(
-    () => options?.regression.outcomes ?? [],
-    [options],
-  );
-  const allPredictorOptions = useMemo(
-    () => options?.regression.predictors ?? [],
-    [options],
-  );
-  const activeOutcomeMeta = useMemo(
-    () => outcomeOptions.find((o) => o.name === outcome) ?? outcomeOptions[0] ?? null,
-    [outcomeOptions, outcome],
-  );
+  const outcomeOptions = options.regression.outcomes;
+  const activeOutcomeMeta = outcomeOptions.find((o) => o.name === outcome) ?? null;
   const family: 'ols' | 'logit' = activeOutcomeMeta?.family ?? 'ols';
   const activeGrain = activeOutcomeMeta?.grain ?? 'row';
   const featureOptions = useMemo(
-    () => allPredictorOptions.filter((feat) => feat.name !== outcome),
-    [allPredictorOptions, outcome],
+    () => options.regression.predictors.filter((feat) => feat.name !== outcome),
+    [options, outcome],
   );
 
   const executeRun = useCallback((payload: RegressionRequest) => {
@@ -120,70 +137,16 @@ export function RegressionModule({
     return () => abortRef.current?.abort();
   }, []);
 
+  // Mirror a preset in the form and run it as sent (StrictMode-safe).
   useEffect(() => {
-    const datasetChanged = lastDatasetRef.current !== filters.dataset;
-    if (datasetChanged) {
-      lastDatasetRef.current = filters.dataset;
-      abortRef.current?.abort();
-      setResponse(null);
-      setError(null);
-      setLoading(false);
-    }
-
-    if (preset && preset.module === 'regression') return;
-    if (!options || options.dataset !== filters.dataset) return;
-
-    const validOutcomes = options.regression.outcomes;
-    const outcomeStillValid = validOutcomes.some((o) => o.name === outcome);
-    if (outcomeStillValid && !datasetChanged) return;
-
-    if (filters.dataset === 'novacart') {
-      setOutcome('net_margin');
-      setPredictors(['promo']);
-      setControls(['tenure_days', 'tier']);
-      return;
-    }
-
-    const firstOutcome = validOutcomes[0];
-    const nextOutcome = firstOutcome?.name ?? '';
-    const nextGrain = firstOutcome?.grain ?? 'row';
-    const compatible = options.regression.predictors.filter(
-      (p) => p.name !== nextOutcome && p.grains.includes(nextGrain),
-    );
-    setOutcome(nextOutcome);
-    setPredictors(compatible[0] ? [compatible[0].name] : []);
-    setControls([]);
-  }, [filters.dataset, options, preset, outcome]);
-
-  useEffect(() => {
-    if (!preset || preset.module !== 'regression') return;
+    if (!preset) return;
 
     const p = preset.params;
-    const nextOutcome =
-      typeof p.outcome === 'string' && p.outcome.length > 0
-        ? p.outcome
-        : 'net_margin';
-    const matchedOutcome = optionsRef.current?.regression.outcomes.find(
-      (o) => o.name === nextOutcome,
-    );
-    const nextFamily: 'ols' | 'logit' =
-      matchedOutcome?.family ?? (nextOutcome === 'converted' ? 'logit' : 'ols');
-    const nextPredictors = parseStringList(p.predictors, ['promo']);
-    const nextControls = parseStringList(p.controls, []).filter(
-      (c) => !nextPredictors.includes(c),
-    );
+    if (typeof p.outcome === 'string') setOutcome(p.outcome);
+    setPredictors(asStringList(p.predictors));
+    setControls(asStringList(p.controls));
 
-    setOutcome(nextOutcome);
-    setPredictors(nextPredictors);
-    setControls(nextControls);
-
-    const controller = executeRun({
-      filters: preset.filters,
-      outcome: nextOutcome,
-      predictors: nextPredictors,
-      controls: nextControls,
-      family: nextFamily,
-    });
+    const controller = executeRun(presetRequest<RegressionRequest>(preset));
     return () => {
       controller.abort();
       if (abortRef.current === controller) {
@@ -195,22 +158,13 @@ export function RegressionModule({
 
   const handleOutcomeChange = (nextOutcome: string) => {
     setOutcome(nextOutcome);
-    const nextOutcomeOpt = outcomeOptions.find((o) => o.name === nextOutcome);
-    const nextGrain = nextOutcomeOpt?.grain ?? 'row';
-    const allowedSet = new Set(
-      allPredictorOptions
-        .filter((f) => f.name !== nextOutcome && f.grains.includes(nextGrain))
-        .map((f) => f.name),
-    );
-
+    const allowed = compatibleFeatures(options, nextOutcome);
     setPredictors((prev) => {
-      const filtered = prev.filter((item) => allowedSet.has(item));
-      if (filtered.length > 0) return filtered;
-      if (allowedSet.has('channel')) return ['channel'];
-      const first = Array.from(allowedSet)[0];
-      return first ? [first] : [];
+      const kept = prev.filter((item) => allowed.includes(item));
+      if (kept.length > 0) return kept;
+      return allowed.includes('channel') ? ['channel'] : allowed.slice(0, 1);
     });
-    setControls((prev) => prev.filter((item) => allowedSet.has(item)));
+    setControls((prev) => prev.filter((item) => allowed.includes(item)));
   };
 
   const togglePredictor = (name: string) => {
@@ -497,7 +451,7 @@ export function RegressionModule({
   }, [charts.promo_share_pct_by_tier]);
 
   const hasValidVocabulary =
-    outcomeOptions.length > 0 && featureOptions.length > 0;
+    outcomeOptions.length > 0 && options.regression.predictors.length > 1;
   const activeOutcomeHint = activeOutcomeMeta
     ? `Per ${activeOutcomeMeta.grain} · ${activeOutcomeMeta.family === 'logit' ? 'Logistic' : 'OLS'}`
     : undefined;
@@ -512,7 +466,7 @@ export function RegressionModule({
         }}
         className="space-y-4 rounded-lg border border-border bg-surface p-5 shadow-card"
       >
-        {!loadingOptions && options && !hasValidVocabulary ? (
+        {!hasValidVocabulary ? (
           <div className="rounded-md border border-dashed border-border-strong bg-surface-subtle p-4 text-xs text-ink-muted">
             Regression modeling requires at least one numeric outcome and one
             predictor column.
@@ -538,13 +492,12 @@ export function RegressionModule({
                   id="regression-outcome"
                   data-testid="regression-outcome"
                   value={outcome}
-                  disabled={loadingOptions || outcomeOptions.length === 0}
                   onChange={(e) => handleOutcomeChange(e.target.value)}
                   className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
                 >
                   {outcomeOptions.map((opt) => (
                     <option key={opt.name} value={opt.name}>
-                      {formatOutcomeLabel(opt.name)}
+                      {outcomeLabel(dataset, opt.name)}
                     </option>
                   ))}
                 </select>
@@ -577,12 +530,7 @@ export function RegressionModule({
               <button
                 type="submit"
                 data-testid="regression-run"
-                disabled={
-                  loading ||
-                  loadingOptions ||
-                  !hasValidVocabulary ||
-                  predictors.length === 0
-                }
+                disabled={loading || predictors.length === 0}
                 className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-xs font-semibold text-surface shadow-card transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {loading ? 'Fitting…' : 'Fit Models'}
@@ -617,7 +565,7 @@ export function RegressionModule({
                             : 'border-border bg-surface-subtle text-ink-secondary hover:border-border-strong hover:text-ink'
                         }`}
                       >
-                        {formatPredictorLabel(feat.name)}
+                        {predictorLabel(dataset, feat.name)}
                       </button>
                     );
                   })}
@@ -651,7 +599,7 @@ export function RegressionModule({
                             : 'border-border bg-surface-subtle text-ink-secondary hover:border-border-strong hover:text-ink'
                         }`}
                       >
-                        {formatPredictorLabel(feat.name)}
+                        {predictorLabel(dataset, feat.name)}
                       </button>
                     );
                   })}
@@ -824,7 +772,9 @@ export function RegressionModule({
                 Residuals vs. Fitted Values
               </h4>
               <p className="mt-0.5 text-xs text-ink-muted">
-                Fan-shaped spread indicates heteroscedasticity (robust HC3 errors applied).
+                {isNovaCart(dataset)
+                  ? 'Fan-shaped spread indicates heteroscedasticity (robust HC3 errors applied).'
+                  : 'Fan-shaped spread indicates heteroscedasticity; the notes name the error estimator used.'}
               </p>
               <div className="mt-2">
                 {residualPlot ? (

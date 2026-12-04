@@ -13,6 +13,8 @@ export interface DatasetOverviewProps {
   loading: boolean;
   error: string | null;
   onRetry: () => void;
+  /** Return to the built-in dataset, e.g. when this upload no longer exists. */
+  onLeave: () => void;
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
   onInvestigate: (preset: StatLabPreset) => void;
 }
@@ -23,6 +25,7 @@ export function DatasetOverview({
   loading,
   error,
   onRetry,
+  onLeave,
   onInspectSql,
   onInvestigate,
 }: DatasetOverviewProps) {
@@ -30,7 +33,7 @@ export function DatasetOverview({
   const filters = useDashboardStore((s) => s.filters);
   const isStatistical = lens === 'statistical';
 
-  if (loading && !overview) {
+  if (!overview && !error) {
     return (
       <div
         data-testid="dataset-overview"
@@ -51,7 +54,7 @@ export function DatasetOverview({
     );
   }
 
-  if (error && !overview) {
+  if (!overview) {
     return (
       <div
         data-testid="dataset-overview"
@@ -65,26 +68,33 @@ export function DatasetOverview({
             </p>
             <p className="mt-1 text-ink">{error}</p>
           </div>
-          <button
-            type="button"
-            onClick={onRetry}
-            className="rounded-sm border border-critical/30 bg-surface px-3 py-1.5 font-medium text-critical hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-          >
-            Retry
-          </button>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={onRetry}
+              className="rounded-sm border border-critical/30 bg-surface px-3 py-1.5 font-medium text-critical hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={onLeave}
+              className="rounded-sm border border-border bg-surface px-3 py-1.5 font-medium text-ink-secondary hover:border-border-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              Back to NovaCart
+            </button>
+          </div>
         </div>
       </div>
     );
   }
 
-  if (!overview) {
-    return null;
-  }
-
   const checks = isStatistical ? (overview.checks ?? []) : [];
   const cardColumns = new Set(overview.cards.map((c) => c.column));
   const unmatchedChecks = checks.filter((ch) => !cardColumns.has(ch.column));
-  const sqlDisabled = loading || Boolean(error) || overview.sql.length === 0;
+  // A traditional response carries no `checks`; the lens refetch is still on its way.
+  const checksPending = isStatistical && !overview.checks;
+  const sqlDisabled = loading || overview.sql.length === 0;
   const hasDateFilter = Boolean(filters.date_from || filters.date_to);
 
   return (
@@ -133,15 +143,26 @@ export function DatasetOverview({
           </div>
           {hasDateFilter && (
             <p className="text-[11px] text-ink-muted">
-              Overview cards profile the full uploaded table; active date bounds
-              filter queries in Stat Lab.
+              These cards profile the whole table. The date range filters Stat Lab
+              analyses.
             </p>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {isStatistical && (
+          {checksPending && (
             <span
+              aria-live="polite"
+              className="rounded-sm border border-border bg-surface-subtle px-2.5 py-1 text-xs font-medium text-ink-muted"
+            >
+              Running checks…
+            </span>
+          )}
+
+          {isStatistical && !checksPending && (
+            <span
+              data-testid="overview-check-count"
+              aria-live="polite"
               className={`inline-flex items-center gap-1.5 rounded-sm border px-2.5 py-1 text-xs font-medium ${
                 checks.length > 0
                   ? 'border-warning/30 bg-warning-subtle text-warning'
@@ -168,22 +189,6 @@ export function DatasetOverview({
         </div>
       </section>
 
-      {error && (
-        <div
-          role="alert"
-          className="flex items-center justify-between gap-3 rounded-md border border-warning/30 bg-warning-subtle px-4 py-2.5 text-xs text-warning"
-        >
-          <span>{error}</span>
-          <button
-            type="button"
-            onClick={onRetry}
-            className="rounded-sm border border-warning/30 bg-surface px-2.5 py-1 font-medium hover:bg-surface-subtle"
-          >
-            Retry
-          </button>
-        </div>
-      )}
-
       {/* Fallback for any check whose column isn't among the cards */}
       {unmatchedChecks.length > 0 && (
         <div className="space-y-2">
@@ -200,10 +205,10 @@ export function DatasetOverview({
       {/* Column Profile Cards */}
       {overview.cards.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border-strong bg-surface-subtle p-8 text-center text-xs text-ink-muted">
-          No profileable non-ID columns found in this CSV.
+          This CSV has only ID columns, so there is nothing to profile.
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-grid-gap lg:grid-cols-2">
+        <div className="grid grid-cols-1 items-start gap-grid-gap lg:grid-cols-2">
           {overview.cards.map((card) => (
             <ColumnCard
               key={card.column}
