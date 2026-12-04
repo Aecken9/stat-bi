@@ -116,6 +116,7 @@ same JSON type (number, string, boolean, array, object, or null where the fixtur
 are allowed. Array lengths and values differ with the data. L-API tests check this key-by-key against
 `frontend/src/mocks/*.json`. The frontend may rely on any fixture key.
 Exception: `statlab-hypothesis` for continuous metrics and for multi-group requests (sections 3 and 4).
+Also nullable: campaign `roi` (see spend scope below).
 
 ### 2. Dashboard semantics
 - **Lens:** with `lens: "traditional"`, `kpi.lens` and `lens_overlay` are omitted; with `"statistical"` they are present.
@@ -127,6 +128,11 @@ Exception: `statlab-hypothesis` for continuous metrics and for multi-group reque
   nothing. `date_from > date_to` ⇒ `bad_filter`. Dates filter the session date (an order shares its session's date).
 - **`options`** on chart requests is ignored in v1. The "Exclude top 1%" toggle and the Top 10 / All 18
   toggle are client-side, from data already in the response.
+- **Spend scope:** campaign spend can only be attributed by date and channel. `spend` follows the date and
+  channel filters only; with any region, device or tier filter it stays the channel's full spend, and campaign
+  `roi` is `null` (revenue is filtered, spend is not, so a ratio would mislead). Spend is month-granular, as in DATA_SPEC.
+- **Channel and AOV charts with other date ranges:** they compare the last two full quarters inside the date
+  range (default Q2 vs Q3 2026); fewer than two full quarters ⇒ `insufficient_data`.
 - **Datasets in Wave 2:** only `novacart` is served; any other id ⇒ `dataset_not_found` (404). Uploads arrive in Wave 3 (L-CSV).
 - **Blindspots:** computed for the request's filters; a blindspot appears only when its condition holds
   on that data. With default filters all 7 kinds appear.
@@ -137,7 +143,7 @@ Unknown values ⇒ HTTP 400 `bad_filter`. Too little data ⇒ HTTP 422 `insuffic
 | Module | Field | Allowed values |
 |---|---|---|
 | hypothesis | `metric` | `converted` (per session, binary) · `checkout_latency_ms` (per session) · `gross_revenue`, `net_margin` (per order) |
-| hypothesis | `group_by` | `month` (`"2026-10"`) · `quarter` (`"2026-Q3"`) · `channel` · `region` · `device` · `tier` · `promo` (`"SAVE20"` / `"none"`) · `campaign_name` |
+| hypothesis | `group_by` | `month` (`"2026-10"`) · `quarter` (`"2026-Q3"`) · `channel` · `region` · `device` · `tier` · `promo` (`"SAVE20"` / `"none"`; per-order metrics only, else `bad_filter`) · `campaign_name` |
 | regression | `outcome` | `net_margin`, `gross_revenue` (per order, `family: "ols"`) · `converted` (per session, `family: "logit"`) |
 | regression | `predictors`, `controls` | `promo`, `tenure_days`, `tier`, `channel`, `device`, `region`, `is_wholesale` (per-order outcomes only for `promo` and `is_wholesale`) |
 | timeseries | `metric` | `sessions`, `orders`, `conversion_pct`, `revenue`, `net_margin`, `aov`, `checkout_latency_ms` (use `filters.devices` to pick mobile) |

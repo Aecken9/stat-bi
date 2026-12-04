@@ -27,8 +27,8 @@ Gemini models: **Neon** (`gemini-4-neon`, the "Pro" tier) for heavy coding and a
 | L-DATA | W1 | G / Neon | `sql/**`, `backend/app/db/**` | L-TRAPTEST | `briefs/W1-L-DATA.md` | done |
 | L-STATS | W1 | C / Sonnet | `backend/app/services/{__init__,hypothesis,modeling,timeseries,distributions,interpret}.py`, `backend/tests/test_stats_*.py` | L-CONTRACT | `briefs/W1-L-STATS.md` | done |
 | L-FE-SHELL | W1 | G / Neon | `frontend/src/components/{HeaderBar,KpiStrip,DashboardGrid,SqlDrawer}*`, `frontend/src/App.tsx`, `frontend/src/state/**`, `frontend/package.json`, `frontend/package-lock.json`, `docs/img/w1-*.png` | L-SCAFFOLD | `briefs/W1-L-FE-SHELL.md` | done |
-| L-API | W2 | C / Sonnet | `backend/app/main.py`, `backend/app/routers/**`, `backend/app/services/blindspots.py`, `backend/tests/test_api_*.py`, additions to `backend/tests/conftest.py` | L-BIQ, L-STATS | `briefs/W2-L-API.md` | todo |
-| L-BIQ | W2 | G / Neon | `backend/app/services/bi_queries.py`, `sql/03_audit_queries.sql`, `backend/tests/test_bi_queries.py`, additive changes to `sql/02_semantic_views.sql` | L-DATA | `briefs/W2-L-BIQ.md` | review |
+| L-API | W2 | C / Sonnet | `backend/app/main.py`, `backend/app/routers/**`, `backend/app/services/blindspots.py`, `backend/tests/test_api_*.py`, additions to `backend/tests/conftest.py` | L-BIQ, L-STATS | `briefs/W2-L-API.md` | doing |
+| L-BIQ | W2 | G / Neon | `backend/app/services/bi_queries.py`, `sql/03_audit_queries.sql`, `backend/tests/test_bi_queries.py`, additive changes to `sql/02_semantic_views.sql` | L-DATA | `briefs/W2-L-BIQ.md` | done |
 | L-FE-LENS | W2 | G / Neon | `frontend/src/components/lens/**`, `frontend/src/charts/**`, `frontend/src/components/{DashboardGrid,KpiStrip}.tsx`, `docs/img/w2-lens-*.png` | L-FE-SHELL | `briefs/W2-L-FE-LENS.md` | doing |
 | L-FE-LAB | W2 | G / Neon | `frontend/src/components/StatLab/**`, `frontend/src/App.tsx`, `frontend/src/state/**`, `docs/img/w2-lab-*.png` | L-FE-SHELL | `briefs/W2-L-FE-LAB.md` | doing |
 | L-CSV | W3 | C / Sonnet | `backend/app/services/profiler.py`, `backend/app/routers/datasets.py`, `frontend/src/components/CsvUploadModal.tsx` | L-API | write at W2 gate | todo |
@@ -244,3 +244,8 @@ Gemini models: **Neon** (`gemini-4-neon`, the "Pro" tier) for heavy coding and a
 - Deviations from brief / new deps: none (no new dependencies). Added `get_channel_monthly`, `get_hypothesis_frame`, `get_regression_frame`, and `get_distribution_frame` alongside the general cohort functions so L-API can fetch exact API.md Pin §3 slices with minimal SQL traces.
 - Open questions / follow-ups:
   - `L-API`: every query function accepts `schemas.Filters` (or `None`) and raises `ValueError` for invalid date ranges or non-whitelisted vocabulary (map to HTTP 400 `bad_filter`). Pass `periods=None` to `get_channel_funnel` / `get_aov_quarters` / `get_order_values` if dynamic non-Q2/Q3 date ranges should compare other quarters.
+
+### Orchestrator notes after L-BIQ merged — 2026-12-04
+- PR #10 merged after Claude's review (no blockers). API.md pins added from its SHOULDs: spend scope (campaign `roi` null under region/device/tier filters), quarter charts use the last two full quarters in range, `promo` group_by only for per-order metrics.
+- Left for L-API to handle: `periods=None` for non-default ranges, Timestamp to ISO date formatting, `TypeError` on wrong types (Pydantic shields it).
+- Dispatched L-API.
