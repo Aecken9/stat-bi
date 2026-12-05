@@ -5,6 +5,7 @@ import { createPlotlyLayout, hexToRgba } from '../../charts/layout';
 import { PlotlyChart } from '../../charts/PlotlyChart';
 import { theme } from '../../theme';
 import { CheckCallout } from './CheckCallout';
+import { hasSmallValues, SMALL_N, SMALL_N_MAX_UNIQUE } from './smallValues';
 
 type NumericCard = components['schemas']['NumericCard'];
 type CategoricalCard = components['schemas']['CategoricalCard'];
@@ -37,9 +38,11 @@ function formatNumber(value: number | null | undefined): string {
   ).format(value);
 }
 
-const SMALL_N = 30;
-/** `small_n` is only checked on columns with at most this many values (pin 2). */
-const SMALL_N_MAX_UNIQUE = 50;
+/** A reference value past the start of the tail bar has no honest place on the axis. */
+function offScale(value: number | null | undefined, tailFrom: number | null): string {
+  return tailFrom !== null && isFiniteNum(value) && value > tailFrom ? ' (off scale)' : '';
+}
+
 const MAX_TICK_CHARS = 24;
 
 function truncateLabel(label: string): string {
@@ -236,6 +239,7 @@ function buildCategoricalPlot(
     xaxis: { title: { text: 'Row count' }, range: [0, maxCount * 1.3] },
     yaxis: {
       tickmode: 'array',
+      zeroline: false,
       tickvals: positions,
       ticktext: ordered.map((item) => truncateLabel(item.value)),
       automargin: true,
@@ -397,7 +401,7 @@ export function ColumnCard({
 
         {/* Numeric summary grid */}
         {card.role === 'numeric' && (
-          <div className="grid grid-cols-3 gap-2 rounded-md border border-border bg-surface-subtle p-2.5 text-xs sm:grid-cols-6">
+          <div className="grid grid-cols-3 gap-2 rounded-md border border-border bg-surface-subtle p-2.5 text-xs xl:grid-cols-6">
             <div>
               <div className="text-[10px] uppercase text-ink-muted">Mean</div>
               <div className="tabular-nums font-semibold text-ink">
@@ -455,6 +459,7 @@ export function ColumnCard({
                   <span className="inline-flex items-center gap-1.5 tabular-nums font-medium text-signal">
                     <span aria-hidden="true" className="inline-block h-0.5 w-3.5 bg-signal" />
                     Median {formatNumber(card.summary.median)}
+                    {offScale(card.summary.median, numericPlot.tailFrom)}
                   </span>
                   <span className="inline-flex items-center gap-1.5 tabular-nums font-medium text-critical">
                     <span
@@ -462,6 +467,7 @@ export function ColumnCard({
                       className="inline-block w-3.5 border-t-2 border-dashed border-critical"
                     />
                     Mean {formatNumber(card.summary.mean)}
+                    {offScale(card.summary.mean, numericPlot.tailFrom)}
                   </span>
                 </>
               )}
@@ -473,6 +479,10 @@ export function ColumnCard({
               )}
             </div>
           )}
+
+        {isStatistical && hasSmallValues(card) && (
+          <p className="text-[11px] text-warning">Amber bar = fewer than {SMALL_N} rows</p>
+        )}
 
         {/* Chart body */}
         <div className="min-w-0 overflow-hidden">

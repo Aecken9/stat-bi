@@ -2,6 +2,7 @@ import type { components } from '../../api/types';
 import { useDashboardStore } from '../../state/lens';
 import { CheckCallout } from './CheckCallout';
 import { ColumnCard } from './ColumnCard';
+import { hasSmallValues } from './smallValues';
 
 type DatasetOverviewResponse = components['schemas']['DatasetOverviewResponse'];
 type SqlTraceEntry = components['schemas']['SqlTraceEntry'];
@@ -95,6 +96,8 @@ export function DatasetOverview({
   // A traditional response carries no `checks`; the lens refetch is still on its way.
   const checksPending = isStatistical && !overview.checks;
   const sqlDisabled = loading || overview.sql.length === 0;
+  // The API can send no check while a card still shows rare values: no all-clear then.
+  const allClear = checks.length === 0 && !overview.cards.some(hasSmallValues);
   const hasDateFilter = Boolean(filters.date_from || filters.date_to);
 
   return (
@@ -141,7 +144,7 @@ export function DatasetOverview({
               </span>
             </span>
           </div>
-          {hasDateFilter && (
+          {hasDateFilter && overview.date_column && (
             <p className="text-[11px] text-ink-muted">
               These cards profile the whole table. The date range filters Stat Lab
               analyses.
@@ -164,14 +167,15 @@ export function DatasetOverview({
               data-testid="overview-check-count"
               aria-live="polite"
               className={`inline-flex items-center gap-1.5 rounded-sm border px-2.5 py-1 text-xs font-medium ${
-                checks.length > 0
-                  ? 'border-warning/30 bg-warning-subtle text-warning'
-                  : 'border-signal/25 bg-signal-subtle text-signal'
+                allClear
+                  ? 'border-signal/25 bg-signal-subtle text-signal'
+                  : 'border-warning/30 bg-warning-subtle text-warning'
               }`}
             >
-              <span aria-hidden="true">{checks.length > 0 ? '▲' : '✓'}</span>
+              <span aria-hidden="true">{allClear ? '✓' : '▲'}</span>
               {checks.length}{' '}
               {checks.length === 1 ? 'Lens check' : 'Lens checks'}
+              {checks.length === 0 && !allClear ? ' · some values are rare' : ''}
             </span>
           )}
 

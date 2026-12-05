@@ -1126,6 +1126,9 @@ export function HypothesisModule({
     metricOptions.length > 0 && groupByOptions.length > 0;
   const awaitingGroups =
     mode === 'two' && !isNovaCart(dataset) && !overview && !overviewError;
+  // A date filter can leave a date-part grouping with fewer than two periods.
+  const tooFewGroups =
+    mode === 'two' && !awaitingGroups && !overviewError && groupChoices.length < 2;
   const sameGroupSelected = mode === 'two' && Boolean(groupA) && groupA === groupB;
   const missingGroups = mode === 'two' && (!groupA || !groupB);
 
@@ -1187,9 +1190,8 @@ export function HypothesisModule({
                 id="hypothesis-metric"
                 data-testid="hypothesis-metric"
                 value={metric}
-                
                 onChange={(e) => handleMetricChange(e.target.value)}
-                className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
+                className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
                 {metricOptions.map((opt) => (
                   <option key={opt.name} value={opt.name}>
@@ -1210,9 +1212,8 @@ export function HypothesisModule({
                 id="hypothesis-group-by"
                 data-testid="hypothesis-group-by"
                 value={groupBy}
-                
                 onChange={(e) => handleGroupByChange(e.target.value)}
-                className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
+                className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
                 {groupByOptions.map((opt) => {
                   const disabled =
@@ -1357,7 +1358,14 @@ export function HypothesisModule({
           </div>
         )}
 
-        {hasValidVocabulary && sameGroupSelected && (
+        {hasValidVocabulary && tooFewGroups && (
+          <p className="mt-2.5 text-xs font-medium text-warning" aria-live="polite">
+            Fewer than two groups fall in this date range. Widen it or choose another
+            grouping.
+          </p>
+        )}
+
+        {hasValidVocabulary && sameGroupSelected && !tooFewGroups && (
           <p
             role="alert"
             data-testid="hypothesis-same-group-warning"
@@ -1397,7 +1405,7 @@ export function HypothesisModule({
         </div>
       )}
 
-      {!loading && !error && !response && (
+      {hasValidVocabulary && !loading && !error && !response && (
         <div className="rounded-lg border border-dashed border-border-strong bg-surface-subtle p-8 text-center">
           <p className="text-sm font-medium text-ink">
             Configure a comparison and click Run Test

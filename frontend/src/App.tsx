@@ -31,6 +31,7 @@ type ChartResponse = components['schemas']['ChartResponse'];
 type BlindspotsRequest = components['schemas']['BlindspotsRequest'];
 type BlindspotsResponse = components['schemas']['BlindspotsResponse'];
 type SqlTraceEntry = components['schemas']['SqlTraceEntry'];
+type StatLabPreset = components['schemas']['StatLabPreset'];
 
 const CHART_IDS: readonly ChartId[] = ['trend', 'channel', 'campaigns', 'aov'];
 
@@ -146,7 +147,10 @@ export default function App() {
   const [overviewData, setOverviewData] =
     useState<DatasetOverviewResponse | null>(null);
   const [overviewLoading, setOverviewLoading] = useState<boolean>(false);
-  const [overviewError, setOverviewError] = useState<string | null>(null);
+  const [overviewFailure, setOverviewError] = useState<{
+    dataset: string;
+    message: string;
+  } | null>(null);
   const [overviewRetrySeq, setOverviewRetrySeq] = useState<number>(0);
 
   // Responses still in state from the previous dataset are never shown.
@@ -157,6 +161,8 @@ export default function App() {
     isUploadDataset && overviewData?.dataset_id === filters.dataset
       ? overviewData
       : null;
+  const overviewError =
+    overviewFailure?.dataset === filters.dataset ? overviewFailure.message : null;
   const overviewDateCard = overview?.cards.find(
     (c) => c.column === overview.date_column,
   );
@@ -291,7 +297,7 @@ export default function App() {
       .catch((err: unknown) => {
         if (isAbortError(err)) return;
         setOverviewData(null);
-        setOverviewError(errorMessage(err));
+        setOverviewError({ dataset: filters.dataset, message: errorMessage(err) });
         setOverviewLoading(false);
       });
 
@@ -394,6 +400,15 @@ export default function App() {
 
     return () => controller.abort();
   }, [filters, isUploadDataset]);
+
+  // The checks sit far down the overview; Stat Lab should open at its top.
+  const handleOverviewInvestigate = useCallback(
+    (preset: StatLabPreset) => {
+      openStatLabWithPreset(preset);
+      window.scrollTo({ top: 0 });
+    },
+    [openStatLabWithPreset],
+  );
 
   const handleInspectSql = useCallback(
     (title: string, traces: SqlTraceEntry[]) => {
@@ -583,7 +598,7 @@ export default function App() {
                   onRetry={() => setOverviewRetrySeq((n) => n + 1)}
                   onLeave={() => setDataset(DEFAULT_DATASET)}
                   onInspectSql={handleInspectSql}
-                  onInvestigate={openStatLabWithPreset}
+                  onInvestigate={handleOverviewInvestigate}
                 />
               ) : (
                 <>

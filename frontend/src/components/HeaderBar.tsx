@@ -602,7 +602,11 @@ export function HeaderBar({
               </button>
             ) : (
               <span className="text-xs text-ink-muted">
-                {isUploadDataset ? 'Date-filterable · URL-synced' : 'All segments · URL-synced'}
+                {!isUploadDataset
+                  ? 'All segments · URL-synced'
+                  : allowedFilters.has('date')
+                    ? 'Date-filterable · URL-synced'
+                    : 'URL-synced'}
               </span>
             )}
           </div>

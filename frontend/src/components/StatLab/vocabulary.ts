@@ -317,6 +317,35 @@ export function getGroupChoices(groupBy: string, source: GroupValueSource): stri
   return part && range ? periodsBetween(range[0], range[1], part) : [];
 }
 
+/** `2026-03-14` shifted by whole days. */
+function shiftDay(iso: string, days: number): string {
+  const date = new Date(`${iso.slice(0, 10)}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+/** Whether a global date filter keeps only part of the period `key`. */
+function cutByFilters(
+  key: string,
+  part: DatePart,
+  filters: Filters,
+  overview: DatasetOverviewResponse,
+): boolean {
+  const card = dateCardOf(overview);
+  const keyOf = (iso: string) => {
+    const n = monthNumber(iso);
+    return periodKey(Math.floor(n / 12), n % 12, part);
+  };
+  // A bound cuts a period when the day just beyond it belongs to the same one.
+  const cuts = (bound: string, beyond: number) =>
+    keyOf(bound) === key && keyOf(shiftDay(bound, beyond)) === key;
+  const { date_from: from, date_to: to } = filters;
+  return Boolean(
+    (from && card?.min && from > card.min && cuts(from, -1)) ||
+      (to && card?.max && to < card.max && cuts(to, 1)),
+  );
+}
+
 export function getDefaultGroupPair(
   groupBy: string,
   source: GroupValueSource,
@@ -341,7 +370,10 @@ export function getDefaultGroupPair(
       rows.set(key, (rows.get(key) ?? 0) + point.count);
     }
     const large = choices.filter((c) => (rows.get(c) ?? 0) >= MIN_GROUP_ROWS);
-    const [a, b] = (large.length >= 2 ? large : choices).slice(-2);
+    // Row counts are unfiltered, so a period the filters cut may be much smaller.
+    const whole = large.filter((c) => !cutByFilters(c, part, source.filters, overview));
+    const candidates = [whole, large, choices].find((list) => list.length >= 2) ?? choices;
+    const [a, b] = candidates.slice(-2);
     return [a, b];
   }
   return [choices[0] ?? '', choices[1] ?? choices[0] ?? ''];

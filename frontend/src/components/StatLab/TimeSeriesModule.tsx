@@ -556,7 +556,7 @@ export function TimeSeriesModule({
         </div>
       )}
 
-      {!loading && !error && !response && (
+      {hasValidVocabulary && !loading && !error && !response && (
         <div className="rounded-lg border border-dashed border-border-strong bg-surface-subtle p-8 text-center">
           <p className="text-sm font-medium text-ink">
             Select a metric, frequency, and horizon, then click Analyze Series

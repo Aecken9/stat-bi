@@ -618,7 +618,7 @@ export function RegressionModule({
         </div>
       )}
 
-      {!loading && !error && !response && (
+      {hasValidVocabulary && !loading && !error && !response && (
         <div className="rounded-lg border border-dashed border-border-strong bg-surface-subtle p-8 text-center">
           <p className="text-sm font-medium text-ink">
             Choose an outcome, predictors, and confounder controls, then click Fit Models
@@ -726,7 +726,10 @@ export function RegressionModule({
           </div>
 
           {/* Forest Plot */}
-          <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
+          <div
+            data-testid="regression-forest-plot"
+            className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card"
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
@@ -811,8 +814,8 @@ export function RegressionModule({
           </div>
 
           {/* Coefficient & VIF Tables */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-            <div className="overflow-x-auto rounded-lg border border-border bg-surface shadow-card lg:col-span-2">
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+            <div className="overflow-x-auto rounded-lg border border-border bg-surface shadow-card xl:col-span-2">
               <div className="border-b border-border bg-surface-subtle px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
                 Coefficient Comparison
               </div>

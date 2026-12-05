@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useId,
   useRef,
@@ -86,6 +87,10 @@ export function CsvUploadModal({ open, onClose, onSuccess }: CsvUploadModalProps
   const titleId = useId();
   const descId = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const busyRef = useRef(false);
+  const setBusy = useCallback((busy: boolean) => {
+    busyRef.current = busy;
+  }, []);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -107,11 +112,14 @@ export function CsvUploadModal({ open, onClose, onSuccess }: CsvUploadModalProps
       aria-labelledby={titleId}
       aria-describedby={descId}
       onCancel={(event) => {
+        // Dismissing the OS file picker fires a `cancel` that bubbles up from the input.
+        if (event.target !== event.currentTarget) return;
         event.preventDefault();
         onClose();
       }}
       onClick={(event) => {
-        if (event.target === dialogRef.current) onClose();
+        // A stray backdrop click must not abort an upload; Cancel and Escape do.
+        if (event.target === dialogRef.current && !busyRef.current) onClose();
       }}
       onDragOver={ignoreDrop}
       onDrop={ignoreDrop}
@@ -123,6 +131,7 @@ export function CsvUploadModal({ open, onClose, onSuccess }: CsvUploadModalProps
           descId={descId}
           onClose={onClose}
           onSuccess={onSuccess}
+          onBusyChange={setBusy}
         />
       )}
     </dialog>
@@ -134,11 +143,13 @@ function UploadForm({
   descId,
   onClose,
   onSuccess,
+  onBusyChange,
 }: {
   titleId: string;
   descId: string;
   onClose: () => void;
   onSuccess: CsvUploadModalProps['onSuccess'];
+  onBusyChange: (busy: boolean) => void;
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -148,10 +159,16 @@ function UploadForm({
   const [error, setError] = useState<UploadErrorState | null>(null);
   const uploading = uploadingFile !== null;
 
+  useEffect(() => {
+    onBusyChange(uploading);
+    return () => onBusyChange(false);
+  }, [uploading, onBusyChange]);
+
   // Closing the dialog unmounts the form and cancels a request in flight.
   useEffect(() => () => abortRef.current?.abort(), []);
 
   const startUpload = async (file: File) => {
+    if (uploading) return;
     const invalid = validateCsvFile(file);
     setError(invalid);
     if (invalid) return;
@@ -239,27 +256,18 @@ function UploadForm({
 
       {/* Body */}
       <div className="space-y-4 p-6">
-        <input
-          ref={fileInputRef}
-          data-testid="csv-file-input"
-          type="file"
-          accept=".csv,text/csv"
-          aria-label="CSV file"
-          disabled={uploading}
-          onChange={handleFileChange}
-          className="sr-only"
-          tabIndex={-1}
-        />
         <button
           type="button"
           data-testid="csv-drop-zone"
-          disabled={uploading}
-          onClick={() => fileInputRef.current?.click()}
+          aria-disabled={uploading}
+          onClick={() => {
+            if (!uploading) fileInputRef.current?.click();
+          }}
           onDragEnter={handleDragOver}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
-          className={`flex w-full flex-col items-center justify-center rounded-lg border-2 border-dashed px-6 py-8 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-wait disabled:opacity-60 ${
+          className={`flex w-full flex-col items-center justify-center rounded-lg border-2 border-dashed px-6 py-8 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent aria-disabled:cursor-wait aria-disabled:opacity-60 ${
             dragActive
               ? 'border-accent bg-accent-subtle/60'
               : 'border-border-strong bg-surface-subtle hover:border-accent/60 hover:bg-surface-muted/40'
@@ -339,6 +347,18 @@ function UploadForm({
             <p className="mt-1.5 break-words text-ink">{error.message}</p>
           </div>
         )}
+
+        <input
+          ref={fileInputRef}
+          data-testid="csv-file-input"
+          type="file"
+          accept=".csv,text/csv"
+          aria-label="CSV file"
+          disabled={uploading}
+          onChange={handleFileChange}
+          className="sr-only"
+          tabIndex={-1}
+        />
       </div>
     </div>
   );
