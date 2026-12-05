@@ -186,7 +186,7 @@ export function TimeSeriesModule({
   const unitLabel = isNovaCart(dataset) ? unitText(unit) : '';
   const valueAxisTitle = isNovaCart(dataset)
     ? unitLabel
-    : timeseriesLabel(dataset, runMetric);
+    : timeseriesLabel(dataset, runMetric, options.distribution.metrics);
 
   const stlPanels = useMemo(() => {
     if (!response || response.stl.length === 0) return null;
@@ -448,7 +448,7 @@ export function TimeSeriesModule({
                 >
                   {metricOptions.map((m) => (
                     <option key={m} value={m}>
-                      {timeseriesLabel(dataset, m)}
+                      {timeseriesLabel(dataset, m, options.distribution.metrics)}
                     </option>
                   ))}
                 </select>

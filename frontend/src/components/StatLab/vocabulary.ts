@@ -115,10 +115,20 @@ export function distributionLabel(dataset: string, name: string): string {
   return novaCartLabel(dataset, DISTRIBUTION_LABELS, name);
 }
 
-/** Uploads: `rows` counts rows; any other metric is the mean per period (pin 4c). */
-export function timeseriesLabel(dataset: string, name: string): string {
+/**
+ * Uploads: `rows` counts rows; any other metric is the mean per period (pin 4c).
+ * A numeric column itself named `rows` is listed under the alias `rows:mean`
+ * (with `_` appended while that is another column's name).
+ */
+export function timeseriesLabel(
+  dataset: string,
+  name: string,
+  numericColumns: readonly string[],
+): string {
   if (isNovaCart(dataset)) return TIMESERIES_LABELS[name] ?? name;
-  return name === 'rows' ? 'Row count per period' : `${name} (mean per period)`;
+  if (name === 'rows') return 'Row count per period';
+  const isRowsAlias = /^rows:mean_*$/.test(name) && !numericColumns.includes(name);
+  return `${isRowsAlias ? 'rows' : name} (mean per period)`;
 }
 
 export function metricUnit(dataset: string, metric: string): MetricUnit {
