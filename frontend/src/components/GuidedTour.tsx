@@ -4,7 +4,7 @@ import { useDashboardStore } from '../state';
 import { TOUR_DATASET, useTourAudit } from '../tour/audit';
 import { DOCK_OFFSET_PX, type Box } from '../tour/layout';
 import { useTourPosition } from '../tour/navigation';
-import { restoreUserView } from '../tour/restore';
+import { restoreUserView, saveUserView } from '../tour/restore';
 import { TourDock } from '../tour/TourDock';
 import { useStepTarget } from '../tour/useStepTarget';
 
@@ -45,13 +45,13 @@ export function GuidedTour() {
 
   const exitToLauncher = useCallback(() => {
     exit();
-    restoreUserView({ scroll: true });
+    restoreUserView({ returning: true });
     setRestoreFocus(true);
   }, [exit]);
 
   // A summary link goes somewhere new, from the user's own filters.
   const leaveForLink = useCallback(
-    (options: { scroll: boolean }) => {
+    (options: { returning: boolean }) => {
       exit();
       restoreUserView(options);
     },
@@ -129,7 +129,11 @@ export function GuidedTour() {
         ref={launcherRef}
         type="button"
         data-testid="tour-launcher"
-        onClick={() => goTo(1)}
+        onClick={() => {
+          // Note the page before this bar leaves it and shifts what is on screen.
+          saveUserView();
+          goTo(1);
+        }}
         className="rounded-sm bg-accent px-3 py-1 text-xs font-semibold text-surface shadow-card transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
       >
         Take the 2-minute tour

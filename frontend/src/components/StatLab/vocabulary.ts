@@ -267,6 +267,17 @@ function insideFilters(choices: string[], part: DatePart, filters: Filters): str
   return choices.filter((c) => (first === null || c >= first) && (last === null || c <= last));
 }
 
+/** The groups a comparison can draw on: date-part groups only where the date filters reach. */
+export function reachableChoices(
+  groupBy: string,
+  choices: string[],
+  { options, overview, filters }: GroupValueSource,
+): string[] {
+  const part =
+    overview && !isNovaCart(options.dataset) ? datePartOf(groupBy, overview.date_column) : null;
+  return part ? insideFilters(choices, part, filters) : choices;
+}
+
 /** `2026-03-14` shifted by whole days. */
 function shiftDay(iso: string, days: number): string {
   const date = new Date(`${iso.slice(0, 10)}T00:00:00Z`);

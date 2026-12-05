@@ -97,10 +97,10 @@ cd backend && uv run pytest -q && uv run ruff check .
 
 # Frontend lint, production build, and OpenAPI TypeScript codegen (with backend running on :8000)
 cd frontend && npm run lint && npm run build
+cd frontend && npm run gen:types
 
 # Browser tests (Playwright; starts its own API and dev server, so free ports 8000 and 5173 first)
 cd frontend && npx playwright install chromium && npm run test:e2e
-cd frontend && npm run gen:types
 ```
 
 ---

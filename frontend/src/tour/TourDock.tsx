@@ -15,9 +15,8 @@ export interface TourDockProps {
   onGoTo: (stage: ActiveStage) => void;
   /** Close the tour and return focus to the launcher. */
   onExit: () => void;
-  /** Close the tour because the user is following a link out of it. */
-  /** Close the tour for a summary link; `scroll` returns the page to where the user was. */
-  onLeave: (options: { scroll: boolean }) => void;
+  /** Close the tour for a summary link; `returning` when the link opens over the user's page. */
+  onLeave: (options: { returning: boolean }) => void;
 }
 
 const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent';
@@ -73,11 +72,10 @@ function StatusLine({
   );
 }
 
-
 function Summary({ audit, onLeave }: { audit: TourAudit; onLeave: TourDockProps['onLeave'] }) {
   // No waiting on the audit here: a late navigation would pull the user back.
   const openLatency = () => {
-    onLeave({ scroll: false });
+    onLeave({ returning: false });
     useDashboardStore.getState().openStatLabWithPreset(presetFrom(audit, 'changepoint'));
     window.scrollTo({ top: 0, behavior: 'instant' });
     focusWhenShown(statLabTab('timeseries'));
@@ -86,7 +84,7 @@ function Summary({ audit, onLeave }: { audit: TourAudit; onLeave: TourDockProps[
   const openUpload = () => {
     const upload = document.querySelector<HTMLButtonElement>('[data-testid="upload-csv-button"]');
     // The upload opens over the user's own page, where closing it leaves them.
-    onLeave({ scroll: Boolean(upload) });
+    onLeave({ returning: Boolean(upload) });
     if (!upload) {
       useDashboardStore.getState().setActiveNav('data');
       return;

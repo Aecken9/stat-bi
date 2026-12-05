@@ -5,6 +5,7 @@ type Store = ReturnType<typeof useDashboardStore.getState>;
 type View = Pick<Store, 'lens' | 'filters' | 'activeNav' | 'statLabPreset' | 'returnFilters'>;
 
 const RENDER_WAIT_MS = 2000;
+const SETTLE_MS = 300;
 
 let saved: { view: View; scrollY: number; labTab: string | null } | null = null;
 let tourCohort: string | null = null;
@@ -59,19 +60,31 @@ function openWhenShown(testId: string): void {
 /** Scroll once the restored page is tall enough again, or give up and go as far as it can. */
 function scrollWhenTall(top: number): void {
   const until = Date.now() + RENDER_WAIT_MS;
+  const go = () => window.scrollTo({ top, behavior: 'instant' });
   const attempt = () => {
     const reachable = document.documentElement.scrollHeight - window.innerHeight >= top;
-    if (reachable || Date.now() > until) window.scrollTo({ top, behavior: 'instant' });
-    else requestAnimationFrame(attempt);
+    if (!reachable && Date.now() <= until) {
+      requestAnimationFrame(attempt);
+      return;
+    }
+    go();
+    // The dock's padding leaves and the tour banner returns a moment later: settle once more.
+    window.setTimeout(go, SETTLE_MS);
   };
   requestAnimationFrame(attempt);
 }
 
+/** Whether the tour is holding the user's view, so what is on screen is the tour's. */
+export function holdsUserView(): boolean {
+  return saved !== null;
+}
+
 /**
  * Put the user back where the tour found them. Someone who has since gone elsewhere
- * or changed the filters keeps what they have.
+ * or changed the filters keeps what they have. `returning` is false when a link takes
+ * them on from there: then neither their module nor their scroll position comes back.
  */
-export function restoreUserView({ scroll }: { scroll: boolean }): void {
+export function restoreUserView({ returning }: { returning: boolean }): void {
   const before = saved;
   const cohort = tourCohort;
   const pending = undos.slice().reverse();
@@ -81,6 +94,7 @@ export function restoreUserView({ scroll }: { scroll: boolean }): void {
   // A fresh Stat Lab: the models the tour fitted are not of the user's cohort.
   useDashboardStore.setState((s) => ({ ...before.view, statLabSession: s.statLabSession + 1 }));
   syncStateToUrl(useDashboardStore.getState(), 'replace');
+  if (!returning) return;
   if (before.view.activeNav === 'statlab' && before.labTab) openWhenShown(before.labTab);
-  if (scroll) scrollWhenTall(before.scrollY);
+  scrollWhenTall(before.scrollY);
 }

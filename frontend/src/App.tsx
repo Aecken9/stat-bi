@@ -22,6 +22,7 @@ import { useDashboardStore, type NavSection } from './state/lens';
 import { usePanel } from './state/usePanel';
 import { datasetLabel } from './state/datasetLabel';
 import { DEFAULT_DATASET } from './state/urlSync';
+import { holdsUserView } from './tour/restore';
 
 type HealthResponse = components['schemas']['HealthResponse'];
 type Dataset = components['schemas']['Dataset'];
@@ -347,7 +348,8 @@ export default function App() {
     }
     window.scrollTo(0, dashboardScroll.current);
     const record = () => {
-      dashboardScroll.current = window.scrollY;
+      // The tour's own scrolling is not where the user left the dashboard.
+      if (!holdsUserView()) dashboardScroll.current = window.scrollY;
     };
     window.addEventListener('scroll', record, { passive: true });
     return () => window.removeEventListener('scroll', record);

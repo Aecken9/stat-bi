@@ -45,6 +45,7 @@ import {
   metricUnit,
   pickDefault,
   presetRequest,
+  reachableChoices,
   unitText,
   type HypothesisMetric,
 } from './vocabulary';
@@ -1161,7 +1162,10 @@ export function HypothesisModule({
     mode === 'two' && !isNovaCart(dataset) && !overview && !overviewError;
   // A date filter can leave a date-part grouping with fewer than two periods.
   const tooFewGroups =
-    mode === 'two' && !awaitingGroups && !overviewError && groupChoices.length < 2;
+    mode === 'two' &&
+    !awaitingGroups &&
+    !overviewError &&
+    reachableChoices(groupBy, groupChoices, groupSource).length < 2;
   const sameGroupSelected = mode === 'two' && Boolean(groupA) && groupA === groupB;
   const missingGroups = mode === 'two' && (!groupA || !groupB);
 
@@ -1390,7 +1394,7 @@ export function HypothesisModule({
             <button
               type="submit"
               data-testid="hypothesis-run"
-              disabled={loading || sameGroupSelected || missingGroups}
+              disabled={loading || tooFewGroups || sameGroupSelected || missingGroups}
               className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-xs font-semibold text-surface shadow-card transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
             >
               {loading ? 'Running…' : 'Run Test'}
