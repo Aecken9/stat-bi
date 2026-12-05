@@ -39,7 +39,7 @@ on the W2 lanes already running on it.
 | L-STATS-CP | W3 | C / Sonnet | `backend/app/services/{timeseries,blindspots}.py`, `backend/tests/test_stats_timeseries*.py`, `backend/tests/test_api_story.py` | L-API | `briefs/W3-L-STATS-CP.md` | done |
 | L-TOUR | W3 | C / Sonnet (from G) | `frontend/src/components/GuidedTour.tsx`, `frontend/src/tour/**`, `frontend/src/main.tsx`, `docs/img/w3-tour-*.png` | L-FE-LENS, L-FE-LAB | `briefs/W3-L-TOUR.md` | done |
 | L-DOCS | W3 | G / Hydrogen | `README.md`, `docs/methodology.md`, `docs/architecture.md`, `docs/img/readme-*.png` | W2 done | `briefs/W3-L-DOCS.md` | done |
-| L-E2E | W3 | C / Sonnet | `e2e/**`, `playwright.config.ts` | L-CSV-API, L-CSV-UI, L-TOUR | write when those merge | todo |
+| L-E2E | W3 | C / Sonnet | `e2e/**`, `playwright.config.ts` | L-CSV-API, L-CSV-UI, L-TOUR | `briefs/W3-L-E2E.md` | doing |
 | L-POLISH | W4 | G / Hydrogen | assigned per finding | W3 done | write at W3 gate | todo |
 
 ## Contract Change Requests

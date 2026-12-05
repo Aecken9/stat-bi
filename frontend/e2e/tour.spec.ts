@@ -153,3 +153,12 @@ test('Back returns a step; Esc and Exit close the tour and drop tour=1', async (
   await page.getByTestId('tour-exit').click();
   await expectTourClosed(page);
 });
+
+test('the summary offers a CSV upload and leaves the tour', async ({ page }) => {
+  await page.goto('/?tour=1&tour_step=summary');
+  await page.getByTestId('tour-summary-csv').click();
+
+  await expect(page.getByTestId('csv-upload-modal')).toBeVisible();
+  await expect(bar(page)).toHaveCount(0);
+  await expect(page).not.toHaveURL(/[?&]tour(_step)?=/);
+});
