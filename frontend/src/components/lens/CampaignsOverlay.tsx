@@ -58,6 +58,7 @@ export function CampaignsLensBanner({
             EB Shrinkage
           </button>
           <button
+            data-testid="campaigns-view-funnel"
             type="button"
             disabled={!hasFunnel}
             aria-pressed={mode === 'funnel' && hasFunnel}

@@ -1024,6 +1024,7 @@ export function DashboardGrid({
               className="inline-flex rounded-sm border border-border bg-surface-muted p-0.5 text-[11px]"
             >
               <button
+                data-testid="aov-view-quarters"
                 type="button"
                 aria-pressed={aovView === 'quarters'}
                 onClick={() => setAovView('quarters')}

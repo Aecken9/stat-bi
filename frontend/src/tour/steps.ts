@@ -19,6 +19,8 @@ export interface StepProbe {
 export interface StepControl {
   element: HTMLButtonElement;
   isOn: boolean;
+  /** Read before switching on: the returned call puts the card back as it was. */
+  prepareUndo: () => () => void;
 }
 
 export interface TourStep {
@@ -118,29 +120,38 @@ function probeForestPlot(): StepProbe {
   return { status: fitting ? 'loading' : 'ready', candidates: [[card]] };
 }
 
-function groupButton(
-  chartId: string,
-  groupLabel: string,
-  label: string,
-): HTMLButtonElement | undefined {
-  const buttons = document.querySelectorAll<HTMLButtonElement>(
-    `[data-chart-card="${chartId}"] [role="group"][aria-label="${groupLabel}"] button`,
+function cardButton(chartId: string, testId: string): HTMLButtonElement | null {
+  return document.querySelector<HTMLButtonElement>(
+    `[data-chart-card="${chartId}"] [data-testid="${testId}"]`,
   );
-  return Array.from(buttons).find((button) => button.textContent?.trim() === label);
 }
 
-function control(
-  element: HTMLButtonElement | null | undefined,
-  stateAttribute: 'aria-pressed' | 'aria-checked' | 'aria-selected',
-): StepControl[] {
-  return element ? [{ element, isOn: element.getAttribute(stateAttribute) === 'true' }] : [];
+type StateAttribute = 'aria-pressed' | 'aria-checked' | 'aria-selected';
+
+/** A switch is undone by pressing it again, a choice in a group by the one it replaced. */
+function undoFor(element: HTMLButtonElement, attribute: StateAttribute): () => void {
+  const previous =
+    attribute === 'aria-checked'
+      ? element
+      : element.closest('[role="group"]')?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+  return () => {
+    if (element.isConnected && element.getAttribute(attribute) === 'true') previous?.click();
+  };
+}
+
+function control(element: HTMLButtonElement | null, attribute: StateAttribute): StepControl[] {
+  if (!element) return [];
+  return [
+    {
+      element,
+      isOn: element.getAttribute(attribute) === 'true',
+      prepareUndo: () => undoFor(element, attribute),
+    },
+  ];
 }
 
 function campaignControls(): StepControl[] {
-  return control(
-    groupButton('campaigns', 'Campaign statistical view', 'Funnel Plot'),
-    'aria-pressed',
-  );
+  return control(cardButton('campaigns', 'campaigns-view-funnel'), 'aria-pressed');
 }
 
 function aovControls(): StepControl[] {
@@ -148,7 +159,7 @@ function aovControls(): StepControl[] {
     '[data-chart-card="aov"] [data-toggle="exclude-top-1pct"]',
   );
   return [
-    ...control(groupButton('aov', 'Order value view', 'Quarterly AOV'), 'aria-pressed'),
+    ...control(cardButton('aov', 'aov-view-quarters'), 'aria-pressed'),
     ...control(trim, 'aria-checked'),
   ];
 }

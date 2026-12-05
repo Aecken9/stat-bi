@@ -71,11 +71,26 @@ function StatusLine({
   );
 }
 
+const FOCUS_WAIT_MS = 3000;
+
+/** Move focus to a link's destination once it has rendered. */
+function focusWhenShown(selector: string): void {
+  const until = Date.now() + FOCUS_WAIT_MS;
+  const attempt = () => {
+    const destination = document.querySelector<HTMLElement>(selector);
+    if (destination) destination.focus({ preventScroll: true });
+    else if (Date.now() < until) requestAnimationFrame(attempt);
+  };
+  requestAnimationFrame(attempt);
+}
+
 function Summary({ audit, onLeave }: { audit: TourAudit; onLeave: () => void }) {
   // No waiting on the audit here: a late navigation would pull the user back.
   const openLatency = () => {
     onLeave();
     useDashboardStore.getState().openStatLabWithPreset(presetFrom(audit, 'changepoint'));
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    focusWhenShown('[data-testid="statlab-tab-timeseries"][aria-selected="true"]');
   };
   // The upload modal's state lives in App; the header button is its way in.
   const openUpload = () => {
@@ -174,7 +189,7 @@ export const TourDock = forwardRef<HTMLDivElement, TourDockProps>(function TourD
           ))}
         </span>
         <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-ink">
-          {step?.title ?? 'Tour complete: five blindspots, one lens'}
+          {step?.title ?? 'Tour complete: every blindspot, one lens'}
         </h2>
         <button type="button" data-testid="tour-exit" onClick={onExit} className={QUIET_BUTTON}>
           Exit <span className="text-[10px]">(Esc)</span>
