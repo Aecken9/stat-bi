@@ -331,7 +331,7 @@ export function buildChannelLensChart(
   const periodLabel =
     periodLabels.length >= 2
       ? `${firstPeriod} vs ${secondPeriod}`
-      : 'Period comparison';
+      : '';
 
   const overlayByChannel = new Map<string, ChannelLensRow>(
     (overlay?.channels ?? []).map((entry) => [entry.channel, entry]),
@@ -720,7 +720,7 @@ function buildShrinkageChart(
         size: 10,
         color: theme.colors.accentText,
       },
-      text: `┆ Pooled ${pooled.toFixed(1)}%`,
+      text: `┆ Pooled ${pooled.toFixed(2)}%`,
     });
   }
 
@@ -885,7 +885,7 @@ function buildFunnelChart(
         color: theme.colors.warning,
         line: { color: theme.colors.surface, width: 1.5 },
       },
-      showlegend: false,
+      showlegend: true,
       hovertemplate:
         '<b>%{text}</b> (%{customdata[0]})<br>Sessions (n): %{x:,} · Orders: %{customdata[1]} · ROI: %{customdata[5]}<br>Raw: %{y:.2f}% · EB Shrunk: %{customdata[2]}<br>Rank: %{customdata[3]} · BH q = %{customdata[4]}<extra></extra>',
     });
@@ -950,7 +950,7 @@ function buildFunnelChart(
         size: 10,
         color: theme.colors.accentText,
       },
-      text: `— Pooled ${pooled.toFixed(1)}%`,
+      text: `— Pooled ${pooled.toFixed(2)}%`,
     });
   }
 
@@ -961,8 +961,9 @@ function buildFunnelChart(
       yref: 'y',
       x: mirage.row.sessions,
       y: mirage.row.conversion_pct,
-      ax: 76,
-      ay: -14,
+      // Up and to the right, above the control limits the point is read against.
+      ax: 96,
+      ay: -66,
       arrowcolor: theme.colors.warning,
       arrowhead: 2,
       arrowsize: 0.85,

@@ -157,7 +157,7 @@ function buildTraditionalChannelChart(data: ChannelChartData): {
   const periodLabel =
     periodLabels.length >= 2
       ? `${firstPeriod} vs ${secondPeriod}`
-      : 'Period comparison';
+      : '';
 
   const categories = rows.map((r) => r.channel);
   const firstRates = rows.map((r) => r.q2.conversion_pct);
@@ -766,6 +766,7 @@ export function DashboardGrid({
         : buildTraditionalChannelChart(channelData),
     [isStatistical, channelData, channelOverlay],
   );
+  const channelPeriods = channelPlot.periodLabel ? `, ${channelPlot.periodLabel}` : '';
 
   // 3. Campaigns plot (memoized)
   const campaignsLensActive = isStatistical && campaignsOverlay !== null;
@@ -903,8 +904,8 @@ export function DashboardGrid({
           title="Channel Funnel & Mix"
           subtitle={
             isStatistical && channelOverlay
-              ? `Channel conversion with 95% CIs & Kitagawa breakdown, ${channelPlot.periodLabel}`
-              : `Acquisition channel conversion rate, ${channelPlot.periodLabel}`
+              ? `Channel conversion with 95% CIs & Kitagawa breakdown${channelPeriods}`
+              : `Acquisition channel conversion rate${channelPeriods}`
           }
           summaryNote={channelPlot.overallNote}
           lensBanner={
