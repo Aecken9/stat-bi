@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Data, Layout, Shape } from 'plotly.js';
 import { post } from '../../api/client';
 import { theme } from '../../theme';
+import { ChannelBreakdown } from './ChannelBreakdown';
 import { ChartFrame } from './ChartFrame';
 import {
   formatInt,
@@ -18,6 +19,7 @@ import {
 } from './format';
 import { InterpretationCard } from './InterpretationCard';
 import { ModuleErrorBanner } from './ModuleErrorBanner';
+import { quarterWindow } from './quarters';
 import {
   ALPHA_OPTIONS,
   narrowHypothesisResult,
@@ -1049,6 +1051,7 @@ export function HypothesisModule({
 
   const [response, setResponse] = useState<HypothesisResponse | null>(null);
   const [runMetric, setRunMetric] = useState<string>(metric);
+  const [runRequest, setRunRequest] = useState<HypothesisRequest | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<ModuleErrorState | null>(null);
 
@@ -1093,6 +1096,7 @@ export function HypothesisModule({
         if (controller.signal.aborted) return;
         setResponse(res);
         setRunMetric(payload.metric);
+        setRunRequest(payload);
         setLoading(false);
       })
       .catch((err: unknown) => {
@@ -1181,6 +1185,13 @@ export function HypothesisModule({
     : undefined;
   const narrowed = response ? narrowHypothesisResult(response.result) : null;
   const charts = (response?.charts ?? {}) as HypothesisChartsPayload;
+  // Conversion compared between two quarters also gets its split by channel.
+  const byQuarter =
+    runRequest !== null &&
+    isNovaCart(dataset) &&
+    runRequest.metric === 'converted' &&
+    runRequest.group_by === 'quarter';
+  const channelWindow = byQuarter ? quarterWindow(runRequest.groups, runRequest.filters) : null;
 
   return (
     <div className="min-w-0 space-y-5">
@@ -1525,6 +1536,20 @@ export function HypothesisModule({
             sqlTitle="Stat Lab · Hypothesis & A/B"
             onInspectSql={onInspectSql}
           />
+
+          {byQuarter && channelWindow && (
+            <ChannelBreakdown
+              filters={runRequest.filters}
+              window={channelWindow}
+              onInspectSql={onInspectSql}
+            />
+          )}
+          {byQuarter && !channelWindow && (
+            <p className="rounded-md border border-dashed border-border-strong bg-surface-subtle px-4 py-2.5 text-xs text-ink-muted">
+              To see conversion split by channel, compare two consecutive quarters that the date
+              filters cover whole.
+            </p>
+          )}
 
           {narrowed.test === 'two_proportion_z' && (
             <BinaryResultView
