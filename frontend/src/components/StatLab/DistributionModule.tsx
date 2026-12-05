@@ -14,8 +14,6 @@ import {
 import { InterpretationCard } from './InterpretationCard';
 import { ModuleErrorBanner } from './ModuleErrorBanner';
 import {
-  DISTRIBUTION_METRICS,
-  getMetricUnit,
   type DistributionRequest,
   type DistributionResponse,
   type Filters,
@@ -24,11 +22,22 @@ import {
   type ModuleErrorState,
   type QqPayload,
   type SqlTraceEntry,
+  type StatLabOptionsResponse,
   type StatLabPreset,
 } from './types';
+import {
+  distributionLabel,
+  isNovaCart,
+  metricUnit,
+  pickDefault,
+  presetRequest,
+  unitText,
+} from './vocabulary';
 
 export interface DistributionModuleProps {
   filters: Filters;
+  /** Vocabulary of the active dataset; the workbench remounts on dataset change. */
+  options: StatLabOptionsResponse;
   preset: StatLabPreset | null;
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
 }
@@ -46,14 +55,19 @@ function quantileLinear(sorted: number[], p: number): number {
 
 export function DistributionModule({
   filters,
+  options,
   preset,
   onInspectSql,
 }: DistributionModuleProps) {
-  const [metric, setMetric] = useState<string>('gross_revenue');
+  const dataset = options.dataset;
+  const metricOptions = options.distribution.metrics;
+  const [metric, setMetric] = useState<string>(() =>
+    pickDefault(dataset, metricOptions, 'gross_revenue'),
+  );
   const [trimPct, setTrimPct] = useState<number>(5);
 
   const [response, setResponse] = useState<DistributionResponse | null>(null);
-  const [runMetric, setRunMetric] = useState<string>('gross_revenue');
+  const [runMetric, setRunMetric] = useState<string>(metric);
   const [runTrimPct, setRunTrimPct] = useState<number>(5);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<ModuleErrorState | null>(null);
@@ -105,28 +119,16 @@ export function DistributionModule({
     };
   }, [cancelDebounce]);
 
+  // Mirror a preset in the form and run it as sent (StrictMode-safe).
   useEffect(() => {
-    if (!preset || preset.module !== 'distribution') return;
+    if (!preset) return;
     cancelDebounce();
 
     const p = preset.params;
-    const nextMetric =
-      typeof p.metric === 'string' && p.metric.length > 0
-        ? p.metric
-        : 'gross_revenue';
-    const nextTrim =
-      typeof p.trim_pct === 'number' && p.trim_pct >= 0 && p.trim_pct <= 5
-        ? p.trim_pct
-        : 5;
+    if (typeof p.metric === 'string') setMetric(p.metric);
+    if (typeof p.trim_pct === 'number') setTrimPct(p.trim_pct);
 
-    setMetric(nextMetric);
-    setTrimPct(nextTrim);
-
-    const controller = executeRun({
-      filters: preset.filters,
-      metric: nextMetric,
-      trim_pct: nextTrim,
-    });
+    const controller = executeRun(presetRequest<DistributionRequest>(preset));
     return () => {
       controller.abort();
       if (abortRef.current === controller) {
@@ -136,8 +138,11 @@ export function DistributionModule({
     };
   }, [preset, cancelDebounce, executeRun]);
 
+  const hasValidVocabulary = metricOptions.length > 0;
+
   const handleTrimSliderChange = (nextTrim: number) => {
     setTrimPct(nextTrim);
+    if (!hasValidVocabulary) return;
     cancelDebounce();
     debounceRef.current = window.setTimeout(() => {
       debounceRef.current = null;
@@ -150,6 +155,13 @@ export function DistributionModule({
   };
 
   const handleSubmit = () => {
+    if (!hasValidVocabulary) {
+      setError({
+        code: 'insufficient_data',
+        message: 'Distribution analysis requires at least one numeric column.',
+      });
+      return;
+    }
     cancelDebounce();
     executeRun({
       filters,
@@ -158,8 +170,10 @@ export function DistributionModule({
     });
   };
 
-  const unit = getMetricUnit(runMetric);
-  const unitLabel = unit === 'usd' ? 'USD' : unit;
+  const unit = metricUnit(dataset, runMetric);
+  const unitLabel = unitText(unit);
+  const unitSuffix = unitLabel ? ` (${unitLabel})` : '';
+  const novaCart = isNovaCart(dataset);
 
   const histPayload = response?.histogram as HistogramPayload | undefined;
   const kdePayload = response?.kde as KdePayload | undefined;
@@ -307,7 +321,7 @@ export function DistributionModule({
     const layout: Partial<Layout> = {
       barmode: 'overlay',
       margin: { l: 50, r: 54, t: 32, b: 44 },
-      xaxis: { title: { text: `${runMetric} (${unitLabel})` } },
+      xaxis: { title: { text: `${runMetric}${unitSuffix}` } },
       yaxis: { title: { text: 'Observations' }, rangemode: 'tozero' },
       yaxis2: {
         title: { text: 'KDE Density' },
@@ -320,7 +334,7 @@ export function DistributionModule({
     };
 
     return { data: traces, layout, hasOverflow };
-  }, [response, histPayload, kdePayload, runMetric, unit, unitLabel]);
+  }, [response, histPayload, kdePayload, runMetric, unit, unitLabel, unitSuffix]);
 
   const qqPlot = useMemo(() => {
     if (
@@ -376,11 +390,11 @@ export function DistributionModule({
     const layout: Partial<Layout> = {
       margin: { l: 54, r: 18, t: 28, b: 44 },
       xaxis: { title: { text: 'Theoretical Normal Quantiles (z)' } },
-      yaxis: { title: { text: `Sample Quantiles (${unitLabel})` } },
+      yaxis: { title: { text: `Sample Quantiles${unitSuffix}` } },
     };
 
     return { data, layout };
-  }, [qqPayload, unitLabel]);
+  }, [qqPayload, unitLabel, unitSuffix]);
 
   const sensitivityPlot = useMemo(() => {
     if (!response || response.sensitivity.length === 0) return null;
@@ -429,11 +443,11 @@ export function DistributionModule({
         title: { text: 'Trim % (removed from each tail)' },
         ticksuffix: '%',
       },
-      yaxis: { title: { text: `Trimmed Mean (${unitLabel})` } },
+      yaxis: { title: { text: `Trimmed Mean${unitSuffix}` } },
     };
 
     return { data, layout };
-  }, [response, runTrimPct, unit, unitLabel]);
+  }, [response, runTrimPct, unit, unitLabel, unitSuffix]);
 
   const meanMedianGap = response
     ? response.summary.mean - response.summary.median
@@ -458,76 +472,85 @@ export function DistributionModule({
         }}
         className="rounded-lg border border-border bg-surface p-5 shadow-card"
       >
-        <div className="flex flex-wrap items-end gap-5">
-          <div className="min-w-[220px] flex-1">
-            <label
-              htmlFor="distribution-metric"
-              className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-            >
-              Metric
-            </label>
-            <select
-              id="distribution-metric"
-              data-testid="distribution-metric"
-              value={metric}
-              onChange={(e) => setMetric(e.target.value)}
-              className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              {DISTRIBUTION_METRICS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+        {!hasValidVocabulary ? (
+          <div className="rounded-md border border-dashed border-border-strong bg-surface-subtle p-4 text-xs text-ink-muted">
+            Distribution &amp; outlier sensitivity analysis requires at least one
+            numeric column.
           </div>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-end gap-5">
+              <div className="min-w-[220px] flex-1">
+                <label
+                  htmlFor="distribution-metric"
+                  className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                >
+                  Metric
+                </label>
+                <select
+                  id="distribution-metric"
+                  data-testid="distribution-metric"
+                  value={metric}
+                  onChange={(e) => setMetric(e.target.value)}
+                  className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
+                >
+                  {metricOptions.map((m) => (
+                    <option key={m} value={m}>
+                      {distributionLabel(dataset, m)}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-          <div className="min-w-[240px] flex-1">
-            <div className="flex items-center justify-between">
-              <label
-                htmlFor="distribution-trim-slider"
-                className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+              <div className="min-w-[240px] flex-1">
+                <div className="flex items-center justify-between">
+                  <label
+                    htmlFor="distribution-trim-slider"
+                    className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                  >
+                    Tail Trim Sensitivity (Each Tail)
+                  </label>
+                  <span className="tabular-nums rounded-sm bg-accent-subtle px-2 py-0.5 font-mono text-xs font-semibold text-accent-ink">
+                    {trimPct.toFixed(1)}%
+                  </span>
+                </div>
+                <input
+                  id="distribution-trim-slider"
+                  data-testid="distribution-trim-slider"
+                  type="range"
+                  min={0}
+                  max={5}
+                  step={0.5}
+                  value={trimPct}
+                  onChange={(e) => handleTrimSliderChange(Number(e.target.value))}
+                  className="mt-2.5 h-2 w-full cursor-pointer accent-accent"
+                />
+                <div className="mt-1 flex justify-between tabular-nums text-[10px] text-ink-muted">
+                  <span>0% (raw)</span>
+                  <span>1%</span>
+                  <span>2%</span>
+                  <span>3%</span>
+                  <span>4%</span>
+                  <span>5%</span>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                data-testid="distribution-run"
+                disabled={loading}
+                className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-xs font-semibold text-surface shadow-card transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
               >
-                Tail Trim Sensitivity (Each Tail)
-              </label>
-              <span className="tabular-nums rounded-sm bg-accent-subtle px-2 py-0.5 font-mono text-xs font-semibold text-accent-ink">
-                {trimPct.toFixed(1)}%
-              </span>
+                {loading ? 'Updating…' : 'Analyze Distribution'}
+              </button>
             </div>
-            <input
-              id="distribution-trim-slider"
-              data-testid="distribution-trim-slider"
-              type="range"
-              min={0}
-              max={5}
-              step={0.5}
-              value={trimPct}
-              onChange={(e) => handleTrimSliderChange(Number(e.target.value))}
-              className="mt-2.5 h-2 w-full cursor-pointer accent-accent"
-            />
-            <div className="mt-1 flex justify-between tabular-nums text-[10px] text-ink-muted">
-              <span>0% (raw)</span>
-              <span>1%</span>
-              <span>2%</span>
-              <span>3%</span>
-              <span>4%</span>
-              <span>5%</span>
-            </div>
-          </div>
 
-          <button
-            type="submit"
-            data-testid="distribution-run"
-            disabled={loading}
-            className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-xs font-semibold text-surface shadow-card transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {loading ? 'Updating…' : 'Analyze Distribution'}
-          </button>
-        </div>
-
-        <p className="mt-2.5 text-[11px] text-ink-muted">
-          Dragging the trim slider updates live (debounced) to show how top/bottom tail
-          trimming pulls the mean toward the median.
-        </p>
+            <p className="mt-2.5 text-[11px] text-ink-muted">
+              Dragging the trim slider updates live (debounced) to show how top/bottom tail
+              trimming pulls the mean toward the median.
+            </p>
+          </>
+        )}
       </form>
 
       {error && <ModuleErrorBanner error={error} onRetry={handleSubmit} />}
@@ -538,13 +561,13 @@ export function DistributionModule({
         </div>
       )}
 
-      {!loading && !error && !response && (
+      {hasValidVocabulary && !loading && !error && !response && (
         <div className="rounded-lg border border-dashed border-border-strong bg-surface-subtle p-8 text-center">
           <p className="text-sm font-medium text-ink">
             Pick a metric and trim level, then click Analyze Distribution
           </p>
           <p className="mt-1 text-xs text-ink-muted">
-            Exposes whale skew, non-normality, and upper-fence outliers hidden behind averages.
+            Exposes skew, non-normality, and upper-fence outliers hidden behind averages.
           </p>
         </div>
       )}
@@ -595,7 +618,9 @@ export function DistributionModule({
                         : ''}
                     </td>
                     <td className="px-4 py-2.5 text-ink-secondary">
-                      Sensitive to extreme right-tail whales
+                      {novaCart
+                        ? 'Sensitive to extreme right-tail whales'
+                        : 'Sensitive to extreme values'}
                     </td>
                   </tr>
                   <tr className="hover:bg-surface-subtle/60">
@@ -627,7 +652,9 @@ export function DistributionModule({
                       Baseline
                     </td>
                     <td className="px-4 py-2.5 text-ink-secondary">
-                      Typical observation unaffected by whales
+                      {novaCart
+                        ? 'Typical observation unaffected by whales'
+                        : 'Typical observation, unaffected by extremes'}
                     </td>
                   </tr>
                 </tbody>
@@ -741,7 +768,9 @@ export function DistributionModule({
                 Normal Q-Q Diagnostic Plot
               </h4>
               <p className="mt-0.5 text-xs text-ink-muted">
-                Upward bend above the dashed line reveals a heavy right tail.
+                {novaCart
+                  ? 'Upward bend above the dashed line reveals a heavy right tail.'
+                  : 'Points bending away from the dashed line mark tails heavier or lighter than normal.'}
               </p>
               <div className="mt-2">
                 {qqPlot ? (
@@ -766,8 +795,9 @@ export function DistributionModule({
                 Trim Sensitivity Curve (0% to 5% Each Tail)
               </h4>
               <p className="mt-0.5 text-xs text-ink-muted">
-                A steep drop between 0% and 1% trim confirms that a small cluster of whales
-                inflates the headline mean.
+                {novaCart
+                  ? 'A steep drop between 0% and 1% trim confirms that a small cluster of whales inflates the headline mean.'
+                  : 'A steep change between 0% and 1% trim means a few extreme values move the mean.'}
               </p>
               <div className="mt-2">
                 {sensitivityPlot ? (
@@ -808,8 +838,8 @@ export function DistributionModule({
                       </td>
                     </tr>
                   ) : (
-                    topOutliers.map((o) => (
-                      <tr key={String(o.id)} className="hover:bg-surface-subtle/60">
+                    topOutliers.map((o, idx) => (
+                      <tr key={`${o.id}-${idx}`} className="hover:bg-surface-subtle/60">
                         <td className="px-4 py-1.5 font-mono text-xs text-ink-secondary">
                           #{o.id}
                         </td>

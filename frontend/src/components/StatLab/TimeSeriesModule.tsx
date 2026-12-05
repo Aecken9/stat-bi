@@ -13,20 +13,29 @@ import {
 import { InterpretationCard } from './InterpretationCard';
 import { ModuleErrorBanner } from './ModuleErrorBanner';
 import {
-  TIMESERIES_METRICS,
-  getMetricUnit,
   type FilterOptionsResponse,
   type Filters,
   type ModuleErrorState,
   type SqlTraceEntry,
+  type StatLabOptionsResponse,
   type StatLabPreset,
   type TimeseriesRequest,
   type TimeseriesResponse,
 } from './types';
+import {
+  isNovaCart,
+  metricUnit,
+  pickDefault,
+  presetRequest,
+  timeseriesLabel,
+  unitText,
+} from './vocabulary';
 
 export interface TimeSeriesModuleProps {
   filters: Filters;
   filterOptions: FilterOptionsResponse | null;
+  /** Vocabulary of the active dataset; the workbench remounts on dataset change. */
+  options: StatLabOptionsResponse;
   preset: StatLabPreset | null;
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
 }
@@ -41,21 +50,28 @@ function rgbToRgba(hex: string, alpha: number): string {
 export function TimeSeriesModule({
   filters,
   filterOptions,
+  options,
   preset,
   onInspectSql,
 }: TimeSeriesModuleProps) {
   const setFilterValues = useDashboardStore((s) => s.setFilterValues);
 
-  const [metric, setMetric] = useState<string>('checkout_latency_ms');
+  const dataset = options.dataset;
+  const metricOptions = options.timeseries.metrics;
+  const [metric, setMetric] = useState<string>(() =>
+    pickDefault(dataset, metricOptions, 'checkout_latency_ms'),
+  );
   const [freq, setFreq] = useState<'D' | 'W'>('D');
   const [horizonInput, setHorizonInput] = useState<string>('30');
 
   const [response, setResponse] = useState<TimeseriesResponse | null>(null);
-  const [runMetric, setRunMetric] = useState<string>('checkout_latency_ms');
+  const [runMetric, setRunMetric] = useState<string>(metric);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<ModuleErrorState | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+
+  const supportsDeviceFilter = options.filters.includes('devices');
 
   const deviceOptions = useMemo(
     () =>
@@ -110,30 +126,16 @@ export function TimeSeriesModule({
     return () => abortRef.current?.abort();
   }, []);
 
+  // Mirror a preset in the form and run it as sent (StrictMode-safe).
   useEffect(() => {
-    if (!preset || preset.module !== 'timeseries') return;
+    if (!preset) return;
 
     const p = preset.params;
-    const nextMetric =
-      typeof p.metric === 'string' && p.metric.length > 0
-        ? p.metric
-        : 'checkout_latency_ms';
-    const nextFreq: 'D' | 'W' = p.freq === 'W' ? 'W' : 'D';
-    const nextHorizon =
-      typeof p.horizon === 'number' && p.horizon >= 1 && p.horizon <= 365
-        ? Math.round(p.horizon)
-        : 30;
+    if (typeof p.metric === 'string') setMetric(p.metric);
+    setFreq(p.freq === 'W' ? 'W' : 'D');
+    setHorizonInput(String(typeof p.horizon === 'number' ? p.horizon : 30));
 
-    setMetric(nextMetric);
-    setFreq(nextFreq);
-    setHorizonInput(String(nextHorizon));
-
-    const controller = executeRun({
-      filters: preset.filters,
-      metric: nextMetric,
-      freq: nextFreq,
-      horizon: nextHorizon,
-    });
+    const controller = executeRun(presetRequest<TimeseriesRequest>(preset));
     return () => {
       controller.abort();
       if (abortRef.current === controller) {
@@ -152,7 +154,16 @@ export function TimeSeriesModule({
     }
   };
 
+  const hasValidVocabulary = metricOptions.length > 0;
+
   const handleSubmit = () => {
+    if (!hasValidVocabulary) {
+      setError({
+        code: 'insufficient_data',
+        message: 'Time-Series analysis requires a date column in this dataset.',
+      });
+      return;
+    }
     if (!horizonValid) {
       setError({
         code: 'bad_filter',
@@ -168,8 +179,14 @@ export function TimeSeriesModule({
     });
   };
 
-  const unit = getMetricUnit(runMetric);
-  const unitLabel = unit === 'usd' ? 'USD' : unit === 'pct' ? '%' : unit;
+  const unit =
+    !isNovaCart(dataset) && runMetric === 'rows'
+      ? 'count'
+      : metricUnit(dataset, runMetric);
+  const unitLabel = isNovaCart(dataset) ? unitText(unit) : '';
+  const valueAxisTitle = isNovaCart(dataset)
+    ? unitLabel
+    : timeseriesLabel(dataset, runMetric, options.distribution.metrics);
 
   const stlPanels = useMemo(() => {
     if (!response || response.stl.length === 0) return null;
@@ -363,7 +380,7 @@ export function TimeSeriesModule({
     const layout: Partial<Layout> = {
       margin: { l: 58, r: 18, t: 28, b: 44 },
       xaxis: { title: { text: 'Date' } },
-      yaxis: { title: { text: unitLabel } },
+      yaxis: { title: { text: valueAxisTitle } },
       shapes: [
         {
           type: 'line',
@@ -390,7 +407,7 @@ export function TimeSeriesModule({
     };
 
     return { data: traces, layout };
-  }, [response, unitLabel]);
+  }, [response, unitLabel, valueAxisTitle]);
 
   const lastForecast =
     response && response.forecast.length > 0
@@ -407,113 +424,128 @@ export function TimeSeriesModule({
         }}
         className="rounded-lg border border-border bg-surface p-5 shadow-card"
       >
-        <div className="flex flex-wrap items-end gap-4">
-          <div className="min-w-[200px] flex-1">
-            <label
-              htmlFor="timeseries-metric"
-              className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-            >
-              Metric
-            </label>
-            <select
-              id="timeseries-metric"
-              data-testid="timeseries-metric"
-              value={metric}
-              onChange={(e) => setMetric(e.target.value)}
-              className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              {TIMESERIES_METRICS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+        {!hasValidVocabulary ? (
+          <div className="rounded-md border border-dashed border-border-strong bg-surface-subtle p-4 text-xs text-ink-muted">
+            Time-Series decomposition and forecasting require a date column in the
+            uploaded dataset.
           </div>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-end gap-4">
+              <div className="min-w-[200px] flex-1">
+                <label
+                  htmlFor="timeseries-metric"
+                  className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                >
+                  Metric
+                </label>
+                <select
+                  id="timeseries-metric"
+                  data-testid="timeseries-metric"
+                  value={metric}
+                  onChange={(e) => setMetric(e.target.value)}
+                  className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
+                >
+                  {metricOptions.map((m) => (
+                    <option key={m} value={m}>
+                      {timeseriesLabel(dataset, m, options.distribution.metrics)}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-          <div className="w-[140px]">
-            <label
-              htmlFor="timeseries-freq"
-              className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-            >
-              Frequency
-            </label>
-            <select
-              id="timeseries-freq"
-              data-testid="timeseries-freq"
-              value={freq}
-              onChange={(e) => setFreq(e.target.value as 'D' | 'W')}
-              className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              <option value="D">Daily (D)</option>
-              <option value="W">Weekly (W)</option>
-            </select>
-          </div>
+              <div className="w-[140px]">
+                <label
+                  htmlFor="timeseries-freq"
+                  className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                >
+                  Frequency
+                </label>
+                <select
+                  id="timeseries-freq"
+                  data-testid="timeseries-freq"
+                  value={freq}
+                  onChange={(e) => setFreq(e.target.value as 'D' | 'W')}
+                  className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <option value="D">Daily (D)</option>
+                  <option value="W">Weekly (W)</option>
+                </select>
+              </div>
 
-          <div className="w-[130px]">
-            <label
-              htmlFor="timeseries-horizon"
-              className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-            >
-              Horizon ({freq === 'W' ? 'weeks' : 'days'})
-            </label>
-            <input
-              id="timeseries-horizon"
-              data-testid="timeseries-horizon"
-              type="number"
-              min={1}
-              max={365}
-              value={horizonInput}
-              onChange={(e) => setHorizonInput(e.target.value)}
-              className={`mt-1.5 w-full rounded-md border bg-surface-subtle px-3 py-2 tabular-nums text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                horizonValid ? 'border-border' : 'border-critical'
-              }`}
-            />
-          </div>
+              <div className="w-[130px]">
+                <label
+                  htmlFor="timeseries-horizon"
+                  className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                >
+                  Horizon ({freq === 'W' ? 'weeks' : 'days'})
+                </label>
+                <input
+                  id="timeseries-horizon"
+                  data-testid="timeseries-horizon"
+                  type="number"
+                  min={1}
+                  max={365}
+                  value={horizonInput}
+                  onChange={(e) => setHorizonInput(e.target.value)}
+                  className={`mt-1.5 w-full rounded-md border bg-surface-subtle px-3 py-2 tabular-nums text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                    horizonValid ? 'border-border' : 'border-critical'
+                  }`}
+                />
+              </div>
 
-          <div className="w-[175px]">
-            <label
-              htmlFor="timeseries-device"
-              className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-            >
-              Device Filter
-            </label>
-            <select
-              id="timeseries-device"
-              data-testid="timeseries-device"
-              value={deviceSelectValue}
-              onChange={(e) => handleDeviceChange(e.target.value)}
-              className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              <option value="__all__">All devices</option>
-              {deviceSelectValue === '__multi__' && (
-                <option value="__multi__">
-                  Global ({activeDevices.join(', ')})
-                </option>
+              {supportsDeviceFilter && (
+                <div className="w-[175px]">
+                  <label
+                    htmlFor="timeseries-device"
+                    className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                  >
+                    Device Filter
+                  </label>
+                  <select
+                    id="timeseries-device"
+                    data-testid="timeseries-device"
+                    value={deviceSelectValue}
+                    onChange={(e) => handleDeviceChange(e.target.value)}
+                    className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    <option value="__all__">All devices</option>
+                    {deviceSelectValue === '__multi__' && (
+                      <option value="__multi__">
+                        Global ({activeDevices.join(', ')})
+                      </option>
+                    )}
+                    {deviceOptions.map((dev) => (
+                      <option key={dev} value={dev}>
+                        {dev}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               )}
-              {deviceOptions.map((dev) => (
-                <option key={dev} value={dev}>
-                  {dev}
-                </option>
-              ))}
-            </select>
-          </div>
 
-          <button
-            type="submit"
-            data-testid="timeseries-run"
-            disabled={loading || !horizonValid}
-            className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-xs font-semibold text-surface shadow-card transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {loading ? 'Decomposing…' : 'Analyze Series'}
-          </button>
-        </div>
+              <button
+                type="submit"
+                data-testid="timeseries-run"
+                disabled={loading || !horizonValid}
+                className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-xs font-semibold text-surface shadow-card transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {loading ? 'Decomposing…' : 'Analyze Series'}
+              </button>
+            </div>
 
-        <p className="mt-2.5 text-[11px] text-ink-muted">
-          Device selection syncs directly with the global filter bar. Use{' '}
-          <span className="font-mono text-ink-secondary">mobile</span> with{' '}
-          <span className="font-mono text-ink-secondary">checkout_latency_ms</span>{' '}
-          to isolate the mobile latency changepoint.
-        </p>
+            {supportsDeviceFilter && (
+              <p className="mt-2.5 text-[11px] text-ink-muted">
+                Device selection syncs directly with the global filter bar. Use{' '}
+                <span className="font-mono text-ink-secondary">mobile</span> with{' '}
+                <span className="font-mono text-ink-secondary">
+                  checkout_latency_ms
+                </span>{' '}
+                to isolate the mobile latency changepoint.
+              </p>
+            )}
+          </>
+        )}
       </form>
 
       {error && <ModuleErrorBanner error={error} onRetry={handleSubmit} />}
@@ -524,7 +556,7 @@ export function TimeSeriesModule({
         </div>
       )}
 
-      {!loading && !error && !response && (
+      {hasValidVocabulary && !loading && !error && !response && (
         <div className="rounded-lg border border-dashed border-border-strong bg-surface-subtle p-8 text-center">
           <p className="text-sm font-medium text-ink">
             Select a metric, frequency, and horizon, then click Analyze Series

@@ -15,8 +15,6 @@ import {
 import { InterpretationCard } from './InterpretationCard';
 import { ModuleErrorBanner } from './ModuleErrorBanner';
 import {
-  REGRESSION_FEATURES,
-  REGRESSION_OUTCOMES,
   type Coef,
   type Filters,
   type ModuleErrorState,
@@ -24,33 +22,70 @@ import {
   type RegressionRequest,
   type RegressionResponse,
   type SqlTraceEntry,
+  type StatLabOptionsResponse,
   type StatLabPreset,
 } from './types';
+import {
+  isNovaCart,
+  outcomeLabel,
+  predictorLabel,
+  presetRequest,
+} from './vocabulary';
 
 export interface RegressionModuleProps {
   filters: Filters;
+  /** Vocabulary of the active dataset; the workbench remounts on dataset change. */
+  options: StatLabOptionsResponse;
   preset: StatLabPreset | null;
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
 }
 
 const VIF_WARN_THRESHOLD = 5;
 
-function parseStringList(value: unknown, fallback: string[]): string[] {
-  if (!Array.isArray(value)) return fallback;
-  const cleaned = value.filter(
-    (entry): entry is string => typeof entry === 'string' && entry.length > 0,
-  );
-  return cleaned.length > 0 ? Array.from(new Set(cleaned)) : fallback;
+function asStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((entry): entry is string => typeof entry === 'string');
+}
+
+/** Predictors or controls that can sit beside `outcome` (same grain, not itself). */
+function compatibleFeatures(
+  options: StatLabOptionsResponse,
+  outcome: string,
+): string[] {
+  const grain = options.regression.outcomes.find((o) => o.name === outcome)?.grain;
+  return options.regression.predictors
+    .filter((f) => f.name !== outcome && (!grain || f.grains.includes(grain)))
+    .map((f) => f.name);
+}
+
+function defaultForm(options: StatLabOptionsResponse) {
+  const outcomes = options.regression.outcomes.map((o) => o.name);
+  if (isNovaCart(options.dataset) && outcomes.includes('net_margin')) {
+    return {
+      outcome: 'net_margin',
+      predictors: ['promo'],
+      controls: ['tenure_days', 'tier'],
+    };
+  }
+  const outcome = outcomes[0] ?? '';
+  return {
+    outcome,
+    predictors: compatibleFeatures(options, outcome).slice(0, 1),
+    controls: [] as string[],
+  };
 }
 
 export function RegressionModule({
   filters,
+  options,
   preset,
   onInspectSql,
 }: RegressionModuleProps) {
-  const [outcome, setOutcome] = useState<string>('net_margin');
-  const [predictors, setPredictors] = useState<string[]>(['promo']);
-  const [controls, setControls] = useState<string[]>(['tenure_days', 'tier']);
+  const dataset = options.dataset;
+  const [initialForm] = useState(() => defaultForm(options));
+  const [outcome, setOutcome] = useState<string>(initialForm.outcome);
+  const [predictors, setPredictors] = useState<string[]>(initialForm.predictors);
+  const [controls, setControls] = useState<string[]>(initialForm.controls);
   const [includeIntercept, setIncludeIntercept] = useState<boolean>(false);
 
   const [response, setResponse] = useState<RegressionResponse | null>(null);
@@ -60,9 +95,14 @@ export function RegressionModule({
 
   const abortRef = useRef<AbortController | null>(null);
 
-  const isSessionOutcome = outcome === 'converted';
-  const family: 'ols' | 'logit' = isSessionOutcome ? 'logit' : 'ols';
-  const activeOutcomeMeta = REGRESSION_OUTCOMES.find((o) => o.value === outcome);
+  const outcomeOptions = options.regression.outcomes;
+  const activeOutcomeMeta = outcomeOptions.find((o) => o.name === outcome) ?? null;
+  const family: 'ols' | 'logit' = activeOutcomeMeta?.family ?? 'ols';
+  const activeGrain = activeOutcomeMeta?.grain ?? 'row';
+  const featureOptions = useMemo(
+    () => options.regression.predictors.filter((feat) => feat.name !== outcome),
+    [options, outcome],
+  );
 
   const executeRun = useCallback((payload: RegressionRequest) => {
     abortRef.current?.abort();
@@ -97,32 +137,16 @@ export function RegressionModule({
     return () => abortRef.current?.abort();
   }, []);
 
+  // Mirror a preset in the form and run it as sent (StrictMode-safe).
   useEffect(() => {
-    if (!preset || preset.module !== 'regression') return;
+    if (!preset) return;
 
     const p = preset.params;
-    const nextOutcome =
-      typeof p.outcome === 'string' && p.outcome.length > 0
-        ? p.outcome
-        : 'net_margin';
-    const nextFamily: 'ols' | 'logit' =
-      nextOutcome === 'converted' ? 'logit' : 'ols';
-    const nextPredictors = parseStringList(p.predictors, ['promo']);
-    const nextControls = parseStringList(p.controls, []).filter(
-      (c) => !nextPredictors.includes(c),
-    );
+    if (typeof p.outcome === 'string') setOutcome(p.outcome);
+    setPredictors(asStringList(p.predictors));
+    setControls(asStringList(p.controls));
 
-    setOutcome(nextOutcome);
-    setPredictors(nextPredictors);
-    setControls(nextControls);
-
-    const controller = executeRun({
-      filters: preset.filters,
-      outcome: nextOutcome,
-      predictors: nextPredictors,
-      controls: nextControls,
-      family: nextFamily,
-    });
+    const controller = executeRun(presetRequest<RegressionRequest>(preset));
     return () => {
       controller.abort();
       if (abortRef.current === controller) {
@@ -134,16 +158,13 @@ export function RegressionModule({
 
   const handleOutcomeChange = (nextOutcome: string) => {
     setOutcome(nextOutcome);
-    if (nextOutcome === 'converted') {
-      const orderOnly = new Set(
-        REGRESSION_FEATURES.filter((f) => f.orderOnly).map((f) => f.value),
-      );
-      setPredictors((prev) => {
-        const filtered = prev.filter((item) => !orderOnly.has(item));
-        return filtered.length > 0 ? filtered : ['channel'];
-      });
-      setControls((prev) => prev.filter((item) => !orderOnly.has(item)));
-    }
+    const allowed = compatibleFeatures(options, nextOutcome);
+    setPredictors((prev) => {
+      const kept = prev.filter((item) => allowed.includes(item));
+      if (kept.length > 0) return kept;
+      return allowed.includes('channel') ? ['channel'] : allowed.slice(0, 1);
+    });
+    setControls((prev) => prev.filter((item) => allowed.includes(item)));
   };
 
   const togglePredictor = (name: string) => {
@@ -429,6 +450,12 @@ export function RegressionModule({
     return { data, layout };
   }, [charts.promo_share_pct_by_tier]);
 
+  const hasValidVocabulary =
+    outcomeOptions.length > 0 && options.regression.predictors.length > 1;
+  const activeOutcomeHint = activeOutcomeMeta
+    ? `Per ${activeOutcomeMeta.grain} · ${activeOutcomeMeta.family === 'logit' ? 'Logistic' : 'OLS'}`
+    : undefined;
+
   return (
     <div className="min-w-0 space-y-5">
       {/* Configuration Form */}
@@ -439,139 +466,148 @@ export function RegressionModule({
         }}
         className="space-y-4 rounded-lg border border-border bg-surface p-5 shadow-card"
       >
-        <div className="flex flex-wrap items-end gap-4">
-          <div className="min-w-[210px] flex-1">
-            <div className="flex items-center justify-between gap-2">
-              <label
-                htmlFor="regression-outcome"
-                className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-              >
-                Outcome (Y)
-              </label>
-              {activeOutcomeMeta?.hint && (
-                <span className="text-[10px] text-ink-muted">
-                  {activeOutcomeMeta.hint}
-                </span>
-              )}
-            </div>
-            <select
-              id="regression-outcome"
-              data-testid="regression-outcome"
-              value={outcome}
-              onChange={(e) => handleOutcomeChange(e.target.value)}
-              className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              {REGRESSION_OUTCOMES.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+        {!hasValidVocabulary ? (
+          <div className="rounded-md border border-dashed border-border-strong bg-surface-subtle p-4 text-xs text-ink-muted">
+            Regression modeling requires at least one numeric outcome and one
+            predictor column.
           </div>
-
-          <div className="w-[200px]">
-            <div className="flex items-center justify-between gap-2">
-              <label
-                htmlFor="regression-family"
-                className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-              >
-                Model Family
-              </label>
-              <span className="text-[10px] text-ink-muted">Auto</span>
-            </div>
-            <select
-              id="regression-family"
-              data-testid="regression-family"
-              value={family}
-              disabled
-              aria-label="Model family (derived from outcome)"
-              title="Derived automatically from outcome (OLS for continuous order outcomes, Logistic for binary conversion)"
-              className="mt-1.5 w-full cursor-not-allowed rounded-md border border-border bg-surface-muted px-3 py-2 text-xs font-medium text-ink-secondary"
-            >
-              <option value="ols">OLS (Linear)</option>
-              <option value="logit">Logistic (Logit)</option>
-            </select>
-          </div>
-
-          <button
-            type="submit"
-            data-testid="regression-run"
-            disabled={loading || predictors.length === 0}
-            className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-xs font-semibold text-surface shadow-card transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {loading ? 'Fitting…' : 'Fit Models'}
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <div>
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-                Primary Predictors (Naive &amp; Adjusted)
-              </span>
-              <span className="text-[11px] text-ink-muted">
-                {predictors.length} selected (min 1)
-              </span>
-            </div>
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {REGRESSION_FEATURES.map((feat) => {
-                const disabled = Boolean(feat.orderOnly && isSessionOutcome);
-                const selected = predictors.includes(feat.value);
-                return (
-                  <button
-                    key={feat.value}
-                    type="button"
-                    disabled={disabled}
-                    aria-pressed={selected}
-                    data-testid={`regression-predictor-${feat.value}`}
-                    onClick={() => togglePredictor(feat.value)}
-                    className={`rounded-sm border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40 ${
-                      selected
-                        ? 'border-accent bg-accent-subtle text-accent-ink'
-                        : 'border-border bg-surface-subtle text-ink-secondary hover:border-border-strong hover:text-ink'
-                    }`}
+        ) : (
+          <>
+            <div className="flex flex-wrap items-end gap-4">
+              <div className="min-w-[210px] flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="regression-outcome"
+                    className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
                   >
-                    {feat.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+                    Outcome (Y)
+                  </label>
+                  {activeOutcomeHint && (
+                    <span className="text-[10px] text-ink-muted">
+                      {activeOutcomeHint}
+                    </span>
+                  )}
+                </div>
+                <select
+                  id="regression-outcome"
+                  data-testid="regression-outcome"
+                  value={outcome}
+                  onChange={(e) => handleOutcomeChange(e.target.value)}
+                  className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
+                >
+                  {outcomeOptions.map((opt) => (
+                    <option key={opt.name} value={opt.name}>
+                      {outcomeLabel(dataset, opt.name)}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-          <div>
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-                Confounder Controls (Adjusted Model Only)
-              </span>
-              <span className="text-[11px] text-ink-muted">
-                {controls.length} selected
-              </span>
-            </div>
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {REGRESSION_FEATURES.map((feat) => {
-                const disabled = Boolean(feat.orderOnly && isSessionOutcome);
-                const selected = controls.includes(feat.value);
-                return (
-                  <button
-                    key={feat.value}
-                    type="button"
-                    disabled={disabled}
-                    aria-pressed={selected}
-                    data-testid={`regression-control-${feat.value}`}
-                    onClick={() => toggleControl(feat.value)}
-                    className={`rounded-sm border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40 ${
-                      selected
-                        ? 'border-signal/40 bg-signal-subtle text-signal'
-                        : 'border-border bg-surface-subtle text-ink-secondary hover:border-border-strong hover:text-ink'
-                    }`}
+              <div className="w-[200px]">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="regression-family"
+                    className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
                   >
-                    {feat.label}
-                  </button>
-                );
-              })}
+                    Model Family
+                  </label>
+                  <span className="text-[10px] text-ink-muted">Auto</span>
+                </div>
+                <select
+                  id="regression-family"
+                  data-testid="regression-family"
+                  value={family}
+                  disabled
+                  aria-label="Model family (derived from outcome)"
+                  title="Derived automatically from outcome (OLS for continuous outcomes, Logistic for binary 0/1 outcomes)"
+                  className="mt-1.5 w-full cursor-not-allowed rounded-md border border-border bg-surface-muted px-3 py-2 text-xs font-medium text-ink-secondary"
+                >
+                  <option value="ols">OLS (Linear)</option>
+                  <option value="logit">Logistic (Logit)</option>
+                </select>
+              </div>
+
+              <button
+                type="submit"
+                data-testid="regression-run"
+                disabled={loading || predictors.length === 0}
+                className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-xs font-semibold text-surface shadow-card transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {loading ? 'Fitting…' : 'Fit Models'}
+              </button>
             </div>
-          </div>
-        </div>
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                    Primary Predictors (Naive &amp; Adjusted)
+                  </span>
+                  <span className="text-[11px] text-ink-muted">
+                    {predictors.length} selected (min 1)
+                  </span>
+                </div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {featureOptions.map((feat) => {
+                    const disabled = !feat.grains.includes(activeGrain);
+                    const selected = predictors.includes(feat.name);
+                    return (
+                      <button
+                        key={feat.name}
+                        type="button"
+                        disabled={disabled}
+                        aria-pressed={selected}
+                        data-testid={`regression-predictor-${feat.name}`}
+                        onClick={() => togglePredictor(feat.name)}
+                        className={`rounded-sm border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40 ${
+                          selected
+                            ? 'border-accent bg-accent-subtle text-accent-ink'
+                            : 'border-border bg-surface-subtle text-ink-secondary hover:border-border-strong hover:text-ink'
+                        }`}
+                      >
+                        {predictorLabel(dataset, feat.name)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                    Confounder Controls (Adjusted Model Only)
+                  </span>
+                  <span className="text-[11px] text-ink-muted">
+                    {controls.length} selected
+                  </span>
+                </div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {featureOptions.map((feat) => {
+                    const disabled = !feat.grains.includes(activeGrain);
+                    const selected = controls.includes(feat.name);
+                    return (
+                      <button
+                        key={feat.name}
+                        type="button"
+                        disabled={disabled}
+                        aria-pressed={selected}
+                        data-testid={`regression-control-${feat.name}`}
+                        onClick={() => toggleControl(feat.name)}
+                        className={`rounded-sm border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40 ${
+                          selected
+                            ? 'border-signal/40 bg-signal-subtle text-signal'
+                            : 'border-border bg-surface-subtle text-ink-secondary hover:border-border-strong hover:text-ink'
+                        }`}
+                      >
+                        {predictorLabel(dataset, feat.name)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </>
+        )}
       </form>
 
       {error && <ModuleErrorBanner error={error} onRetry={handleSubmit} />}
@@ -582,7 +618,7 @@ export function RegressionModule({
         </div>
       )}
 
-      {!loading && !error && !response && (
+      {hasValidVocabulary && !loading && !error && !response && (
         <div className="rounded-lg border border-dashed border-border-strong bg-surface-subtle p-8 text-center">
           <p className="text-sm font-medium text-ink">
             Choose an outcome, predictors, and confounder controls, then click Fit Models
@@ -690,7 +726,10 @@ export function RegressionModule({
           </div>
 
           {/* Forest Plot */}
-          <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
+          <div
+            data-testid="regression-forest-plot"
+            className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card"
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
@@ -736,7 +775,9 @@ export function RegressionModule({
                 Residuals vs. Fitted Values
               </h4>
               <p className="mt-0.5 text-xs text-ink-muted">
-                Fan-shaped spread indicates heteroscedasticity (robust HC3 errors applied).
+                {isNovaCart(dataset)
+                  ? 'Fan-shaped spread indicates heteroscedasticity (robust HC3 errors applied).'
+                  : 'Fan-shaped spread indicates heteroscedasticity; the notes name the error estimator used.'}
               </p>
               <div className="mt-2">
                 {residualPlot ? (
@@ -773,8 +814,8 @@ export function RegressionModule({
           </div>
 
           {/* Coefficient & VIF Tables */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-            <div className="overflow-x-auto rounded-lg border border-border bg-surface shadow-card lg:col-span-2">
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+            <div className="overflow-x-auto rounded-lg border border-border bg-surface shadow-card xl:col-span-2">
               <div className="border-b border-border bg-surface-subtle px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
                 Coefficient Comparison
               </div>

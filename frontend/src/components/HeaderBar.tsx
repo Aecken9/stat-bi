@@ -1,7 +1,7 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { components } from '../api/types';
+import { DEFAULT_DATASET } from '../state/urlSync';
 import {
-  countActiveFilters,
   isValidIsoDate,
   useDashboardStore,
   type MultiFilterKey,
@@ -9,11 +9,17 @@ import {
 
 type Dataset = components['schemas']['Dataset'];
 type FilterOptionsResponse = components['schemas']['FilterOptionsResponse'];
+type StatLabOptionsResponse = components['schemas']['StatLabOptionsResponse'];
+type AllowedFilter = StatLabOptionsResponse['filters'][number];
 
 export interface HeaderBarProps {
   datasets: Dataset[];
   filterOptions: FilterOptionsResponse | null;
+  statLabOptions?: StatLabOptionsResponse | null;
+  /** First and last date of the active dataset, once known. */
+  dateBounds?: { min?: string | null; max?: string | null };
   isLoadingOptions?: boolean;
+  onOpenUpload?: () => void;
 }
 
 interface FilterDropdownProps {
@@ -88,6 +94,7 @@ function FilterDropdown({
       <button
         ref={triggerRef}
         type="button"
+        data-testid={`filter-${filterKey}`}
         disabled={disabled}
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -170,7 +177,10 @@ function FilterDropdown({
 export function HeaderBar({
   datasets,
   filterOptions,
+  statLabOptions = null,
+  dateBounds,
   isLoadingOptions = false,
+  onOpenUpload,
 }: HeaderBarProps) {
   const lens = useDashboardStore((s) => s.lens);
   const filters = useDashboardStore((s) => s.filters);
@@ -197,12 +207,56 @@ export function HeaderBar({
     setDraftFrom(effectiveDateFrom);
     setDraftTo(effectiveDateTo);
     setDateRangeError(null);
-  }, [effectiveDateFrom, effectiveDateTo]);
+    // The dataset too: two uploads can both have empty effective dates.
+  }, [filters.dataset, effectiveDateFrom, effectiveDateTo]);
 
   const activeDataset = datasets.find((d) => d.id === filters.dataset);
+  const isUploadDataset = filters.dataset !== DEFAULT_DATASET;
+  // Two uploads can share a file name; the id tells them apart.
+  const datasetLabel = (ds: Dataset) =>
+    datasets.some((other) => other.id !== ds.id && other.name === ds.name)
+      ? `${ds.name} · ${ds.id.replace(/^upload_/, '')}`
+      : ds.name;
   const hasUnknownDataset =
     datasets.length > 0 && !activeDataset && filters.dataset.length > 0;
-  const activeFilterCount = countActiveFilters(filters);
+
+  const hasOwnOptions = statLabOptions?.dataset === filters.dataset;
+  const allowedFilters = useMemo<Set<AllowedFilter>>(() => {
+    if (statLabOptions && statLabOptions.dataset === filters.dataset) {
+      return new Set(statLabOptions.filters);
+    }
+    if (!isUploadDataset) {
+      return new Set<AllowedFilter>([
+        'date',
+        'channels',
+        'regions',
+        'devices',
+        'tiers',
+      ]);
+    }
+    // Which filters fit an upload is unknown until its options arrive.
+    return new Set<AllowedFilter>();
+  }, [statLabOptions, filters.dataset, isUploadDataset]);
+
+  const activeFilterCount = useMemo(() => {
+    let count = 0;
+    if (allowedFilters.has('date') && (filters.date_from || filters.date_to)) {
+      count += 1;
+    }
+    if (allowedFilters.has('channels') && filters.channels?.length) {
+      count += filters.channels.length;
+    }
+    if (allowedFilters.has('regions') && filters.regions?.length) {
+      count += filters.regions.length;
+    }
+    if (allowedFilters.has('devices') && filters.devices?.length) {
+      count += filters.devices.length;
+    }
+    if (allowedFilters.has('tiers') && filters.tiers?.length) {
+      count += filters.tiers.length;
+    }
+    return count;
+  }, [allowedFilters, filters]);
 
   const commitDateRange = (nextFromDraft: string, nextToDraft: string) => {
     const fromValid = nextFromDraft === '' || isValidIsoDate(nextFromDraft);
@@ -248,16 +302,22 @@ export function HeaderBar({
 
   const pageTitle =
     activeNav === 'dashboard'
-      ? 'Executive BI Dashboard'
+      ? isUploadDataset
+        ? 'Uploaded Dataset Overview'
+        : 'Executive BI Dashboard'
       : activeNav === 'statlab'
         ? 'Integrated Stat Lab'
         : 'Datasets & CSV Ingestion';
 
   const pageSubtitle =
     activeNav === 'dashboard'
-      ? lens === 'statistical'
-        ? 'Statistical Lens active · 95% confidence intervals, median callouts & blindspot audit'
-        : 'Traditional BI view · Governed KPIs & performance breakdown'
+      ? isUploadDataset
+        ? lens === 'statistical'
+          ? 'Statistical Lens active · Skew, small-sample, missingness & multiple-testing checks'
+          : 'Column profiles & distributions for uploaded CSV'
+        : lens === 'statistical'
+          ? 'Statistical Lens active · 95% confidence intervals, median callouts & blindspot audit'
+          : 'Traditional BI view · Governed KPIs & performance breakdown'
       : activeNav === 'statlab'
         ? 'Statistical modeling studios over the active filtered cohort'
         : 'Built-in star schema and uploaded CSV tables';
@@ -295,10 +355,11 @@ export function HeaderBar({
             </label>
             <select
               id={datasetSelectId}
+              data-testid="dataset-select"
               value={filters.dataset}
               onChange={(e) => setDataset(e.target.value)}
               aria-label="Active dataset"
-              className="max-w-[240px] rounded-sm border border-border bg-surface-subtle px-2.5 py-1.5 text-xs font-medium text-ink transition-colors hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="max-w-[240px] xl:max-w-[300px] rounded-sm border border-border bg-surface-subtle px-2.5 py-1.5 text-xs font-medium text-ink transition-colors hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
               {datasets.length === 0 ? (
                 <option value={filters.dataset}>
@@ -313,13 +374,42 @@ export function HeaderBar({
                   )}
                   {datasets.map((ds) => (
                     <option key={ds.id} value={ds.id}>
-                      {ds.name} ({ds.source === 'builtin' ? 'Built-in' : 'CSV'})
+                      {datasetLabel(ds)} ({ds.source === 'builtin' ? 'Built-in' : 'CSV'})
                     </option>
                   ))}
                 </>
               )}
             </select>
           </div>
+
+          {onOpenUpload && (
+            <button
+              type="button"
+              data-testid="upload-csv-button"
+              onClick={onOpenUpload}
+              className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:bg-accent-subtle hover:text-accent-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <svg
+                className="h-3.5 w-3.5 shrink-0"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                aria-hidden="true"
+              >
+                <path
+                  d="M8 10.5V3m0 0L5.25 5.75M8 3l2.75 2.75"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M2.5 10.5v1.75A1.25 1.25 0 003.75 13.5h8.5a1.25 1.25 0 001.25-1.25V10.5"
+                  strokeLinecap="round"
+                />
+              </svg>
+              Upload CSV
+            </button>
+          )}
 
           {/* Traditional BI <-> Statistical Lens Toggle */}
           <div
@@ -329,6 +419,7 @@ export function HeaderBar({
           >
             <button
               type="button"
+              data-testid="lens-toggle-traditional"
               onClick={() => setLens('traditional')}
               aria-pressed={lens === 'traditional'}
               className={`inline-flex items-center gap-1.5 rounded-sm px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
@@ -354,6 +445,7 @@ export function HeaderBar({
             </button>
             <button
               type="button"
+              data-testid="lens-toggle-statistical"
               onClick={() => setLens('statistical')}
               aria-pressed={lens === 'statistical'}
               className={`inline-flex items-center gap-1.5 rounded-sm px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
@@ -391,44 +483,49 @@ export function HeaderBar({
         >
           <div className="flex flex-wrap items-center gap-2">
             {/* Date Range */}
-            <div
-              className={`inline-flex items-center gap-1.5 rounded-sm border bg-surface px-2.5 py-1 text-xs ${
-                dateRangeError ? 'border-critical' : 'border-border'
-              }`}
-            >
-              <span className="font-medium text-ink-muted">Date:</span>
-              <label htmlFor={dateFromId} className="sr-only">
-                Start date
-              </label>
-              <input
-                id={dateFromId}
-                type="date"
-                value={draftFrom}
-                min={filterOptions?.date_min}
-                max={filterOptions?.date_max}
-                disabled={isLoadingOptions}
-                aria-invalid={dateRangeError !== null}
-                onChange={(e) => handleDateFromChange(e.target.value)}
-                className="bg-transparent tabular-nums text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              />
-              <span className="text-ink-muted" aria-hidden="true">
-                –
-              </span>
-              <label htmlFor={dateToId} className="sr-only">
-                End date
-              </label>
-              <input
-                id={dateToId}
-                type="date"
-                value={draftTo}
-                min={filterOptions?.date_min}
-                max={filterOptions?.date_max}
-                disabled={isLoadingOptions}
-                aria-invalid={dateRangeError !== null}
-                onChange={(e) => handleDateToChange(e.target.value)}
-                className="bg-transparent tabular-nums text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              />
-            </div>
+            {allowedFilters.has('date') && (
+              <div
+                data-testid="filter-date-range"
+                className={`inline-flex items-center gap-1.5 rounded-sm border bg-surface px-2.5 py-1 text-xs ${
+                  dateRangeError ? 'border-critical' : 'border-border'
+                }`}
+              >
+                <span className="font-medium text-ink-muted">Date:</span>
+                <label htmlFor={dateFromId} className="sr-only">
+                  Start date
+                </label>
+                <input
+                  id={dateFromId}
+                  data-testid="filter-date-from"
+                  type="date"
+                  value={draftFrom}
+                  min={dateBounds?.min ?? undefined}
+                  max={dateBounds?.max ?? undefined}
+                  disabled={isLoadingOptions}
+                  aria-invalid={dateRangeError !== null}
+                  onChange={(e) => handleDateFromChange(e.target.value)}
+                  className="bg-transparent tabular-nums text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                />
+                <span className="text-ink-muted" aria-hidden="true">
+                  –
+                </span>
+                <label htmlFor={dateToId} className="sr-only">
+                  End date
+                </label>
+                <input
+                  id={dateToId}
+                  data-testid="filter-date-to"
+                  type="date"
+                  value={draftTo}
+                  min={dateBounds?.min ?? undefined}
+                  max={dateBounds?.max ?? undefined}
+                  disabled={isLoadingOptions}
+                  aria-invalid={dateRangeError !== null}
+                  onChange={(e) => handleDateToChange(e.target.value)}
+                  className="bg-transparent tabular-nums text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                />
+              </div>
+            )}
 
             {dateRangeError && (
               <span
@@ -440,52 +537,67 @@ export function HeaderBar({
               </span>
             )}
 
-            <FilterDropdown
-              label="Channel"
-              filterKey="channels"
-              options={filterOptions?.channels ?? []}
-              selected={filters.channels ?? []}
-              onToggle={(val) => toggleFilterValue('channels', val)}
-              onClear={() => setFilterValues('channels', [])}
-              disabled={isLoadingOptions}
-            />
+            {allowedFilters.has('channels') && (
+              <FilterDropdown
+                label="Channel"
+                filterKey="channels"
+                options={filterOptions?.channels ?? []}
+                selected={filters.channels ?? []}
+                onToggle={(val) => toggleFilterValue('channels', val)}
+                onClear={() => setFilterValues('channels', [])}
+                disabled={isLoadingOptions}
+              />
+            )}
 
-            <FilterDropdown
-              label="Region"
-              filterKey="regions"
-              options={filterOptions?.regions ?? []}
-              selected={filters.regions ?? []}
-              onToggle={(val) => toggleFilterValue('regions', val)}
-              onClear={() => setFilterValues('regions', [])}
-              disabled={isLoadingOptions}
-            />
+            {allowedFilters.has('regions') && (
+              <FilterDropdown
+                label="Region"
+                filterKey="regions"
+                options={filterOptions?.regions ?? []}
+                selected={filters.regions ?? []}
+                onToggle={(val) => toggleFilterValue('regions', val)}
+                onClear={() => setFilterValues('regions', [])}
+                disabled={isLoadingOptions}
+              />
+            )}
 
-            <FilterDropdown
-              label="Device"
-              filterKey="devices"
-              options={filterOptions?.devices ?? []}
-              selected={filters.devices ?? []}
-              formatOption={formatDeviceLabel}
-              onToggle={(val) => toggleFilterValue('devices', val)}
-              onClear={() => setFilterValues('devices', [])}
-              disabled={isLoadingOptions}
-            />
+            {allowedFilters.has('devices') && (
+              <FilterDropdown
+                label="Device"
+                filterKey="devices"
+                options={filterOptions?.devices ?? []}
+                selected={filters.devices ?? []}
+                formatOption={formatDeviceLabel}
+                onToggle={(val) => toggleFilterValue('devices', val)}
+                onClear={() => setFilterValues('devices', [])}
+                disabled={isLoadingOptions}
+              />
+            )}
 
-            <FilterDropdown
-              label="Customer Tier"
-              filterKey="tiers"
-              options={filterOptions?.tiers ?? []}
-              selected={filters.tiers ?? []}
-              onToggle={(val) => toggleFilterValue('tiers', val)}
-              onClear={() => setFilterValues('tiers', [])}
-              disabled={isLoadingOptions}
-            />
+            {allowedFilters.has('tiers') && (
+              <FilterDropdown
+                label="Customer Tier"
+                filterKey="tiers"
+                options={filterOptions?.tiers ?? []}
+                selected={filters.tiers ?? []}
+                onToggle={(val) => toggleFilterValue('tiers', val)}
+                onClear={() => setFilterValues('tiers', [])}
+                disabled={isLoadingOptions}
+              />
+            )}
+
+            {hasOwnOptions && allowedFilters.size === 0 && (
+              <span className="text-xs text-ink-muted">
+                No global date or segment filters apply to this CSV
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
             {activeFilterCount > 0 ? (
               <button
                 type="button"
+                data-testid="filter-reset"
                 onClick={resetFilters}
                 className="inline-flex items-center gap-1 rounded-sm border border-border bg-surface px-2.5 py-1 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
@@ -493,7 +605,11 @@ export function HeaderBar({
               </button>
             ) : (
               <span className="text-xs text-ink-muted">
-                All segments · URL-synced
+                {!isUploadDataset
+                  ? 'All segments · URL-synced'
+                  : allowedFilters.has('date')
+                    ? 'Date-filterable · URL-synced'
+                    : 'URL-synced'}
               </span>
             )}
           </div>
