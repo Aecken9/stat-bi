@@ -8,6 +8,7 @@ import {
   buildChannelLensChart,
   buildTrendLensChart,
   computeAovQuarterSummaries,
+  monthTicks,
   type CampaignLensMode,
 } from '../charts/lensBuilders';
 import { EmptyPanel, ErrorPanel } from './PanelMessage';
@@ -100,7 +101,7 @@ function buildTraditionalTrendChart(data: TrendChartData): {
       x: periods,
       y: sessions,
       yaxis: 'y',
-      opacity: 0.35,
+      opacity: 0.7,
       marker: { color: theme.colors.borderStrong },
       hovertemplate: '<b>%{x}</b><br>Sessions: %{y:,}<extra></extra>',
     },
@@ -120,6 +121,7 @@ function buildTraditionalTrendChart(data: TrendChartData): {
   ];
 
   const layout: Partial<Layout> = {
+    xaxis: monthTicks(periods),
     yaxis: {
       title: { text: 'Sessions' },
       side: 'right',

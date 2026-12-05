@@ -47,6 +47,30 @@ function rgbToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+/** The widest share of the date axis one changepoint label covers, at 1024 px. */
+const LABEL_SHARE = 0.22;
+
+/**
+ * A row and anchor per changepoint label (dates ascending): a label that would
+ * run into the one before it drops a row, and labels near an end open inwards.
+ */
+function changepointLabelRows(
+  dates: readonly string[],
+  [from, to]: [string, string],
+): { row: number; anchor: 'left' | 'center' | 'right' }[] {
+  const span = Date.parse(to) - Date.parse(from) || 1;
+  const takenUntil: number[] = [];
+  return dates.map((date) => {
+    const at = (Date.parse(date) - Date.parse(from)) / span;
+    const anchor = at < LABEL_SHARE / 2 ? 'left' : at > 1 - LABEL_SHARE / 2 ? 'right' : 'center';
+    const start = at - (anchor === 'left' ? 0 : anchor === 'right' ? 1 : 0.5) * LABEL_SHARE;
+    let row = takenUntil.findIndex((end) => end <= start);
+    if (row === -1) row = takenUntil.length;
+    takenUntil[row] = start + LABEL_SHARE;
+    return { row: row % 4, anchor };
+  });
+}
+
 export function TimeSeriesModule({
   filters,
   filterOptions,
@@ -203,10 +227,15 @@ export function TimeSeriesModule({
       line: { color: theme.colors.critical, width: 1.75, dash: 'dash' },
     }));
 
+    const labelRows = changepointLabelRows(
+      response.changepoints.map((cp) => cp.date),
+      xRange,
+    );
     const cpAnnotations: NonNullable<Layout['annotations']> =
-      response.changepoints.map((cp) => ({
+      response.changepoints.map((cp, i) => ({
         x: cp.date,
-        y: 1.04,
+        y: 1.04 - labelRows[i].row * 0.2,
+        xanchor: labelRows[i].anchor,
         yref: 'paper',
         text: `${cp.date} (${formatMetricValue(cp.magnitude, unit, true)})`,
         showarrow: false,

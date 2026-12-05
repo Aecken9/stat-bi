@@ -1,4 +1,4 @@
-import type { Annotation, Data, Layout, Shape } from 'plotly.js';
+import type { Annotation, Data, Layout, LayoutAxis, Shape } from 'plotly.js';
 import { theme } from '../theme';
 import { hexToRgba } from './layout';
 import {
@@ -127,6 +127,11 @@ function resolveChangepointX(
   };
 }
 
+/** Few months leave room for weekly ticks, which a monthly series has no values for. */
+export function monthTicks(periods: readonly string[]): Partial<LayoutAxis> {
+  return periods.length <= 8 ? { dtick: 'M1', tickformat: '%b %Y' } : {};
+}
+
 export function buildTrendLensChart(
   data: TrendChartData,
   overlay: TrendLensOverlay | null,
@@ -150,7 +155,7 @@ export function buildTrendLensChart(
       x: periods,
       y: sessions,
       yaxis: 'y',
-      opacity: 0.28,
+      opacity: 0.65,
       marker: { color: theme.colors.borderStrong },
       hovertemplate: '<b>%{x}</b><br>Sessions: %{y:,}<extra></extra>',
     },
@@ -280,6 +285,7 @@ export function buildTrendLensChart(
   }
 
   const layout: Partial<Layout> = {
+    xaxis: monthTicks(periods),
     yaxis: {
       title: { text: 'Sessions' },
       side: 'right',
