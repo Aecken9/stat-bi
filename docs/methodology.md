@@ -163,7 +163,7 @@ Whether an apparent relationship between a predictor and an outcome (e.g., `SAVE
 
 ### Estimation & diagnostics
 1. **Identical complete-case sample:** fits both `outcome ~ predictors` (**Naive**) and `outcome ~ predictors + controls` (**Adjusted**) on the exact same complete-case rows (`dropna` after replacing $\pm\infty$).
-2. **Safe matrix encoding (`_encode()`):** numeric/boolean columns pass through; categoricals are manually dummy-coded (`name[level]`) against the most frequent level (or first ordered category) without formula-string evaluation—so arbitrary column names, such as those the upcoming CSV upload will bring, are safe. Full column rank is checked via normalized QR/SVD before fitting.
+2. **Safe matrix encoding (`_encode()`):** numeric/boolean columns pass through; categoricals are manually dummy-coded (`name[level]`) against the most frequent level (or first ordered category) without formula-string evaluation—so arbitrary column names, such as those an uploaded CSV brings, are safe. Full column rank is checked via normalized QR/SVD before fitting.
 3. **Model families:**
    - `ols` (`net_margin`, `gross_revenue`): reports $R^2$ and tests residual homoscedasticity via **Breusch-Pagan** (`het_breuschpagan`). When $p < 0.05$, both naive and adjusted tables automatically switch to **MacKinnon-White HC3 heteroskedasticity-robust standard errors** (falling back to HC1 or classical SEs if any observation has leverage $h_{ii} > 1 - 10^{-8}$, where $1/(1-h_{ii})$ explodes).
    - `logit` (`converted`): fits maximum-likelihood logistic regression (`newton`), detects separation/non-convergence (`PerfectSeparationWarning` / `ConvergenceWarning`), and reports **ROC-AUC** and McFadden's pseudo-$R^2$.

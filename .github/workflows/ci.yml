@@ -87,9 +87,14 @@ jobs:
         run: |
           echo "Lane: ${GITHUB_HEAD_REF}"
           git diff --name-only "origin/${GITHUB_BASE_REF}...HEAD" | tee changed.txt
-          # Contracts may change only on the contract lane or orchestrator branches.
-          if grep -qE '^(docs/contracts/|backend/app/schemas\.py)' changed.txt \
-             && [[ ! "$GITHUB_HEAD_REF" =~ ^lane/L-CONTRACT ]]; then
+          # Contract docs change only on the contract lane (or orchestrator commits to master).
+          if grep -qE '^docs/contracts/' changed.txt && [[ ! "$GITHUB_HEAD_REF" =~ ^lane/L-CONTRACT ]]; then
             echo "::error::Contract files changed outside L-CONTRACT. File a Contract Change Request in BOARD.md."
+            exit 1
+          fi
+          # schemas.py: the contract lane, plus lanes whose brief applies pinned contract changes (CCR #15).
+          SCHEMA_LANES='^lane/(L-CONTRACT|L-POLISH)'
+          if grep -qE '^backend/app/schemas\.py' changed.txt && [[ ! "$GITHUB_HEAD_REF" =~ $SCHEMA_LANES ]]; then
+            echo "::error::schemas.py changed outside a lane allowed to apply pinned contract changes. File a Contract Change Request in BOARD.md."
             exit 1
           fi
