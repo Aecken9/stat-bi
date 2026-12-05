@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "gen:types": "openapi-typescript http://localhost:8000/openapi.json -o src/api/types.ts"
+    "gen:types": "openapi-typescript http://localhost:8000/openapi.json -o src/api/types.ts",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "plotly.js-dist-min": "^2.35.3",
@@ -19,6 +20,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.15.0",
+    "@playwright/test": "^1.65.2",
     "@types/node": "^22.20.7",
     "@types/plotly.js": "^2.35.0",
     "@types/react": "^18.3.12",
