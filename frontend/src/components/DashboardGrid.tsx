@@ -10,7 +10,9 @@ import {
   computeAovQuarterSummaries,
   type CampaignLensMode,
 } from '../charts/lensBuilders';
-import { useDashboardStore } from '../state/lens';
+import { EmptyPanel, ErrorPanel } from './PanelMessage';
+import type { Notice } from '../state/coverage';
+import { countActiveFilters, useDashboardStore } from '../state/lens';
 import { theme } from '../theme';
 import {
   AovLensBanner,
@@ -43,6 +45,8 @@ export interface ChartSlotState {
   data: ChartResponse | null;
   loading: boolean;
   error: string | null;
+  /** Set when there is nothing to show and nothing went wrong. */
+  notice: Notice | null;
 }
 
 export interface DashboardGridProps {
@@ -50,6 +54,7 @@ export interface DashboardGridProps {
   blindspots?: Blindspot[];
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
   onInvestigate?: (preset: StatLabPreset) => void;
+  onRetry?: () => void;
   /** Optional override to replace the per-card blindspot badge UI. */
   renderBlindspotSlot?: (chartId: ChartId, items: Blindspot[]) => ReactNode;
   /** Optional override to replace or augment the per-card lens overlay slot. */
@@ -463,10 +468,18 @@ interface CardShellProps {
   chartHeightPx: number;
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
   onInvestigate?: (preset: StatLabPreset) => void;
+  onRetry?: () => void;
   renderBlindspotSlot?: (chartId: ChartId, items: Blindspot[]) => ReactNode;
   renderLensOverlay?: (chartId: ChartId, response: ChartResponse) => ReactNode;
+  /** The response holds no rows to draw. */
+  isEmpty: boolean;
   children: ReactNode;
 }
+
+const NO_ROWS: Notice = {
+  title: 'No records match these filters',
+  detail: 'Widen the date range or clear a filter in the header.',
+};
 
 function ChartCardShell({
   chartId,
@@ -482,18 +495,23 @@ function ChartCardShell({
   chartHeightPx,
   onInspectSql,
   onInvestigate,
+  onRetry,
   renderBlindspotSlot,
   renderLensOverlay,
+  isEmpty,
   children,
 }: CardShellProps) {
+  const resetFilters = useDashboardStore((s) => s.resetFilters);
+  const hasFilters = useDashboardStore((s) => countActiveFilters(s.filters) > 0);
   const response = slot.data;
+  const empty = slot.notice ?? (!slot.loading && response && isEmpty ? NO_ROWS : null);
   const sql = response?.sql ?? [];
   const isRefetching = slot.loading && response !== null;
   const awaitingLensOverlay = isStatistical && slot.loading && !hasLensOverlay;
   const sqlDisabled = slot.loading || Boolean(slot.error) || sql.length === 0;
 
   const overlayContent =
-    isStatistical && !slot.error
+    isStatistical && !slot.error && !empty
       ? awaitingLensOverlay
         ? <LensOverlaySkeleton chartId={chartId} />
         : response
@@ -517,7 +535,7 @@ function ChartCardShell({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-semibold text-ink">{title}</h3>
-            {summaryNote && !slot.error && response && (
+            {summaryNote && !slot.error && !empty && response && (
               <span className="tabular-nums rounded-sm bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-secondary">
                 {summaryNote}
               </span>
@@ -583,16 +601,19 @@ function ChartCardShell({
 
       <div className="mt-3 flex-1">
         {slot.error ? (
-          <div
-            role="alert"
-            style={{ height: `${chartHeightPx}px` }}
-            className="flex flex-col items-center justify-center rounded-md border border-critical/25 bg-critical-subtle/60 px-4 text-center"
-          >
-            <p className="text-xs font-semibold text-critical">
-              Unable to load {title}
-            </p>
-            <p className="mt-1 text-xs text-ink-secondary">{slot.error}</p>
-          </div>
+          <ErrorPanel
+            title={`Unable to load ${title}`}
+            message={slot.error}
+            heightPx={chartHeightPx}
+            onRetry={onRetry}
+          />
+        ) : empty ? (
+          <EmptyPanel
+            notice={empty}
+            heightPx={chartHeightPx}
+            actionLabel="Reset filters"
+            onAction={hasFilters ? resetFilters : undefined}
+          />
         ) : (slot.loading && !response) || awaitingLensOverlay ? (
           <div
             style={{ height: `${chartHeightPx}px` }}
@@ -625,6 +646,7 @@ export function DashboardGrid({
   blindspots = [],
   onInspectSql,
   onInvestigate,
+  onRetry,
   renderBlindspotSlot,
   renderLensOverlay,
 }: DashboardGridProps) {
@@ -822,6 +844,8 @@ export function DashboardGrid({
         {/* 1. Performance Trend */}
         <ChartCardShell
           chartId="trend"
+          isEmpty={trendData.points.length === 0}
+          onRetry={onRetry}
           title="Monthly Performance Trend"
           subtitle={
             isStatistical && trendOverlay
@@ -850,6 +874,8 @@ export function DashboardGrid({
         {/* 2. Channel Funnel & Mix */}
         <ChartCardShell
           chartId="channel"
+          isEmpty={channelData.rows.length === 0}
+          onRetry={onRetry}
           title="Channel Funnel & Mix"
           subtitle={
             isStatistical && channelOverlay
@@ -883,6 +909,8 @@ export function DashboardGrid({
         {/* 3. Campaign Leaderboard */}
         <ChartCardShell
           chartId="campaigns"
+          isEmpty={campaignsData.rows.length === 0}
+          onRetry={onRetry}
           title="Campaign Leaderboard"
           subtitle={
             campaignsLensActive
@@ -959,6 +987,8 @@ export function DashboardGrid({
         {/* 4. Order Value & Promo */}
         <ChartCardShell
           chartId="aov"
+          isEmpty={aovData.quarters.length === 0}
+          onRetry={onRetry}
           title="Order Value & Promo"
           subtitle={aovPlot.subtitle}
           summaryNote={aovPlot.summaryNote}

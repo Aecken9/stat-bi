@@ -10,6 +10,11 @@ export interface UrlSyncedState {
   filters: Filters;
   activeNav: NavSection;
   statLabPreset: StatLabPreset | null;
+  /**
+   * The user's own filters while a Stat Lab preset's cohort has replaced them;
+   * restored on leaving the Stat Lab. Kept in `history.state`, not in the URL.
+   */
+  returnFilters?: Filters | null;
 }
 
 export const DEFAULT_DATASET = 'novacart';
@@ -138,6 +143,26 @@ function parsePresetParam(
   }
 }
 
+/** The same cohort, whatever object holds it. */
+export function sameFilters(a: Filters, b: Filters): boolean {
+  const key = (filters: Filters) =>
+    serializeStateToSearch({
+      activeNav: 'dashboard',
+      lens: 'traditional',
+      filters,
+      statLabPreset: null,
+    });
+  return key(a) === key(b);
+}
+
+/** `returnFilters` as stored in a history entry, or null when it holds none. */
+export function readReturnFilters(historyState: unknown, dataset: string): Filters | null {
+  if (!isPlainRecord(historyState) || !isPlainRecord(historyState.returnFilters)) return null;
+  const stored = JSON.stringify({ module: 'hypothesis', filters: historyState.returnFilters });
+  const filters = parsePresetParam(stored, dataset)?.filters ?? null;
+  return filters?.dataset === dataset ? filters : null;
+}
+
 /**
  * Parse lens, filters, active navigation section, and optional Stat Lab preset
  * from a URL query string. Repeated keys preserve commas and whitespace verbatim.
@@ -251,7 +276,10 @@ export function syncStateToUrl(
   if (typeof window === 'undefined') return;
   const nextSearch = serializeStateToSearch(state, window.location.search);
   const nextUrl = `${window.location.pathname}${nextSearch}${window.location.hash}`;
-  const historyState = { statLabPreset: state.statLabPreset };
+  const historyState = {
+    statLabPreset: state.statLabPreset,
+    returnFilters: state.activeNav === 'statlab' ? (state.returnFilters ?? null) : null,
+  };
 
   if (window.location.search === nextSearch) {
     if (historyMode === 'replace') {

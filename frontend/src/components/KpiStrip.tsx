@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react';
 import type { components } from '../api/types';
-import { useDashboardStore } from '../state/lens';
+import type { Notice } from '../state/coverage';
+import { countActiveFilters, useDashboardStore } from '../state/lens';
 import { BlindspotPanel, formatPValue } from './lens';
+import { EmptyPanel, ErrorPanel } from './PanelMessage';
 
 type Kpi = components['schemas']['Kpi'];
 type KpiLens = components['schemas']['KpiLens'];
@@ -17,6 +19,8 @@ export interface KpiStripProps {
   blindspotsError?: string | null;
   loading?: boolean;
   error?: string | null;
+  notice?: Notice | null;
+  onRetry?: () => void;
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
   onInvestigate?: (preset: StatLabPreset) => void;
   renderBlindspotSlot?: (items: Blindspot[]) => ReactNode;
@@ -89,12 +93,16 @@ export function KpiStrip({
   blindspotsError = null,
   loading = false,
   error = null,
+  notice = null,
+  onRetry,
   onInspectSql,
   onInvestigate,
   renderBlindspotSlot,
 }: KpiStripProps) {
   const lens = useDashboardStore((s) => s.lens);
   const isStatistical = lens === 'statistical';
+  const resetFilters = useDashboardStore((s) => s.resetFilters);
+  const hasFilters = useDashboardStore((s) => countActiveFilters(s.filters) > 0);
   const isRefetching = loading && kpis.length > 0;
   const sqlDisabled = loading || Boolean(error) || sql.length === 0;
 
@@ -179,12 +187,13 @@ export function KpiStrip({
       </div>
 
       {error ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-critical/25 bg-critical-subtle px-4 py-3 text-xs text-critical"
-        >
-          Unable to load KPIs: {error}
-        </div>
+        <ErrorPanel title="Unable to load KPIs" message={error} onRetry={onRetry} />
+      ) : notice ? (
+        <EmptyPanel
+          notice={notice}
+          actionLabel="Reset filters"
+          onAction={hasFilters ? resetFilters : undefined}
+        />
       ) : loading && kpis.length === 0 ? (
         <div className="grid grid-cols-1 gap-grid-gap sm:grid-cols-2 lg:grid-cols-5">
           {Array.from({ length: 5 }).map((_, idx) => (
