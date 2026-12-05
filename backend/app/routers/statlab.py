@@ -1,6 +1,7 @@
-"""The four Stat Lab modules (API.md "Stat Lab vocabulary")."""
+"""The four Stat Lab modules, for NovaCart (API.md Wave 2 pin 3) and uploads (Wave 3 pin 3)."""
 
 import datetime as dt
+from contextlib import nullcontext
 from typing import Any
 
 import pandas as pd
@@ -14,7 +15,8 @@ from app.routers.common import (
     Queries,
     daily_series,
     date_range,
-    open_queries,
+    open_lab,
+    with_note,
     with_statistics,
 )
 from app.schemas import (
@@ -28,7 +30,7 @@ from app.schemas import (
     TimeseriesRequest,
     TimeseriesResponse,
 )
-from app.services import InsufficientDataError, bi_queries
+from app.services import InsufficientDataError, bi_queries, profiler, upload_queries
 from app.services.blindspots import MIN_N
 from app.services.distributions import (
     describe,
@@ -40,10 +42,16 @@ from app.services.distributions import (
 )
 from app.services.hypothesis import compare_two_groups, wilson_ci
 from app.services.modeling import ShrinkageResult, eb_beta_binomial_shrink, naive_vs_adjusted
+from app.services.profiler import TableProfile
 from app.services.timeseries import analyze_timeseries
 
 BINARY_METRIC = "converted"
 NO_SESSIONS = "no sessions match these filters"
+NO_ROWS = "no rows match these filters"
+# Resampled values per continuous upload comparison: large groups get fewer bootstrap draws.
+BOOTSTRAP_BUDGET = 200_000_000
+BOOTSTRAP_DRAWS, MIN_BOOTSTRAP_DRAWS = 5000, 500
+MAX_OUTLIERS = 1000  # an upload's outlier list is cut to the largest values
 ADDITIVE_METRICS = ("sessions", "orders", "revenue", "net_margin")  # a quiet day is a true zero
 # Ratio metric -> (numerator column, weight column, scale), for summing days into weeks.
 WEEKLY_RATIOS = {
@@ -92,22 +100,47 @@ def _against_pooled(result: ShrinkageResult, alpha: float) -> dict[str, Any]:
     }
 
 
-@router.post("/api/statlab/hypothesis", **_route_options(HypothesisResponse))
-def statlab_hypothesis(body: HypothesisRequest, db: Db) -> Any:
-    queries = open_queries(db, body)
+def _novacart_samples(queries: Queries, body: HypothesisRequest) -> pd.DataFrame:
     if body.group_by == "promo" and bi_queries.HYPOTHESIS_METRICS.get(body.metric) == "session":
         raise ValueError("group_by 'promo' is only valid for per-order metrics")
-    if body.groups is not None and body.groups[0] == body.groups[1]:
-        raise ValueError("the two groups must differ")
     if body.groups is None and body.metric != BINARY_METRIC:
         raise ValueError("omitting groups requires the binary metric 'converted'")
-    frame = queries.run(
+    return queries.run(
         bi_queries.get_hypothesis_frame,
         body.filters,
         metric=body.metric,
         group_by=body.group_by,
         groups=body.groups,
     )
+
+
+def _upload_samples(
+    queries: Queries, profile: TableProfile, body: HypothesisRequest
+) -> pd.DataFrame:
+    metric = profiler.numeric_metric(profile, body.metric)
+    group, part = profiler.group_spec(profile, body.group_by)
+    if body.groups is None and not metric.binary:
+        raise ValueError(f"omitting groups requires a 0/1 metric; {metric.name!r} is not one")
+    return queries.run(
+        upload_queries.get_hypothesis_frame,
+        profile,
+        body.filters,
+        metric=metric,
+        group=group,
+        part=part,
+        groups=body.groups,
+    )
+
+
+@router.post("/api/statlab/hypothesis", **_route_options(HypothesisResponse))
+def statlab_hypothesis(body: HypothesisRequest, db: Db) -> Any:
+    queries = open_lab(db, body)
+    if body.groups is not None and body.groups[0] == body.groups[1]:
+        raise ValueError("the two groups must differ")
+    if queries.upload is None:
+        frame = _novacart_samples(queries, body)
+    else:
+        frame = _upload_samples(queries, queries.upload, body)
     if body.groups is None:
         if frame.empty:
             raise InsufficientDataError("no observations match these filters")
@@ -128,14 +161,24 @@ def statlab_hypothesis(body: HypothesisRequest, db: Db) -> Any:
                 f"{name!r} has {len(s)}" for name, s in zip(body.groups, samples, strict=True)
             )
             raise InsufficientDataError(f"each group needs at least {MIN_N} observations; {sizes}")
+        draws = BOOTSTRAP_DRAWS
+        # An upload can be far larger than NovaCart; 0/1 data resample cheaply as counts.
+        if queries.upload is not None and not all(s.isin((0, 1)).all() for s in samples):
+            size = sum(len(s) for s in samples)
+            draws = min(draws, max(MIN_BOOTSTRAP_DRAWS, BOOTSTRAP_BUDGET // size))
         comparison = compare_two_groups(
             samples[0].to_numpy(),
             samples[1].to_numpy(),
             names=(body.groups[0], body.groups[1]),
             alpha=body.alpha,
+            n_boot=draws,
         )
         result, charts = comparison.as_api_result(), comparison.as_api_charts()
         interpretation = comparison.interpretation
+        if draws < BOOTSTRAP_DRAWS:
+            interpretation = with_note(
+                interpretation, f"The bootstrap uses {draws:,} resamples because of the size."
+            )
     return {
         "result": result,
         "interpretation": interpretation,
@@ -149,34 +192,60 @@ def statlab_hypothesis(body: HypothesisRequest, db: Db) -> Any:
 
 @router.post("/api/statlab/regression", **_route_options(RegressionResponse))
 def statlab_regression(body: RegressionRequest, db: Db) -> Any:
-    queries = open_queries(db, body)
-    frame = queries.run(
-        bi_queries.get_regression_frame,
-        body.filters,
-        outcome=body.outcome,
-        predictors=body.predictors,
-        controls=body.controls,
-        family=body.family,
-    )
-    with MODEL_LOCK:
+    queries = open_lab(db, body)
+    origins: dict[str, float] = {}
+    if queries.upload is None:
+        frame = queries.run(
+            bi_queries.get_regression_frame,
+            body.filters,
+            outcome=body.outcome,
+            predictors=body.predictors,
+            controls=body.controls,
+            family=body.family,
+        )
+    else:
+        outcome, inputs = profiler.regression_terms(
+            queries.upload, body.outcome, body.predictors, body.controls, body.family
+        )
+        frame = queries.run(
+            upload_queries.get_regression_frame,
+            queries.upload,
+            body.filters,
+            columns=[outcome, *inputs],
+        )
+        profiler.check_regression_frame(frame, [outcome, *inputs])
+        frame, origins = profiler.condition_inputs(frame, [outcome, *inputs])
+    # The lock guards the logit fit's warning capture; a large upload's OLS must not hold it.
+    unguarded = queries.upload is not None and body.family == "ols"
+    with nullcontext() if unguarded else MODEL_LOCK:
         models = naive_vs_adjusted(frame, body.outcome, body.predictors, body.controls, body.family)
-    shares = queries.run(bi_queries.get_promo_share_by_tier, body.filters)
+    # The engine learns of separation from a warning, which a concurrent request can swallow.
+    if body.family == "logit":
+        if max(models.naive_fit.auc, models.fit.auc) >= profiler.SEPARATED_AUC:
+            raise InsufficientDataError(
+                "the logistic model did not converge; a predictor probably separates the outcome"
+            )
+    promo_share = {}  # a NovaCart chart; uploads have no promo or tier
+    if queries.upload is None:
+        shares = queries.run(bi_queries.get_promo_share_by_tier, body.filters)
+        promo_share = {str(r.tier): float(r.promo_share_pct) for r in shares.itertuples()}
     term = models.primary_term
     naive = next(c for c in models.naive if c.term == term)
     adjusted = next(c for c in models.adjusted if c.term == term)
+    interpretation = models.interpretation
+    if origins:
+        interpretation = with_note(interpretation, profiler.origin_note(origins))
     return {
         "naive": models.naive,
         "adjusted": models.adjusted,
         "fit": models.fit,
         "vif": models.vif,
         "interpretation": with_statistics(
-            models.interpretation,
+            interpretation,
             **{f"naive_{term}": naive.estimate, f"adjusted_{term}": adjusted.estimate},
         ),
         "charts": {
-            "promo_share_pct_by_tier": {
-                str(r.tier): float(r.promo_share_pct) for r in shares.itertuples()
-            },
+            "promo_share_pct_by_tier": promo_share,
             "residuals": {"fitted": models.residuals.fitted, "resid": models.residuals.resid},
         },
         "sql": queries.sql,
@@ -197,13 +266,7 @@ def _weekly(
             raise InsufficientDataError(NO_SESSIONS)
         return daily_series(frame, start, end, 0.0)
 
-    first = start + dt.timedelta(days=(7 - start.weekday()) % 7)
-    weeks = (end - first).days // 7 + 1 if end >= first else 0
-    if weeks > 0 and first + dt.timedelta(days=7 * weeks - 1) > end:
-        weeks -= 1
-    if weeks < 1:
-        raise InsufficientDataError("the date range holds no complete week")
-    days = pd.date_range(first, periods=7 * weeks)
+    days = profiler.whole_weeks(start, end)
 
     def total(series: pd.Series) -> pd.Series:
         return series.reindex(days).resample("7D", origin="start").sum()
@@ -230,14 +293,42 @@ def series_for(queries: Queries, filters: Filters, metric: str, freq: str) -> pd
     return daily_series(frame, start, end, 0.0 if metric in ADDITIVE_METRICS else None)
 
 
+def upload_series(
+    queries: Queries, profile: TableProfile, filters: Filters, metric: str, freq: str
+) -> pd.Series:
+    """Rows, or a column's mean, per day or complete week inside the filtered date range."""
+    column = profiler.timeseries_metric(profile, metric)
+    bounds = queries.run(upload_queries.get_date_bounds, profile).iloc[0]
+    start, end = (upload_queries.as_day(bounds[key]) for key in ("date_min", "date_max"))
+    if start is None or end is None:
+        raise InsufficientDataError("the date column holds no dates")
+    start = max(start, filters.date_from or start)
+    end = min(end, filters.date_to or end)
+    if start > end:
+        raise InsufficientDataError(NO_ROWS)
+    daily = queries.run(upload_queries.get_daily_totals, profile, filters, metric=column)
+    if daily.empty:
+        raise InsufficientDataError(NO_ROWS)
+    return profiler.period_series(daily, start, end, counting=column is None, freq=freq)
+
+
 @router.post("/api/statlab/timeseries", **_route_options(TimeseriesResponse))
 def statlab_timeseries(body: TimeseriesRequest, db: Db) -> Any:
-    queries = open_queries(db, body)
-    series = series_for(queries, body.filters, body.metric, body.freq)
+    queries = open_lab(db, body)
+    if queries.upload is None:
+        series = series_for(queries, body.filters, body.metric, body.freq)
+    else:
+        series = upload_series(queries, queries.upload, body.filters, body.metric, body.freq)
     with MODEL_LOCK:
         analysis = analyze_timeseries(series, body.freq, body.horizon)
     interpretation = analysis.interpretation
-    if body.metric == LATENCY_METRIC:
+    if queries.upload is not None:
+        column = profiler.timeseries_metric(queries.upload, body.metric)
+        if column is not None:
+            interpretation = with_note(
+                interpretation, f"Each period is the mean of {column.name} over its rows."
+            )
+    elif body.metric == LATENCY_METRIC:
         interpretation = with_statistics(
             interpretation, shift_ms=interpretation.details.statistics.get("shift")
         )
@@ -255,23 +346,38 @@ def statlab_timeseries(body: TimeseriesRequest, db: Db) -> Any:
 
 @router.post("/api/statlab/distribution", **_route_options(DistributionResponse))
 def statlab_distribution(body: DistributionRequest, db: Db) -> Any:
-    queries = open_queries(db, body)
-    frame = queries.run(bi_queries.get_distribution_frame, body.filters, metric=body.metric)
+    queries = open_lab(db, body)
+    if queries.upload is None:
+        frame = queries.run(bi_queries.get_distribution_frame, body.filters, metric=body.metric)
+    else:
+        column = profiler.numeric_metric(queries.upload, body.metric)
+        frame = queries.run(
+            upload_queries.get_distribution_frame, queries.upload, body.filters, metric=column
+        )
     if frame.empty:
         raise InsufficientDataError("no observations match these filters")
+    ids = frame["id"].to_numpy()
+    if queries.upload is not None:
+        profiler.check_spread(frame["value"], body.metric)
+        ids = profiler.safe_ids(frame["id"])
     values = frame["value"].to_numpy(dtype=float)
     description = describe(values, body.trim_pct)
     histogram, kde, qq = histogram_payload(values), kde_payload(values), qq_payload(values)
-    outliers = iqr_outliers(values, frame["id"].to_numpy())
+    outliers = iqr_outliers(values, ids)
+    listed = outliers.outliers
+    interpretation = with_statistics(description.interpretation, iqr_fence=outliers.upper_fence)
+    if queries.upload is not None and len(listed) > MAX_OUTLIERS:
+        interpretation = with_note(
+            interpretation, f"Of {len(listed):,} outliers the {MAX_OUTLIERS:,} largest are listed."
+        )
+        listed = listed[:MAX_OUTLIERS]
     return {
         "summary": description.summary,
         "histogram": {"bin_edges": histogram.bin_edges, "counts": histogram.counts},
         "kde": {"x": kde.x, "density": kde.density},
         "qq": {"theoretical": qq.theoretical, "sample": qq.sample},
-        "outliers": outliers.outliers,
+        "outliers": listed,
         "sensitivity": trim_sensitivity(values).points,
-        "interpretation": with_statistics(
-            description.interpretation, iqr_fence=outliers.upper_fence
-        ),
+        "interpretation": interpretation,
         "sql": queries.sql,
     }

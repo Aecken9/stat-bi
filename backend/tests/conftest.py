@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from importlib.machinery import PathFinder
 from pathlib import Path
 
@@ -106,3 +107,49 @@ def api_client(
         patch.setenv("STATLENS_DATA_DIR", str(data_dir))
         with TestClient(app) as client:
             yield client
+
+
+# --- Uploaded CSVs (L-CSV-API) --------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CsvApi:
+    """The app over a temporary data directory, with a CSV upload helper."""
+
+    client: TestClient
+    data_dir: Path
+
+    def send(self, content: str | bytes, name: str = "data.csv"):
+        """Write the CSV into the temp dir and post that file; returns the response."""
+        source = self.data_dir.parent / "source.csv"
+        source.write_bytes(content.encode() if isinstance(content, str) else content)
+        with source.open("rb") as handle:
+            return self.client.post("/api/datasets/upload", files={"file": (name, handle)})
+
+    def upload(self, content: str | bytes, name: str = "data.csv") -> dict:
+        response = self.send(content, name)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+
+def _csv_api(root: Path) -> Iterator[CsvApi]:
+    from app.main import app
+
+    data_dir = root / "data"
+    data_dir.mkdir()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("STATLENS_DATA_DIR", str(data_dir))
+        with TestClient(app) as client:
+            yield CsvApi(client, data_dir)
+
+
+@pytest.fixture
+def csv_api(tmp_path: Path) -> Iterator[CsvApi]:
+    """A fresh, empty data directory per test."""
+    yield from _csv_api(tmp_path)
+
+
+@pytest.fixture(scope="module")
+def shared_csv_api(tmp_path_factory: pytest.TempPathFactory) -> Iterator[CsvApi]:
+    """One data directory for a module's read-only tests."""
+    yield from _csv_api(tmp_path_factory.mktemp("csv-api"))
