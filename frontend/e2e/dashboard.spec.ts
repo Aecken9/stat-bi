@@ -26,6 +26,8 @@ test('loads in Traditional BI with the KPI strip', async ({ page }) => {
   await expect(conversion).toContainText('-5.5%');
   await expect(conversion).toContainText('Point est.');
   await expect(conversion).not.toContainText('Noise');
+  // The audit has arrived, and Traditional BI still shows none of it.
+  await expect(page.getByRole('button', { name: /^Inspect Audit SQL/ })).toBeEnabled();
   await expect(page.locator('[data-blindspot-id]')).toHaveCount(0);
 });
 

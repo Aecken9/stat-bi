@@ -100,6 +100,7 @@ test('all four Stat Lab modules give a result on the upload', async ({ page }) =
     const panel = await expectModuleResult(page);
     await expect(panel.getByTestId('regression-forest-plot')).toBeVisible();
     await expect(panel).toContainText(/Observations \(n\)\s*600/);
+    await expect(panel.getByRole('row', { name: /^plan/ }).first()).toBeVisible();
   });
 
   await test.step('time series: rows per day', async () => {

@@ -8,5 +8,8 @@ export default async function globalTeardown(): Promise<void> {
   // Only ever remove a folder named the way playwright.config.ts names it.
   if (!dir || path.dirname(dir) !== path.normalize(os.tmpdir())) return;
   if (!path.basename(dir).startsWith('statlens-e2e-')) return;
-  await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  // The API is still running here; a leftover temp folder must not fail a run.
+  await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(
+    (error: unknown) => console.warn(`Could not remove ${dir}: ${String(error)}`),
+  );
 }

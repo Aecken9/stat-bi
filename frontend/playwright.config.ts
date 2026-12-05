@@ -3,11 +3,12 @@ import path from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
 
 // The suite runs the real app: it seeds NovaCart into a folder of its own, so uploads never
-// land in backend/data/. Workers load this file again and inherit the variable.
-process.env.STATLENS_E2E_DATA_DIR ??= path.join(
-  os.tmpdir(),
-  `statlens-e2e-${process.pid}-${Date.now()}`,
-);
+// land in backend/data/. Workers load this file again and inherit the variable; any other
+// inherited value (an empty one would mean backend/data/) is replaced.
+const dataDirPrefix = path.join(os.tmpdir(), 'statlens-e2e-');
+if (!process.env.STATLENS_E2E_DATA_DIR?.startsWith(dataDirPrefix)) {
+  process.env.STATLENS_E2E_DATA_DIR = `${dataDirPrefix}${process.pid}-${Date.now()}`;
+}
 
 const isCI = Boolean(process.env.CI);
 
@@ -19,6 +20,8 @@ export default defineConfig({
   forbidOnly: isCI,
   retries: isCI ? 1 : 0,
   timeout: 60_000,
+  // Fail inside the CI job's own time limit, so that the report still gets uploaded.
+  globalTimeout: isCI ? 10 * 60_000 : 0,
   // The blindspot audit and the model fits take seconds on a cold server.
   expect: { timeout: 15_000 },
   reporter: [['list'], ['html', { open: 'never' }]],
@@ -49,7 +52,8 @@ export default defineConfig({
     {
       name: 'ui',
       command: 'npm run dev -- --port 5173 --strictPort',
-      env: { VITE_USE_MOCKS: '0' },
+      // Same-origin requests through the Vite proxy, whatever a local .env file says.
+      env: { VITE_USE_MOCKS: '0', VITE_API_BASE_URL: '' },
       url: 'http://localhost:5173',
       reuseExistingServer: false,
       timeout: 120_000,
