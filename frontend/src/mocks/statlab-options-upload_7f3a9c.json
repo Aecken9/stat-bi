@@ -7,8 +7,14 @@
       {"name": "touchpoints", "label": "touchpoints", "kind": "continuous", "grain": "row"}
     ],
     "group_by": [
-      {"name": "source", "grains": ["row"]}, {"name": "region", "grains": ["row"]},
-      {"name": "created_date:month", "grains": ["row"]}, {"name": "created_date:quarter", "grains": ["row"]}
+      {"name": "source", "grains": ["row"],
+       "values": ["Webinar", "Paid Search", "Referral", "Trade Show", "Cold Email", "Partner"]},
+      {"name": "region", "grains": ["row"],
+       "values": ["Northeast", "West", "Southeast", "Midwest", "Southwest", "Pacific NW"]},
+      {"name": "created_date:month", "grains": ["row"],
+       "values": ["2025-12", "2026-01", "2026-02", "2026-03", "2026-04", "2026-05", "2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"]},
+      {"name": "created_date:quarter", "grains": ["row"],
+       "values": ["2025-Q4", "2026-Q1", "2026-Q2", "2026-Q3", "2026-Q4"]}
     ]
   },
   "regression": {
@@ -17,8 +23,8 @@
       {"name": "touchpoints", "family": "ols", "grain": "row"}
     ],
     "predictors": [
-      {"name": "source", "grains": ["row"]}, {"name": "region", "grains": ["row"]},
-      {"name": "touchpoints", "grains": ["row"]}, {"name": "deal_value", "grains": ["row"]}
+      {"name": "source", "grains": ["row"], "values": null}, {"name": "region", "grains": ["row"], "values": null},
+      {"name": "touchpoints", "grains": ["row"], "values": null}, {"name": "deal_value", "grains": ["row"], "values": null}
     ]
   },
   "timeseries": {"metrics": ["rows", "deal_value", "touchpoints"]},

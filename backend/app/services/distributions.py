@@ -13,7 +13,7 @@ from scipy import stats
 
 from app.schemas import DistributionSummary, Interpretation, Outlier, SensitivityPoint
 from app.services import InsufficientDataError, finite_values, to_float_array
-from app.services.interpret import assumption, build_interpretation, format_number
+from app.services.interpret import Unit, assumption, build_interpretation, format_number
 
 MIN_N = 3
 MIN_SHAPE_N = 30  # below this, a calm skewness value says little about the shape
@@ -95,7 +95,17 @@ def _check_trim(trim_pct: float) -> None:
         raise ValueError("trim_pct must be at least 0 and below 50")
 
 
-def describe(x: Sequence[float], trim_pct: float = 5.0) -> Description:
+def _share_text(part: int, whole: int) -> str:
+    """A share to one decimal that never rounds a mixed column to none or all."""
+    pct = 100 * part / whole
+    if 0 < pct < 0.1:
+        return "<0.1%"
+    if 99.9 < pct < 100:
+        return ">99.9%"
+    return f"{pct:.1f}%"
+
+
+def describe(x: Sequence[float], trim_pct: float = 5.0, *, unit: Unit | None = None) -> Description:
     """Mean, median, trimmed mean (5% per tail by default), skewness and excess kurtosis."""
     _check_trim(trim_pct)
     values = finite_values(x, "x", minimum=MIN_N)
@@ -111,9 +121,16 @@ def describe(x: Sequence[float], trim_pct: float = 5.0) -> Description:
     q1, q3 = (float(v) for v in np.percentile(values, [25, 75]))
     sd = float(values.std(ddof=1))
     skewed = abs(summary.skew) > SKEWED
+    flag = not constant and bool(np.isin(values, (0.0, 1.0)).all())
     if constant:
         headline = "Every observation has the same value"
         action = "Check the metric and filters; there is no spread to analyse."
+    elif flag:
+        ones = int(values.sum())
+        headline = f"{_share_text(ones, summary.n)} of values are 1 ({ones:,} of {summary.n:,})"
+        action = "Report that rate with its counts; a median or trimmed mean says little about 0/1."
+        if summary.n < MIN_SHAPE_N:
+            action += " So few rows cannot pin the rate down."
     elif skewed:
         if math.isclose(summary.mean, summary.median, rel_tol=1e-9, abs_tol=1e-9 * sd):
             headline = "The distribution is strongly skewed, though mean and median agree"
@@ -128,11 +145,16 @@ def describe(x: Sequence[float], trim_pct: float = 5.0) -> Description:
         headline = "The mean is a fair summary of a typical value"
         action = "The mean can be reported as is."
     n_missing = len(x) - values.size
+    trimmed = (
+        f", {trim_pct:g}% trimmed mean {format_number(summary.trimmed_mean, unit)}"
+        if trim_pct > 0
+        else ""
+    )
     interpretation = build_interpretation(
         headline=headline,
         takeaway=(
-            f"Mean {format_number(summary.mean)}, median {format_number(summary.median)}, "
-            f"{trim_pct:g}% trimmed mean {format_number(summary.trimmed_mean)} over "
+            f"Mean {format_number(summary.mean, unit)}, "
+            f"median {format_number(summary.median, unit)}{trimmed} over "
             f"{summary.n:,} observations."
         ),
         action=action,
@@ -160,7 +182,7 @@ def describe(x: Sequence[float], trim_pct: float = 5.0) -> Description:
 
 
 def trim_sensitivity(
-    x: Sequence[float], trim_pcts: Sequence[float] = (0, 1, 2, 3, 4, 5)
+    x: Sequence[float], trim_pcts: Sequence[float] = (0, 1, 2, 3, 4, 5), *, unit: Unit | None = None
 ) -> TrimSensitivity:
     """The mean after trimming each percentage from both tails (0% is the plain mean)."""
     if len(trim_pcts) == 0:
@@ -197,8 +219,9 @@ def trim_sensitivity(
     interpretation = build_interpretation(
         headline=headline,
         takeaway=(
-            f"The mean is {format_number(base)}; trimming {heaviest.trim_pct:g}% from each tail "
-            f"gives {format_number(heaviest.mean)}"
+            f"The mean is {format_number(base, unit)}; "
+            f"trimming {heaviest.trim_pct:g}% from each tail "
+            f"gives {format_number(heaviest.mean, unit)}"
             + (
                 f" (no percent change from a zero mean; the shift is "
                 f"{0.0 if sd == 0 else abs(heaviest.mean - base) / sd:.2f} standard deviations)."
@@ -226,7 +249,9 @@ def _plot_interpretation(headline: str, takeaway: str, test: str, statistics: di
     )
 
 
-def histogram_payload(x: Sequence[float], bins: int = 30) -> HistogramPayload:
+def histogram_payload(
+    x: Sequence[float], bins: int = 30, *, unit: Unit | None = None
+) -> HistogramPayload:
     """Equal-width bins up to the 99th percentile, then one overflow bin up to the maximum."""
     if bins < 1:
         raise ValueError("bins must be positive")
@@ -243,8 +268,12 @@ def histogram_payload(x: Sequence[float], bins: int = 30) -> HistogramPayload:
     counts, edges = np.histogram(values, bins=edges)
     interpretation = _plot_interpretation(
         "How often each range of values occurs",
-        f"Values run from {format_number(low)} to {format_number(high)}."
-        + (f" The last bar gathers everything above {format_number(cap)}." if overflow else ""),
+        f"Values run from {format_number(low, unit)} to {format_number(high, unit)}."
+        + (
+            f" The last bar gathers everything above {format_number(cap, unit)}."
+            if overflow
+            else ""
+        ),
         "Histogram",
         {"min": low, "max": high, "p99": cap, "n": values.size},
         int(values.size),
@@ -333,6 +362,7 @@ def iqr_outliers(
     *,
     k: float = 1.5,
     side: Literal["upper", "lower", "both"] = "upper",
+    unit: Unit | None = None,
 ) -> IqrOutliers:
     """Values beyond Tukey's fences, Q1 - k*IQR and Q3 + k*IQR (upper fence only by default).
 
@@ -398,7 +428,7 @@ def iqr_outliers(
             assumption(
                 "Non-zero interquartile range",
                 q3 > q1,
-                f"IQR = {format_number(q3 - q1)}.",
+                f"IQR = {format_number(q3 - q1, unit)}.",
             )
         ],
         notes="A flag is a prompt to look, not proof of an error; skewed data flag many points.",

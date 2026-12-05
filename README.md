@@ -2,13 +2,13 @@
 
 # StatLens BI
 
-**StatLens BI** is a full-stack statistical business intelligence platform (DuckDB + FastAPI + React/Plotly) whose dashboards audit themselves for the statistical traps traditional BI misses. With one toggle (`Traditional BI` ↔ `Statistical Lens`), KPIs and charts upgrade in place with confidence intervals, empirical Bayes shrinkage, Kitagawa rate-mix decomposition, outlier-robust distributions, and structural changepoint markers—and any flagged blindspot launches straight into a four-module **Stat Lab** backed by the exact parameterized DuckDB SQL (`View SQL`).
+**StatLens BI** is a full-stack statistical business intelligence platform (DuckDB + FastAPI + React/Plotly) whose dashboards audit themselves for the statistical traps traditional BI misses. With one toggle (`Traditional BI` ↔ `Statistical Lens`), KPIs and charts upgrade in place with confidence intervals, empirical Bayes shrinkage, Kitagawa rate-mix decomposition, outlier-robust distributions, and structural changepoint markers—and any flagged blindspot launches straight into a four-module **Stat Lab** backed by the exact parameterized DuckDB SQL (`View SQL`). Upload your own CSV to have it profiled and checked the same way, or take the built-in two-minute tour.
 
 ---
 
 ## What Traditional BI Misses (NovaCart Flagship Case Study)
 
-NovaCart (`backend/data/novacart.duckdb`, seeded deterministically with `SEED = 20261203` across **59,000 sessions**, **7,634 orders**, **4,500 customers**, and **18 campaigns**) embeds six realistic analytical traps verified against the live API under default filters:
+NovaCart (`backend/data/novacart.duckdb`, seeded deterministically with `SEED = 20261203` across **59,000 sessions**, **7,634 orders**, **4,500 customers**, and **18 campaigns**) embeds six realistic analytical traps verified against the live API under default filters (the dashboard lists them as seven blindspot cards: row 3 is two of them):
 
 | # | Blindspot | What Traditional BI Shows | What StatLens BI Reveals | Method |
 |---|---|---|---|---|
@@ -37,8 +37,23 @@ Clicking **Investigate in Stat Lab →** (or navigating to **Stat Lab**) opens f
 |---|---|
 | ![Stat Lab Hypothesis Studio](docs/img/readme-statlab-hypothesis.png) | ![Stat Lab Regression Studio](docs/img/readme-statlab-regression.png) |
 
-### Guided Tour & CSV Upload *(upcoming)*
-> Screenshots of the guided tour and CSV upload will be added here.
+### Guided Tour
+**Take the 2-minute tour** (or open `/?tour=1`) walks the Phantom Crisis, Simpson's Paradox, the small-sample mirage, whale skew and the confounded promo on the live data, then offers the latency changepoint and a CSV upload. Each step sets up its own view; closing the tour puts your filters, lens and view back.
+
+| Step 2: Simpson's Paradox | Step 5: Confounded Promo |
+|---|---|
+| ![Guided tour on the channel card](docs/img/w3-tour-2-simpson-paradox.png) | ![Guided tour on the forest plot](docs/img/w3-tour-5-confounded-promo.png) |
+
+### Bring Your Own CSV
+**Upload CSV** accepts a UTF-8 file with a header row (up to 50 MB and 500 columns). Each upload becomes its own DuckDB file: **Traditional BI** shows one overview card per column, the **Statistical Lens** adds checks for skew, small groups, missing values and multiple comparisons, and **Investigate in Stat Lab →** runs the matching module on the file. Uploads stay in `backend/data/uploads/`.
+
+| Upload | Overview with the Statistical Lens |
+|---|---|
+| ![CSV upload dialog](docs/img/w3-csv-upload-modal.png) | ![Uploaded dataset overview with statistical checks](docs/img/w3-csv-overview-statistical.png) |
+
+| Traditional BI overview | A check handed to the Stat Lab |
+|---|---|
+| ![Uploaded dataset overview](docs/img/w3-csv-overview-traditional.png) | ![Stat Lab result for an uploaded column](docs/img/w3-csv-statlab-handoff.png) |
 
 ---
 
@@ -83,6 +98,9 @@ cd backend && uv run pytest -q && uv run ruff check .
 # Frontend lint, production build, and OpenAPI TypeScript codegen (with backend running on :8000)
 cd frontend && npm run lint && npm run build
 cd frontend && npm run gen:types
+
+# Browser tests (Playwright; starts its own API and dev server, so free ports 8000 and 5173 first)
+cd frontend && npx playwright install chromium && npm run test:e2e
 ```
 
 ---
@@ -109,10 +127,10 @@ flowchart LR
 
 | Layer | Stack |
 |---|---|
-| **Data & SQL Engine** | DuckDB 2.x (in-process analytical SQL, star schema + governed `vw_*` views, a CSV loader that writes isolated `.duckdb` files; the upload route is still a stub, pending the CSV upload work in progress) |
+| **Data & SQL Engine** | DuckDB 2.x (in-process analytical SQL, star schema + governed `vw_*` views, CSV uploads loaded into isolated `.duckdb` files) |
 | **Backend API & Stat Engine** | Python 3.12, FastAPI, Pydantic v2, `pandas`, `numpy`, `scipy`, `statsmodels`, `scikit-learn` |
 | **Frontend UI** | React 18, TypeScript (strict), Vite, Tailwind CSS, Zustand (URL-synced state), Plotly (`react-plotly.js`) |
-| **Quality & Codegen** | `pytest`, `ruff`, ESLint, `tsc`, `openapi-typescript`, GitHub Actions CI |
+| **Quality & Codegen** | `pytest`, `ruff`, ESLint, `tsc`, Playwright, `openapi-typescript`, GitHub Actions CI |
 
 ---
 
@@ -136,9 +154,11 @@ stat-bi/
 │   └── src/
 │       ├── api/                   # Typed HTTP/mock client & OpenAPI-generated types.ts
 │       ├── charts/                # Shared Plotly layout & Statistical Lens chart builders
-│       ├── components/            # HeaderBar, KpiStrip, DashboardGrid, SqlDrawer, lens/, StatLab/
+│       ├── components/            # HeaderBar, KpiStrip, DashboardGrid, SqlDrawer, lens/, StatLab/, DatasetOverview/
+│       ├── tour/                  # Guided tour steps, copy, target tracking and view restore
 │       ├── mocks/                 # Contract-aligned JSON fixtures for offline/CI mode
 │       └── state/                 # Zustand store with bidirectional URL & history sync
+│   └── e2e/                       # Playwright tests of the dashboard, CSV upload and tour
 └── docs/
     ├── DESIGN.md                  # Canonical product specification
     ├── methodology.md             # Statistical methods, formulas, assumptions & code references

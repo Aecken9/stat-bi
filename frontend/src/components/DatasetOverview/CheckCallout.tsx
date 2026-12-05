@@ -40,6 +40,13 @@ function severityMeta(severity: OverviewCheck['severity']): {
   }
 }
 
+const KIND_LABELS: Record<CheckCalloutProps['check']['kind'], string> = {
+  skew: 'skew',
+  small_n: 'small groups',
+  missing: 'missing values',
+  multiple_comparisons: 'multiple comparisons',
+};
+
 const EVIDENCE_LABELS: Record<string, string> = {
   skew: 'skew',
   mean: 'mean',
@@ -72,6 +79,8 @@ function formatEvidenceValue(key: string, value: number | string): string {
 export function CheckCallout({ check, onInvestigate }: CheckCalloutProps) {
   const meta = severityMeta(check.severity);
   const evidenceEntries = Object.entries(check.evidence);
+  // Null when no Stat Lab module can run on the table; the message says why.
+  const preset = check.investigate;
 
   return (
     <div
@@ -92,7 +101,7 @@ export function CheckCallout({ check, onInvestigate }: CheckCalloutProps) {
               {meta.label}
             </span>
             <span className="rounded-sm bg-surface/80 px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
-              {check.kind.replace(/_/g, ' ')}
+              {KIND_LABELS[check.kind]}
             </span>
           </div>
           <p className="font-semibold text-ink">{check.title}</p>
@@ -111,11 +120,11 @@ export function CheckCallout({ check, onInvestigate }: CheckCalloutProps) {
           )}
         </div>
 
-        {onInvestigate && (
+        {onInvestigate && preset && (
           <button
             type="button"
             data-testid={`overview-investigate-${check.kind}-${check.column}`}
-            onClick={() => onInvestigate(check.investigate)}
+            onClick={() => onInvestigate(preset)}
             className="shrink-0 rounded-sm border border-accent/30 bg-surface px-2.5 py-1 text-xs font-medium text-accent-ink transition-colors hover:bg-accent-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
             Investigate in Stat Lab →

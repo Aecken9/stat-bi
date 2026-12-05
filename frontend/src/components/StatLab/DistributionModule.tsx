@@ -173,7 +173,6 @@ export function DistributionModule({
   const unit = metricUnit(dataset, runMetric);
   const unitLabel = unitText(unit);
   const unitSuffix = unitLabel ? ` (${unitLabel})` : '';
-  const novaCart = isNovaCart(dataset);
 
   const histPayload = response?.histogram as HistogramPayload | undefined;
   const kdePayload = response?.kde as KdePayload | undefined;
@@ -320,8 +319,15 @@ export function DistributionModule({
 
     const layout: Partial<Layout> = {
       barmode: 'overlay',
-      margin: { l: 50, r: 54, t: 32, b: 44 },
-      xaxis: { title: { text: `${runMetric}${unitSuffix}` } },
+      showlegend: false, // the key above the plot names every trace
+      margin: { l: 50, r: 54, t: 10, b: 44 },
+      xaxis: {
+        title: {
+          text: isNovaCart(dataset)
+            ? distributionLabel(dataset, runMetric)
+            : `${runMetric}${unitSuffix}`,
+        },
+      },
       yaxis: { title: { text: 'Observations' }, rangemode: 'tozero' },
       yaxis2: {
         title: { text: 'KDE Density' },
@@ -333,8 +339,11 @@ export function DistributionModule({
       shapes,
     };
 
-    return { data: traces, layout, hasOverflow };
-  }, [response, histPayload, kdePayload, runMetric, unit, unitLabel, unitSuffix]);
+    const overflowFrom = hasOverflow
+      ? formatMetricValue(histPayload.bin_edges[countLen - 1], unit)
+      : null;
+    return { data: traces, layout, hasOverflow, overflowFrom };
+  }, [response, histPayload, kdePayload, dataset, runMetric, unit, unitLabel, unitSuffix]);
 
   const qqPlot = useMemo(() => {
     if (
@@ -460,6 +469,25 @@ export function DistributionModule({
       : null;
   const isHeavilySkewed =
     response !== null && Math.abs(response.summary.skew) > 2;
+  // The captions speak of a right tail only when the result has one.
+  const rightTailed = isHeavilySkewed && (response?.summary.skew ?? 0) > 0;
+  const trimmedAt = (pct: number) => response?.sensitivity.find((p) => p.trim_pct === pct)?.mean;
+  const trimCaption = (() => {
+    const [raw, one] = [trimmedAt(0), trimmedAt(1)];
+    if (raw === undefined || one === undefined) {
+      return 'How the mean moves as more of each tail is removed.';
+    }
+    const [from, to] = [formatMetricValue(raw, unit), formatMetricValue(one, unit)];
+    return from === to
+      ? `Trimming 1% from each tail leaves the mean at ${from}.`
+      : `Trimming 1% from each tail moves the mean from ${from} to ${to}.`;
+  })();
+  // The fence flags every 1 of a rare 0/1 column, which makes them rare, not unusual.
+  const flagColumn =
+    response !== null &&
+    response.outliers.length > 0 &&
+    (response.summary.median === 0 || response.summary.median === 1) &&
+    response.outliers.every((o) => o.value === 0 || o.value === 1);
   const topOutliers = response ? response.outliers.slice(0, 10) : [];
 
   return (
@@ -618,9 +646,7 @@ export function DistributionModule({
                         : ''}
                     </td>
                     <td className="px-4 py-2.5 text-ink-secondary">
-                      {novaCart
-                        ? 'Sensitive to extreme right-tail whales'
-                        : 'Sensitive to extreme values'}
+                      {rightTailed ? 'Pulled up by the long right tail' : 'Sensitive to extreme values'}
                     </td>
                   </tr>
                   <tr className="hover:bg-surface-subtle/60">
@@ -652,9 +678,7 @@ export function DistributionModule({
                       Baseline
                     </td>
                     <td className="px-4 py-2.5 text-ink-secondary">
-                      {novaCart
-                        ? 'Typical observation unaffected by whales'
-                        : 'Typical observation, unaffected by extremes'}
+                      Typical observation, unaffected by extremes
                     </td>
                   </tr>
                 </tbody>
@@ -722,7 +746,7 @@ export function DistributionModule({
               </h4>
               <p className="mt-0.5 text-xs text-ink-muted">
                 {histKdePlot?.hasOverflow
-                  ? 'Amber overflow bar aggregates extreme values above the 99th percentile.'
+                  ? 'Amber bar: the top bin, from the 99th percentile to the maximum.'
                   : 'Distribution with Median, Trimmed Mean, and Mean reference markers.'}
               </p>
               <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-border bg-surface-subtle px-3 py-1.5 text-[11px]">
@@ -747,6 +771,30 @@ export function DistributionModule({
                   />
                   Mean {formatMetricValue(response.summary.mean, unit)}
                 </span>
+                <span className="inline-flex items-center gap-1.5 text-ink-secondary">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block h-2.5 w-3.5 border border-accent bg-accent-subtle"
+                  />
+                  Histogram
+                </span>
+                {histKdePlot?.overflowFrom && (
+                  <span className="inline-flex items-center gap-1.5 tabular-nums text-ink-secondary">
+                    <span
+                      aria-hidden="true"
+                      className="inline-block h-2.5 w-3.5 border border-warning bg-warning-subtle"
+                    />
+                    Overflow ≥ {histKdePlot.overflowFrom}
+                  </span>
+                )}
+                <span className="inline-flex items-center gap-1.5 text-ink-secondary">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block w-3.5 border-t-2"
+                    style={{ borderColor: theme.colors.chartPalette[1] }}
+                  />
+                  KDE density
+                </span>
               </div>
               <div className="mt-2">
                 {histKdePlot ? (
@@ -768,7 +816,7 @@ export function DistributionModule({
                 Normal Q-Q Diagnostic Plot
               </h4>
               <p className="mt-0.5 text-xs text-ink-muted">
-                {novaCart
+                {rightTailed
                   ? 'Upward bend above the dashed line reveals a heavy right tail.'
                   : 'Points bending away from the dashed line mark tails heavier or lighter than normal.'}
               </p>
@@ -795,9 +843,7 @@ export function DistributionModule({
                 Trim Sensitivity Curve (0% to 5% Each Tail)
               </h4>
               <p className="mt-0.5 text-xs text-ink-muted">
-                {novaCart
-                  ? 'A steep drop between 0% and 1% trim confirms that a small cluster of whales inflates the headline mean.'
-                  : 'A steep change between 0% and 1% trim means a few extreme values move the mean.'}
+                {trimCaption}
               </p>
               <div className="mt-2">
                 {sensitivityPlot ? (
@@ -823,6 +869,11 @@ export function DistributionModule({
                   {topOutliers.length} of {formatInt(response.outliers.length)}
                 </span>
               </div>
+              {flagColumn && (
+                <p className="border-b border-border bg-warning-subtle px-4 py-2 text-[11px] text-warning">
+                  In a 0/1 column the fence flags every rare value: they are uncommon, not wrong.
+                </p>
+              )}
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-border bg-surface-subtle/50 text-[11px] font-semibold text-ink-muted">
                   <tr>

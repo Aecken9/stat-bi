@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useTourAudit } from '../tour/audit';
+import { useDashboardStore } from '../state';
+import { TOUR_DATASET, useTourAudit } from '../tour/audit';
 import { DOCK_OFFSET_PX, type Box } from '../tour/layout';
 import { useTourPosition } from '../tour/navigation';
+import { restoreUserView, saveUserView } from '../tour/restore';
 import { TourDock } from '../tour/TourDock';
 import { useStepTarget } from '../tour/useStepTarget';
 
@@ -43,8 +45,20 @@ export function GuidedTour() {
 
   const exitToLauncher = useCallback(() => {
     exit();
+    restoreUserView({ returning: true });
     setRestoreFocus(true);
   }, [exit]);
+
+  // A summary link goes somewhere new, from the user's own filters.
+  const leaveForLink = useCallback(
+    (options: { returning: boolean }) => {
+      exit();
+      restoreUserView(options);
+    },
+    [exit],
+  );
+
+  const onDemoData = useDashboardStore((s) => s.filters.dataset === TOUR_DATASET);
 
   useEffect(() => {
     if (restoreFocus && !active) {
@@ -69,15 +83,17 @@ export function GuidedTour() {
   useLayoutEffect(() => {
     const dock = dockRef.current;
     if (!active || !dock) return;
+    // On <main>, inside the app's columns, so the sidebar stays put down to the last row.
+    const page = document.querySelector<HTMLElement>('main') ?? document.body;
     const reserve = () => {
-      document.body.style.paddingBottom = `${dock.offsetHeight + DOCK_OFFSET_PX * 2}px`;
+      page.style.paddingBottom = `${dock.offsetHeight + DOCK_OFFSET_PX * 2}px`;
     };
     reserve();
     const observer = new ResizeObserver(reserve);
     observer.observe(dock);
     return () => {
       observer.disconnect();
-      document.body.style.paddingBottom = '';
+      page.style.paddingBottom = '';
     };
   }, [active]);
 
@@ -92,7 +108,7 @@ export function GuidedTour() {
           target={target}
           onGoTo={goTo}
           onExit={exitToLauncher}
-          onLeave={exit}
+          onLeave={leaveForLink}
         />
       </>
     );
@@ -104,14 +120,20 @@ export function GuidedTour() {
       className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-accent-subtle px-6 py-2 text-xs"
     >
       <span className="text-ink-secondary">
-        <span className="font-medium text-ink">New here?</span> See what a standard dashboard gets
-        wrong about NovaCart, and how the statistics catch it.
+        <span className="font-medium text-ink">New here?</span>{' '}
+        {onDemoData
+          ? 'See what a standard dashboard gets wrong about NovaCart, and how the statistics catch it.'
+          : 'The tour shows the Statistical Lens on the built-in NovaCart demo, then brings you back.'}
       </span>
       <button
         ref={launcherRef}
         type="button"
         data-testid="tour-launcher"
-        onClick={() => goTo(1)}
+        onClick={() => {
+          // Note the page before this bar leaves it and shifts what is on screen.
+          saveUserView();
+          goTo(1);
+        }}
         className="rounded-sm bg-accent px-3 py-1 text-xs font-semibold text-surface shadow-card transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
       >
         Take the 2-minute tour

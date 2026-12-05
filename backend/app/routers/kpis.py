@@ -37,7 +37,7 @@ def _lens(
 def _kpi(
     kpi_id: str, label: str, unit: str, previous: float, value: float, lens: dict[str, Any] | None
 ) -> dict[str, Any]:
-    delta = 0.0 if previous == 0 else 100 * (value - previous) / abs(previous)
+    delta = None if previous == 0 else 100 * (value - previous) / abs(previous)  # no base
     kpi = {"id": kpi_id, "label": label, "value": value, "unit": unit}
     kpi |= {"previous": previous, "delta_pct": delta}
     if lens is not None:

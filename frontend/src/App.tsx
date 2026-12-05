@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { get, isUsingMocks, post } from './api/client';
+import { describeError } from './api/errors';
 import type { components } from './api/types';
 import { CsvUploadModal } from './components/CsvUploadModal';
 import {
@@ -10,12 +11,18 @@ import {
 import { DatasetOverview } from './components/DatasetOverview';
 import { HeaderBar } from './components/HeaderBar';
 import { KpiStrip } from './components/KpiStrip';
+import { ErrorPanel } from './components/PanelMessage';
 import { SqlDrawer } from './components/SqlDrawer';
 import { StatLabWorkbench } from './components/StatLab';
 import { toModuleError } from './components/StatLab/format';
-import type { ModuleErrorState } from './components/StatLab/types';
+import type { ModuleErrorState, StatLabPreset } from './components/StatLab/types';
+import { dashboardCoverage } from './state/coverage';
+import { focusWhenShown, statLabTab } from './state/focus';
 import { useDashboardStore, type NavSection } from './state/lens';
+import { usePanel } from './state/usePanel';
+import { datasetLabel } from './state/datasetLabel';
 import { DEFAULT_DATASET } from './state/urlSync';
+import { holdsUserView } from './tour/restore';
 
 type HealthResponse = components['schemas']['HealthResponse'];
 type Dataset = components['schemas']['Dataset'];
@@ -24,25 +31,10 @@ type DatasetOverviewResponse = components['schemas']['DatasetOverviewResponse'];
 type DatasetUploadResponse = components['schemas']['DatasetUploadResponse'];
 type FilterOptionsResponse = components['schemas']['FilterOptionsResponse'];
 type StatLabOptionsResponse = components['schemas']['StatLabOptionsResponse'];
-type KpisRequest = components['schemas']['KpisRequest'];
 type KpisResponse = components['schemas']['KpisResponse'];
-type ChartRequest = components['schemas']['ChartRequest'];
 type ChartResponse = components['schemas']['ChartResponse'];
-type BlindspotsRequest = components['schemas']['BlindspotsRequest'];
 type BlindspotsResponse = components['schemas']['BlindspotsResponse'];
 type SqlTraceEntry = components['schemas']['SqlTraceEntry'];
-type StatLabPreset = components['schemas']['StatLabPreset'];
-
-const CHART_IDS: readonly ChartId[] = ['trend', 'channel', 'campaigns', 'aov'];
-
-function createInitialChartsState(): Record<ChartId, ChartSlotState> {
-  return {
-    trend: { data: null, loading: true, error: null },
-    channel: { data: null, loading: true, error: null },
-    campaigns: { data: null, loading: true, error: null },
-    aov: { data: null, loading: true, error: null },
-  };
-}
 
 const NAV_ITEMS: { id: NavSection; label: string; description: string }[] = [
   { id: 'dashboard', label: 'Dashboard', description: 'Executive BI & Lens' },
@@ -108,19 +100,21 @@ function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError';
 }
 
-function errorMessage(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  return 'Unexpected error';
-}
-
 export default function App() {
   const activeNav = useDashboardStore((s) => s.activeNav);
   const lens = useDashboardStore((s) => s.lens);
   const filters = useDashboardStore((s) => s.filters);
   const statLabPreset = useDashboardStore((s) => s.statLabPreset);
+  const statLabSession = useDashboardStore((s) => s.statLabSession);
+  // What the dashboard shows: during a Stat Lab handoff, still the user's own filters.
+  const dashboardFilters = useDashboardStore((s) => s.returnFilters ?? s.filters);
   const setActiveNav = useDashboardStore((s) => s.setActiveNav);
   const setDataset = useDashboardStore((s) => s.setDataset);
   const openStatLabWithPreset = useDashboardStore((s) => s.openStatLabWithPreset);
+  const investigate = (preset: StatLabPreset) => {
+    openStatLabWithPreset(preset);
+    focusWhenShown(statLabTab(preset.module));
+  };
   const clearStatLabPreset = useDashboardStore((s) => s.clearStatLabPreset);
   const hydrateFromUrl = useDashboardStore((s) => s.hydrateFromUrl);
 
@@ -128,6 +122,10 @@ export default function App() {
 
   const [healthLabel, setHealthLabel] = useState<string>('Checking connection…');
   const [datasets, setDatasets] = useState<Dataset[]>([]);
+  const [datasetsError, setDatasetsError] = useState<string | null>(null);
+  // Bumped by every Retry button: whatever failed is asked for again.
+  const [attempt, setAttempt] = useState<number>(0);
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
   // NovaCart is the only built-in dataset; every other id is an upload, which has
   // an overview instead of the dashboard (the dashboard endpoints reject it).
   const isUploadDataset = filters.dataset !== DEFAULT_DATASET;
@@ -142,7 +140,6 @@ export default function App() {
     dataset: string;
     error: ModuleErrorState;
   } | null>(null);
-  const [statLabOptionsRetrySeq, setStatLabOptionsRetrySeq] = useState<number>(0);
 
   const [uploadModalOpen, setUploadModalOpen] = useState<boolean>(false);
 
@@ -153,7 +150,6 @@ export default function App() {
     dataset: string;
     message: string;
   } | null>(null);
-  const [overviewRetrySeq, setOverviewRetrySeq] = useState<number>(0);
 
   // Responses still in state from the previous dataset are never shown.
   const filterOptions = isUploadDataset ? null : filterOptionsData;
@@ -177,19 +173,6 @@ export default function App() {
       ? { min: overviewDateCard.min, max: overviewDateCard.max }
       : undefined
     : { min: filterOptions?.date_min, max: filterOptions?.date_max };
-
-  const [kpisData, setKpisData] = useState<KpisResponse | null>(null);
-  const [kpisLoading, setKpisLoading] = useState<boolean>(true);
-  const [kpisError, setKpisError] = useState<string | null>(null);
-
-  const [chartsState, setChartsState] = useState<Record<ChartId, ChartSlotState>>(
-    createInitialChartsState,
-  );
-
-  const [blindspotsData, setBlindspotsData] =
-    useState<BlindspotsResponse | null>(null);
-  const [blindspotsLoading, setBlindspotsLoading] = useState<boolean>(true);
-  const [blindspotsError, setBlindspotsError] = useState<string | null>(null);
 
   const activeDatasetName =
     datasets.find((d) => d.id === filters.dataset)?.name ?? filters.dataset;
@@ -217,15 +200,15 @@ export default function App() {
   useEffect(() => {
     const controller = new AbortController();
 
+    setDatasetsError(null);
+
     get<HealthResponse>('/api/health', { signal: controller.signal })
       .then((res) => {
         setHealthLabel(`${res.status.toUpperCase()} · ${res.dataset_version}`);
       })
       .catch((err: unknown) => {
         if (isAbortError(err)) return;
-        setHealthLabel(
-          mocksEnabled ? 'Mock fixture missing' : 'API offline (dev mode)',
-        );
+        setHealthLabel(mocksEnabled ? 'Mock fixture missing' : 'API offline');
       });
 
     get<Dataset[]>('/api/datasets', { signal: controller.signal })
@@ -235,10 +218,11 @@ export default function App() {
       .catch((err: unknown) => {
         if (isAbortError(err)) return;
         setDatasets([]);
+        setDatasetsError(describeError(err));
       });
 
     return () => controller.abort();
-  }, [mocksEnabled]);
+  }, [mocksEnabled, attempt]);
 
   // Fetch filter options for NovaCart (uploads have no segment filters).
   useEffect(() => {
@@ -261,7 +245,7 @@ export default function App() {
       });
 
     return () => controller.abort();
-  }, [filters.dataset, isUploadDataset]);
+  }, [filters.dataset, isUploadDataset, attempt]);
 
   // Fetch the Stat Lab vocabulary of the active dataset.
   useEffect(() => {
@@ -282,7 +266,7 @@ export default function App() {
       });
 
     return () => controller.abort();
-  }, [filters.dataset, statLabOptionsRetrySeq]);
+  }, [filters.dataset, attempt]);
 
   // Fetch the overview of an uploaded dataset; the lens decides whether it has checks.
   useEffect(() => {
@@ -303,118 +287,73 @@ export default function App() {
       .catch((err: unknown) => {
         if (isAbortError(err)) return;
         setOverviewData(null);
-        setOverviewError({ dataset: filters.dataset, message: errorMessage(err) });
+        setOverviewError({ dataset: filters.dataset, message: describeError(err) });
         setOverviewLoading(false);
       });
 
     return () => controller.abort();
-  }, [filters.dataset, lens, isUploadDataset, overviewRetrySeq]);
+  }, [filters.dataset, lens, isUploadDataset, attempt]);
 
-  // Fetch KPIs and each of the 4 charts independently for built-in NovaCart only.
-  // Failed refetches clear stale card data and disable View SQL only on the failed card.
-  useEffect(() => {
-    if (isUploadDataset) {
-      setKpisData(null);
-      setKpisLoading(true);
-      setKpisError(null);
-      setChartsState(createInitialChartsState());
-      return;
-    }
-
-    const controller = new AbortController();
-    const signal = controller.signal;
-
-    setKpisLoading(true);
-    setKpisError(null);
-    setChartsState((prev) => ({
-      trend: { ...prev.trend, loading: true, error: null },
-      channel: { ...prev.channel, loading: true, error: null },
-      campaigns: { ...prev.campaigns, loading: true, error: null },
-      aov: { ...prev.aov, loading: true, error: null },
-    }));
-
-    const kpisBody: KpisRequest = { filters, lens };
-    const chartBody: ChartRequest = { filters, lens };
-
-    post<KpisResponse, KpisRequest>('/api/dashboard/kpis', kpisBody, { signal })
-      .then((res) => {
-        setKpisData(res);
-        setKpisLoading(false);
-      })
-      .catch((err: unknown) => {
-        if (isAbortError(err)) return;
-        setKpisData(null);
-        setKpisError(errorMessage(err));
-        setKpisLoading(false);
-      });
-
-    for (const chartId of CHART_IDS) {
-      post<ChartResponse, ChartRequest>(
-        `/api/dashboard/chart/${chartId}`,
-        chartBody,
-        { signal },
-      )
-        .then((res) => {
-          setChartsState((prev) => ({
-            ...prev,
-            [chartId]: { data: res, loading: false, error: null },
-          }));
-        })
-        .catch((err: unknown) => {
-          if (isAbortError(err)) return;
-          setChartsState((prev) => ({
-            ...prev,
-            [chartId]: { data: null, loading: false, error: errorMessage(err) },
-          }));
-        });
-    }
-
-    return () => controller.abort();
-  }, [filters, lens, isUploadDataset]);
-
-  // Fetch blindspot audit only when filters change for built-in NovaCart (lens toggle does not refetch).
-  useEffect(() => {
-    if (isUploadDataset) {
-      setBlindspotsData(null);
-      setBlindspotsLoading(true);
-      setBlindspotsError(null);
-      return;
-    }
-
-    const controller = new AbortController();
-    const blindspotsBody: BlindspotsRequest = { filters };
-
-    setBlindspotsData(null);
-    setBlindspotsLoading(true);
-    setBlindspotsError(null);
-
-    post<BlindspotsResponse, BlindspotsRequest>(
-      '/api/dashboard/blindspots',
-      blindspotsBody,
-      { signal: controller.signal },
-    )
-      .then((res) => {
-        setBlindspotsData(res);
-        setBlindspotsLoading(false);
-      })
-      .catch((err: unknown) => {
-        if (isAbortError(err)) return;
-        setBlindspotsData(null);
-        setBlindspotsError(errorMessage(err));
-        setBlindspotsLoading(false);
-      });
-
-    return () => controller.abort();
-  }, [filters, isUploadDataset]);
-
-  // The checks sit far down the overview; Stat Lab should open at its top.
-  const handleOverviewInvestigate = useCallback(
-    (preset: StatLabPreset) => {
-      openStatLabWithPreset(preset);
-      window.scrollTo({ top: 0 });
-    },
-    [openStatLabWithPreset],
+  // The dashboard's requests (NovaCart only). A view the date range cannot answer
+  // is not asked for: it shows why instead.
+  const enabled = !isUploadDataset;
+  const coverage = dashboardCoverage(
+    dashboardFilters,
+    filterOptions,
+    loadingFilterOptions,
   );
+  const panelBody = JSON.stringify({ filters: dashboardFilters, lens });
+  const kpis = usePanel<KpisResponse>({
+    enabled,
+    path: '/api/dashboard/kpis',
+    body: panelBody,
+    coverage: coverage.kpis,
+    attempt,
+  });
+  const chartRequest = (chartId: ChartId) => ({
+    enabled,
+    path: `/api/dashboard/chart/${chartId}`,
+    body: panelBody,
+    coverage: coverage[chartId],
+    attempt,
+  });
+  const charts: Record<ChartId, ChartSlotState> = {
+    trend: usePanel<ChartResponse>(chartRequest('trend')),
+    channel: usePanel<ChartResponse>(chartRequest('channel')),
+    campaigns: usePanel<ChartResponse>(chartRequest('campaigns')),
+    aov: usePanel<ChartResponse>(chartRequest('aov')),
+  };
+  // The lens only changes how the audit is shown, so it is not part of its request;
+  // an audit of another cohort is never left on screen.
+  const audit = usePanel<BlindspotsResponse>({
+    enabled,
+    path: '/api/dashboard/blindspots',
+    body: JSON.stringify({ filters: dashboardFilters }),
+    keepStale: false,
+    attempt,
+  });
+
+  // Each view opens at its top; the dashboard comes back where it was left.
+  const dashboardScroll = useRef(0);
+  useEffect(() => {
+    window.history.scrollRestoration = 'manual';
+  }, []);
+  useLayoutEffect(() => {
+    dashboardScroll.current = 0;
+  }, [filters.dataset]);
+  useLayoutEffect(() => {
+    if (activeNav !== 'dashboard') {
+      window.scrollTo(0, 0);
+      return;
+    }
+    window.scrollTo(0, dashboardScroll.current);
+    const record = () => {
+      // The tour's own scrolling is not where the user left the dashboard.
+      if (!holdsUserView()) dashboardScroll.current = window.scrollY;
+    };
+    window.addEventListener('scroll', record, { passive: true });
+    return () => window.removeEventListener('scroll', record);
+  }, [activeNav]);
 
   const handleInspectSql = useCallback(
     (title: string, traces: SqlTraceEntry[]) => {
@@ -459,30 +398,28 @@ export default function App() {
     [setActiveNav, setDataset],
   );
 
-  const allBlindspots = blindspotsData?.blindspots ?? [];
+  const allBlindspots = audit.data?.blindspots ?? [];
   const kpiBlindspots = allBlindspots.filter((b) => b.target === 'kpi');
   const navBadgeCount = isUploadDataset
     ? (overview?.checks?.length ?? 0)
     : allBlindspots.length;
   const auditSqlDisabled = isUploadDataset
     ? overviewLoading || !overview || overview.sql.length === 0
-    : blindspotsLoading ||
-      Boolean(blindspotsError) ||
-      !blindspotsData ||
-      blindspotsData.sql.length === 0;
+    : audit.loading || !audit.data || audit.data.sql.length === 0;
 
   return (
     <div className="flex min-h-screen bg-canvas text-ink">
       {/* Left Navigation Rail */}
       <aside
         aria-label="Primary navigation"
-        className="flex w-sidebar shrink-0 flex-col border-r border-border bg-surface"
+        // A narrow rail below xl, so the header controls and charts keep their width.
+        className="sticky top-0 flex h-screen w-[88px] shrink-0 flex-col self-start overflow-y-auto border-r border-border bg-surface xl:w-sidebar"
       >
-        <div className="flex h-header items-center gap-3 border-b border-border px-5">
+        <div className="flex h-header shrink-0 items-center justify-center gap-3 border-b border-border px-2 xl:justify-start xl:px-5">
           <div className="flex h-8 w-8 items-center justify-center rounded-md bg-accent text-sm font-semibold text-surface shadow-card">
             SL
           </div>
-          <div className="min-w-0">
+          <div className="sr-only min-w-0 xl:not-sr-only">
             <div className="truncate text-sm font-semibold tracking-tight text-ink">
               StatLens BI
             </div>
@@ -492,7 +429,7 @@ export default function App() {
           </div>
         </div>
 
-        <nav className="flex-1 space-y-1 p-3">
+        <nav className="flex-1 space-y-1 p-2 xl:p-3">
           {NAV_ITEMS.map((item) => {
             const isActive = activeNav === item.id;
             return (
@@ -501,27 +438,27 @@ export default function App() {
                 type="button"
                 onClick={() => setActiveNav(item.id)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                className={`relative flex w-full flex-col items-center gap-1 rounded-md px-1 py-2 text-center transition-colors xl:flex-row xl:gap-3 xl:px-3 xl:py-2.5 xl:text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                   isActive
                     ? 'bg-accent-subtle text-accent-ink'
                     : 'text-ink-secondary hover:bg-surface-muted hover:text-ink'
                 }`}
               >
                 <NavIcon id={item.id} />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-medium leading-tight">
+                <div className="min-w-0 xl:flex-1">
+                  <div className="flex items-center justify-center gap-2 xl:justify-between">
+                    <span className="text-[11px] font-medium leading-tight xl:text-sm">
                       {item.label}
                     </span>
                     {item.id === 'dashboard' &&
                       lens === 'statistical' &&
                       navBadgeCount > 0 && (
-                        <span className="tabular-nums rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-semibold leading-none text-surface">
+                        <span className="tabular-nums absolute right-1.5 top-1 rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-semibold leading-none text-surface xl:static">
                           {navBadgeCount}
                         </span>
                       )}
                   </div>
-                  <div className="truncate text-xs text-ink-muted">
+                  <div className="hidden truncate text-xs text-ink-muted xl:block">
                     {item.description}
                   </div>
                 </div>
@@ -531,10 +468,14 @@ export default function App() {
         </nav>
 
         {/* Audit SQL quick action & Data source status */}
-        <div className="space-y-2.5 border-t border-border p-4">
-          {!isUploadDataset && blindspotsError ? (
-            <div className="rounded-md border border-warning/30 bg-warning-subtle px-3 py-2 text-[11px] font-medium text-warning">
-              Audit unavailable
+        <div className="space-y-2 border-t border-border p-2 xl:space-y-2.5 xl:p-4">
+          {!isUploadDataset && audit.error ? (
+            <div
+              title="Audit unavailable"
+              className="rounded-md border border-warning/30 bg-warning-subtle px-1 py-2 text-center text-[10px] font-medium text-warning xl:px-3 xl:text-left xl:text-[11px]"
+            >
+              <span className="xl:hidden">No audit</span>
+              <span className="hidden xl:inline">Audit unavailable</span>
             </div>
           ) : (
             <button
@@ -546,32 +487,41 @@ export default function App() {
                       `Dataset Overview · ${overview?.table ?? filters.dataset}`,
                       overview?.sql ?? [],
                     )
-                  : handleInspectSql('Blindspot Auditor', blindspotsData?.sql ?? [])
+                  : handleInspectSql('Blindspot Auditor', audit.data?.sql ?? [])
               }
-              className="flex w-full items-center justify-between rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
+              aria-label={isUploadDataset ? 'Inspect Overview SQL' : 'Inspect Audit SQL'}
+              title={isUploadDataset ? 'Inspect Overview SQL' : 'Inspect Audit SQL'}
+              className="flex w-full flex-col items-center justify-between gap-1 rounded-md border border-border bg-surface-subtle px-1 py-2 text-[11px] font-medium xl:flex-row xl:px-3 xl:text-xs text-ink-secondary transition-colors hover:border-border-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <span>
+              <span className="xl:hidden">SQL</span>
+              <span className="hidden xl:inline">
                 {isUploadDataset ? 'Inspect Overview SQL' : 'Inspect Audit SQL'}
               </span>
               <span className="tabular-nums rounded-sm bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
                 {isUploadDataset
                   ? (overview?.sql.length ?? 0)
-                  : (blindspotsData?.sql.length ?? 0)}
+                  : (audit.data?.sql.length ?? 0)}
               </span>
             </button>
           )}
 
-          <div className="rounded-md border border-border bg-surface-subtle p-3">
-            <div className="flex items-center justify-between text-xs font-medium text-ink-secondary">
-              <span>Data Source</span>
+          <div
+            title={healthLabel}
+            className="rounded-md border border-border bg-surface-subtle p-2 text-center xl:p-3 xl:text-left"
+          >
+            <div className="flex items-center justify-center text-xs font-medium text-ink-secondary xl:justify-between">
+              <span className="hidden xl:inline">Data Source</span>
               <span className="rounded-sm bg-accent-subtle px-1.5 py-0.5 font-mono text-[11px] text-accent-ink">
                 {mocksEnabled ? 'MOCK' : 'API'}
               </span>
             </div>
-            <p className="mt-1 truncate font-mono text-[11px] text-ink-secondary">
+            <p className="mt-1 truncate font-mono text-[11px] text-ink-secondary xl:hidden">
+              {healthLabel.split(' · ')[0]}
+            </p>
+            <p className="mt-1 hidden truncate font-mono text-[11px] text-ink-secondary xl:block">
               {healthLabel}
             </p>
-            <p className="mt-0.5 text-[11px] text-ink-muted">
+            <p className="mt-0.5 hidden text-[11px] text-ink-muted xl:block">
               DuckDB semantic layer
             </p>
           </div>
@@ -592,7 +542,7 @@ export default function App() {
         {/* Guided Tour Banner Slot (L-TOUR) */}
         <div data-slot="guided-tour" />
 
-        <main className="flex-1 p-6">
+        <main className="flex-1 p-4 xl:p-6">
           {activeNav === 'dashboard' && (
             <div className="mx-auto max-w-[1440px] space-y-6">
               {isUploadDataset ? (
@@ -601,30 +551,33 @@ export default function App() {
                   overview={overview}
                   loading={overviewLoading}
                   error={overviewError}
-                  onRetry={() => setOverviewRetrySeq((n) => n + 1)}
+                  onRetry={retry}
                   onLeave={() => setDataset(DEFAULT_DATASET)}
                   onInspectSql={handleInspectSql}
-                  onInvestigate={handleOverviewInvestigate}
+                  onInvestigate={investigate}
                 />
               ) : (
                 <>
                   <KpiStrip
-                    kpis={kpisData?.kpis ?? []}
-                    sql={kpisData?.sql ?? []}
+                    kpis={kpis.data?.kpis ?? []}
+                    sql={kpis.data?.sql ?? []}
                     blindspots={kpiBlindspots}
-                    blindspotsLoading={blindspotsLoading}
-                    blindspotsError={blindspotsError}
-                    loading={kpisLoading}
-                    error={kpisError}
+                    blindspotsLoading={audit.loading}
+                    blindspotsError={audit.error}
+                    loading={kpis.loading}
+                    error={kpis.error}
+                    notice={kpis.notice}
+                    onRetry={retry}
                     onInspectSql={handleInspectSql}
-                    onInvestigate={openStatLabWithPreset}
+                    onInvestigate={investigate}
                   />
 
                   <DashboardGrid
-                    charts={chartsState}
+                    charts={charts}
                     blindspots={allBlindspots}
+                    onRetry={retry}
                     onInspectSql={handleInspectSql}
-                    onInvestigate={openStatLabWithPreset}
+                    onInvestigate={investigate}
                   />
                 </>
               )}
@@ -637,12 +590,14 @@ export default function App() {
               className="mx-auto min-w-0 max-w-[1440px]"
             >
               <StatLabWorkbench
+                key={statLabSession}
                 preset={statLabPreset}
                 filters={filters}
+                datasetName={datasetLabel(filters.dataset, datasets)}
                 filterOptions={filterOptions}
                 options={statLabOptions}
                 optionsError={statLabOptionsError}
-                onRetryOptions={() => setStatLabOptionsRetrySeq((n) => n + 1)}
+                onRetryOptions={retry}
                 overview={overview}
                 overviewError={isUploadDataset ? overviewError : null}
                 onClearPreset={clearStatLabPreset}
@@ -661,6 +616,16 @@ export default function App() {
                   Switch the active dataset or upload your own CSV.
                 </p>
 
+                {datasetsError && (
+                  <div className="mt-4">
+                    <ErrorPanel
+                      title="Unable to list datasets"
+                      message={datasetsError}
+                      onRetry={retry}
+                    />
+                  </div>
+                )}
+
                 <div className="mt-4 grid grid-cols-1 gap-grid-gap md:grid-cols-2">
                   {datasets.map((ds) => {
                     const isSelected = filters.dataset === ds.id;
@@ -676,7 +641,7 @@ export default function App() {
                         <div>
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-sm font-medium text-ink">
-                              {ds.name}
+                              {ds.source === 'builtin' ? ds.name : datasetLabel(ds.id, datasets)}
                             </span>
                             <span
                               className={`rounded-sm px-2 py-0.5 text-[11px] font-medium ${

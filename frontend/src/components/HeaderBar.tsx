@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { components } from '../api/types';
-import { DEFAULT_DATASET } from '../state/urlSync';
+import { datasetLabel } from '../state/datasetLabel';
+import { DEFAULT_DATASET, hasReversedDates, syncStateToUrl } from '../state/urlSync';
 import {
   isValidIsoDate,
   useDashboardStore,
@@ -196,8 +197,17 @@ export function HeaderBar({
   const dateFromId = useId();
   const dateToId = useId();
 
-  const effectiveDateFrom = filters.date_from ?? filterOptions?.date_min ?? '';
-  const effectiveDateTo = filters.date_to ?? filterOptions?.date_max ?? '';
+  const effectiveDateFrom = filters.date_from ?? dateBounds?.min ?? '';
+  const effectiveDateTo = filters.date_to ?? dateBounds?.max ?? '';
+
+  // A link whose range ends before it begins shows every date; say so, and take it out
+  // of the address bar so a copy of the URL matches what is on screen.
+  const [linkRangeIgnored, setLinkRangeIgnored] = useState(() =>
+    hasReversedDates(window.location.search),
+  );
+  useEffect(() => {
+    if (linkRangeIgnored) syncStateToUrl(useDashboardStore.getState(), 'replace');
+  }, [linkRangeIgnored]);
 
   const [draftFrom, setDraftFrom] = useState<string>(effectiveDateFrom);
   const [draftTo, setDraftTo] = useState<string>(effectiveDateTo);
@@ -212,11 +222,6 @@ export function HeaderBar({
 
   const activeDataset = datasets.find((d) => d.id === filters.dataset);
   const isUploadDataset = filters.dataset !== DEFAULT_DATASET;
-  // Two uploads can share a file name; the id tells them apart.
-  const datasetLabel = (ds: Dataset) =>
-    datasets.some((other) => other.id !== ds.id && other.name === ds.name)
-      ? `${ds.name} · ${ds.id.replace(/^upload_/, '')}`
-      : ds.name;
   const hasUnknownDataset =
     datasets.length > 0 && !activeDataset && filters.dataset.length > 0;
 
@@ -268,8 +273,8 @@ export function HeaderBar({
       return;
     }
 
-    const boundFrom = nextFromDraft || filterOptions?.date_min || '';
-    const boundTo = nextToDraft || filterOptions?.date_max || '';
+    const boundFrom = nextFromDraft || dateBounds?.min || '';
+    const boundTo = nextToDraft || dateBounds?.max || '';
 
     if (boundFrom && boundTo && boundFrom > boundTo) {
       setDateRangeError('Start date must be on or before end date');
@@ -277,13 +282,14 @@ export function HeaderBar({
     }
 
     setDateRangeError(null);
+    setLinkRangeIgnored(false);
 
     const normalizedFrom =
-      nextFromDraft && nextFromDraft !== filterOptions?.date_min
+      nextFromDraft && nextFromDraft !== dateBounds?.min
         ? nextFromDraft
         : undefined;
     const normalizedTo =
-      nextToDraft && nextToDraft !== filterOptions?.date_max
+      nextToDraft && nextToDraft !== dateBounds?.max
         ? nextToDraft
         : undefined;
 
@@ -313,26 +319,27 @@ export function HeaderBar({
     activeNav === 'dashboard'
       ? isUploadDataset
         ? lens === 'statistical'
-          ? 'Statistical Lens active · Skew, small-sample, missingness & multiple-testing checks'
-          : 'Column profiles & distributions for uploaded CSV'
+          ? 'Checks: skew, small groups, gaps, testing'
+          : 'Column profiles and distributions'
         : lens === 'statistical'
-          ? 'Statistical Lens active · 95% confidence intervals, median callouts & blindspot audit'
-          : 'Traditional BI view · Governed KPIs & performance breakdown'
+          ? '95% intervals, medians and blindspot audit'
+          : 'Governed KPIs and performance breakdown'
       : activeNav === 'statlab'
-        ? 'Statistical modeling studios over the active filtered cohort'
-        : 'Built-in star schema and uploaded CSV tables';
+        ? 'Models run on the filtered cohort'
+        : 'Built-in demo and uploaded CSV tables';
 
   return (
     <header className="sticky top-0 z-20 border-b border-border bg-surface/95 backdrop-blur">
       {/* Primary Bar: Title, Dataset Switcher, Lens Toggle */}
-      <div className="flex min-h-header flex-wrap items-center justify-between gap-4 px-6 py-3">
-        <div className="min-w-0">
+      {/* One row from lg up, so switching lens or view never reflows the page. */}
+      <div className="flex min-h-header flex-wrap items-center justify-between gap-3 px-4 py-3 lg:flex-nowrap xl:gap-4 xl:px-6">
+        <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2.5">
             <h1 className="truncate text-base font-semibold tracking-tight text-ink">
               {pageTitle}
             </h1>
             {activeNav === 'dashboard' && lens === 'statistical' && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-accent/25 bg-accent-subtle px-2 py-0.5 text-[11px] font-medium text-accent-ink">
+              <span className="hidden shrink-0 items-center gap-1 rounded-full border border-accent/25 bg-accent-subtle px-2 py-0.5 text-[11px] font-medium text-accent-ink xl:inline-flex">
                 <span
                   className="h-1.5 w-1.5 rounded-full bg-accent"
                   aria-hidden="true"
@@ -344,12 +351,12 @@ export function HeaderBar({
           <p className="truncate text-xs text-ink-muted">{pageSubtitle}</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 xl:gap-3">
           {/* Dataset Switcher */}
           <div className="flex items-center gap-2">
             <label
               htmlFor={datasetSelectId}
-              className="text-xs font-medium text-ink-muted"
+              className="sr-only text-xs font-medium text-ink-muted xl:not-sr-only"
             >
               Dataset
             </label>
@@ -359,11 +366,11 @@ export function HeaderBar({
               value={filters.dataset}
               onChange={(e) => setDataset(e.target.value)}
               aria-label="Active dataset"
-              className="max-w-[240px] xl:max-w-[300px] rounded-sm border border-border bg-surface-subtle px-2.5 py-1.5 text-xs font-medium text-ink transition-colors hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="w-[200px] rounded-sm xl:w-[220px] border border-border bg-surface-subtle px-2.5 py-1.5 text-xs font-medium text-ink transition-colors hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
               {datasets.length === 0 ? (
                 <option value={filters.dataset}>
-                  {activeDataset?.name ?? filters.dataset}
+                  {datasetLabel(filters.dataset, datasets)}
                 </option>
               ) : (
                 <>
@@ -374,7 +381,7 @@ export function HeaderBar({
                   )}
                   {datasets.map((ds) => (
                     <option key={ds.id} value={ds.id}>
-                      {datasetLabel(ds)} ({ds.source === 'builtin' ? 'Built-in' : 'CSV'})
+                      {datasetLabel(ds.id, datasets)} ({ds.source === 'builtin' ? 'Built-in' : 'CSV'})
                     </option>
                   ))}
                 </>
@@ -479,7 +486,7 @@ export function HeaderBar({
       {activeNav !== 'data' && (
         <div
           aria-label="Global dashboard filters"
-          className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-surface-subtle/80 px-6 py-2.5"
+          className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-surface-subtle/80 px-4 py-2.5 xl:px-6"
         >
           <div className="flex flex-wrap items-center gap-2">
             {/* Date Range */}
@@ -525,6 +532,12 @@ export function HeaderBar({
                   className="bg-transparent tabular-nums text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 />
               </div>
+            )}
+
+            {linkRangeIgnored && !dateRangeError && (
+              <span role="status" className="text-xs font-medium text-warning">
+                Link dates were reversed: showing all.
+              </span>
             )}
 
             {dateRangeError && (
@@ -604,7 +617,7 @@ export function HeaderBar({
                 Reset filters ({activeFilterCount})
               </button>
             ) : (
-              <span className="text-xs text-ink-muted">
+              <span className="hidden text-xs text-ink-muted xl:inline">
                 {!isUploadDataset
                   ? 'All segments · URL-synced'
                   : allowedFilters.has('date')

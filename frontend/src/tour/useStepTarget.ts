@@ -3,6 +3,7 @@ import { serializeStateToSearch, useDashboardStore, type Filters } from '../stat
 import { loadPreset, TOUR_DATASET } from './audit';
 import { isInBand, pickTarget, scrollIntoBand, visibleBand, type Box } from './layout';
 import { applyAppState, type TourStage } from './navigation';
+import { forgetUserView, noteSwitch, noteTourView, saveUserView } from './restore';
 import { TOUR_STEPS, type StepControl, type TourStep } from './steps';
 
 export interface TargetState {
@@ -35,7 +36,9 @@ async function setUpStep(step: TourStep, isCancelled: () => boolean): Promise<st
   const preset = step.view === 'statlab' ? await loadPreset('confounding') : null;
   if (isCancelled()) return null;
   const filters = preset?.filters ?? { dataset: TOUR_DATASET };
+  saveUserView();
   applyAppState({ activeNav: step.view, lens: 'statistical', filters, statLabPreset: preset });
+  noteTourView();
   return filtersKey(filters);
 }
 
@@ -44,10 +47,12 @@ async function setUpStep(step: TourStep, isCancelled: () => boolean): Promise<st
  * so the user can flip it back; a remounted card has new elements and is set again.
  */
 function switchOn(controls: StepControl[], handled: WeakSet<Element>): boolean {
-  for (const { element, isOn } of controls) {
+  for (const control of controls) {
+    const { element, isOn } = control;
     if (handled.has(element) || element.disabled) continue;
     handled.add(element);
     if (!isOn) {
+      noteSwitch(control.prepareUndo());
       element.click();
       return true;
     }
@@ -78,6 +83,8 @@ export function useStepTarget(
 
   useEffect(() => {
     setTarget(LOADING);
+    // Closing the tour restores the view first; leaving it by Back keeps the URL's own.
+    if (stage === null) forgetUserView();
     const step = typeof stage === 'number' ? TOUR_STEPS[stage - 1] : undefined;
     if (!step) return;
 

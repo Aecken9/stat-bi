@@ -410,6 +410,54 @@ FROM vw_sessions
     return QueryResult(frame=frame, trace=result.trace)
 
 
+def get_grouping_values(conn: duckdb.DuckDBPyConnection, group_by: str, limit: int) -> QueryResult:
+    """``value``: the groups ``group_by`` takes over the whole dataset (filters ignored).
+
+    Months and quarters come oldest first; other groupings by row count, largest first (ties in
+    alphabetical order), at most ``limit`` of them. ``promo`` counts orders, its only grain.
+    """
+    if group_by not in _GROUP_BY_SQL:
+        raise ValueError(f"Unsupported hypothesis group_by {group_by!r}")
+    expression = _GROUP_BY_SQL[group_by]
+    where = f"({expression}) IS NOT NULL"
+    if group_by == "promo":
+        where += " AND order_id IS NOT NULL"
+    if group_by in ("month", "quarter"):
+        tail, params = "ORDER BY 1", []
+    else:
+        tail, params = "ORDER BY COUNT(*) DESC, 1 LIMIT ?", [limit]
+    sql = f"""
+SELECT {expression} AS value
+FROM vw_sessions
+WHERE {where}
+GROUP BY 1
+{tail}
+"""
+    return _run_query(conn, f"Groups: {group_by}", sql, params)
+
+
+# The unit a NovaCart metric is written with in prose; counts have none.
+METRIC_UNITS: dict[str, str] = {
+    "gross_revenue": "usd",
+    "net_margin": "usd",
+    "revenue": "usd",
+    "aov": "usd",
+    "checkout_latency_ms": "ms",
+    "conversion_pct": "pct",
+}
+
+
+# How prose names a NovaCart column whose own name is not a phrase; uploads keep their names.
+PROSE_NAMES: dict[str, str] = {
+    "net_margin": "net margin",
+    "gross_revenue": "order value",
+    "converted": "conversion",
+    "tenure_days": "customer tenure",
+    "tier": "customer tier",
+    "is_wholesale": "wholesale status",
+}
+
+
 def get_dataset_row_counts(conn: duckdb.DuckDBPyConnection) -> QueryResult:
     """Return row counts per NovaCart base table via ``vw_dataset_row_counts``.
 

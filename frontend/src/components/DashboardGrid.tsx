@@ -8,9 +8,12 @@ import {
   buildChannelLensChart,
   buildTrendLensChart,
   computeAovQuarterSummaries,
+  monthTicks,
   type CampaignLensMode,
 } from '../charts/lensBuilders';
-import { useDashboardStore } from '../state/lens';
+import { EmptyPanel, ErrorPanel } from './PanelMessage';
+import type { Notice } from '../state/coverage';
+import { countActiveFilters, useDashboardStore } from '../state/lens';
 import { theme } from '../theme';
 import {
   AovLensBanner,
@@ -43,6 +46,8 @@ export interface ChartSlotState {
   data: ChartResponse | null;
   loading: boolean;
   error: string | null;
+  /** Set when there is nothing to show and nothing went wrong. */
+  notice: Notice | null;
 }
 
 export interface DashboardGridProps {
@@ -50,6 +55,7 @@ export interface DashboardGridProps {
   blindspots?: Blindspot[];
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
   onInvestigate?: (preset: StatLabPreset) => void;
+  onRetry?: () => void;
   /** Optional override to replace the per-card blindspot badge UI. */
   renderBlindspotSlot?: (chartId: ChartId, items: Blindspot[]) => ReactNode;
   /** Optional override to replace or augment the per-card lens overlay slot. */
@@ -95,7 +101,7 @@ function buildTraditionalTrendChart(data: TrendChartData): {
       x: periods,
       y: sessions,
       yaxis: 'y',
-      opacity: 0.35,
+      opacity: 0.7,
       marker: { color: theme.colors.borderStrong },
       hovertemplate: '<b>%{x}</b><br>Sessions: %{y:,}<extra></extra>',
     },
@@ -115,6 +121,7 @@ function buildTraditionalTrendChart(data: TrendChartData): {
   ];
 
   const layout: Partial<Layout> = {
+    xaxis: monthTicks(periods),
     yaxis: {
       title: { text: 'Sessions' },
       side: 'right',
@@ -150,7 +157,7 @@ function buildTraditionalChannelChart(data: ChannelChartData): {
   const periodLabel =
     periodLabels.length >= 2
       ? `${firstPeriod} vs ${secondPeriod}`
-      : 'Period comparison';
+      : '';
 
   const categories = rows.map((r) => r.channel);
   const firstRates = rows.map((r) => r.q2.conversion_pct);
@@ -336,7 +343,7 @@ function buildTraditionalAovChart(
     );
     const summaryNote =
       marginRows.length > 0
-        ? `Margin: ${marginRows
+        ? `Net margin per order: ${marginRows
             .map((row) => `${row.group} $${row.mean_net_margin.toFixed(2)}`)
             .join(' vs. ')}`
         : null;
@@ -353,7 +360,7 @@ function buildTraditionalAovChart(
         showlegend: false,
       },
       summaryNote,
-      subtitle: 'Mean customer lifetime value by promo segment',
+      subtitle: 'Bars: lifetime revenue per customer (LTV), by promo segment',
     };
   }
 
@@ -463,10 +470,20 @@ interface CardShellProps {
   chartHeightPx: number;
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
   onInvestigate?: (preset: StatLabPreset) => void;
+  onRetry?: () => void;
   renderBlindspotSlot?: (chartId: ChartId, items: Blindspot[]) => ReactNode;
   renderLensOverlay?: (chartId: ChartId, response: ChartResponse) => ReactNode;
+  /** The response holds no rows to draw. */
+  isEmpty: boolean;
+  /** Stands in the callout row for a callout the card's controls have set aside. */
+  setAsideNote?: string | null;
   children: ReactNode;
 }
+
+const NO_ROWS: Notice = {
+  title: 'No records match these filters',
+  detail: 'Widen the date range or clear a filter in the header.',
+};
 
 function ChartCardShell({
   chartId,
@@ -482,18 +499,24 @@ function ChartCardShell({
   chartHeightPx,
   onInspectSql,
   onInvestigate,
+  onRetry,
   renderBlindspotSlot,
   renderLensOverlay,
+  isEmpty,
+  setAsideNote,
   children,
 }: CardShellProps) {
+  const resetFilters = useDashboardStore((s) => s.resetFilters);
+  const hasFilters = useDashboardStore((s) => countActiveFilters(s.filters) > 0);
   const response = slot.data;
+  const empty = slot.notice ?? (!slot.loading && response && isEmpty ? NO_ROWS : null);
   const sql = response?.sql ?? [];
   const isRefetching = slot.loading && response !== null;
   const awaitingLensOverlay = isStatistical && slot.loading && !hasLensOverlay;
   const sqlDisabled = slot.loading || Boolean(slot.error) || sql.length === 0;
 
   const overlayContent =
-    isStatistical && !slot.error
+    isStatistical && !slot.error && !empty
       ? awaitingLensOverlay
         ? <LensOverlaySkeleton chartId={chartId} />
         : response
@@ -517,7 +540,7 @@ function ChartCardShell({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-semibold text-ink">{title}</h3>
-            {summaryNote && !slot.error && response && (
+            {summaryNote && !slot.error && !empty && response && (
               <span className="tabular-nums rounded-sm bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-secondary">
                 {summaryNote}
               </span>
@@ -572,6 +595,17 @@ function ChartCardShell({
               onInvestigate={onInvestigate}
             />
           ))}
+        {isStatistical && setAsideNote && (
+          <p
+            data-testid={`callout-set-aside-${chartId}`}
+            className="mt-2.5 inline-flex max-w-full items-center gap-1.5 rounded-full border border-dashed border-border-strong bg-surface-subtle px-2.5 py-0.5 text-[11px] text-ink-secondary"
+          >
+            <span aria-hidden="true" className="text-[9px]">
+              ○
+            </span>
+            {setAsideNote}
+          </p>
+        )}
       </div>
 
       {/* Statistical Lens Overlay Controls & Readout (or loading skeleton) */}
@@ -583,16 +617,19 @@ function ChartCardShell({
 
       <div className="mt-3 flex-1">
         {slot.error ? (
-          <div
-            role="alert"
-            style={{ height: `${chartHeightPx}px` }}
-            className="flex flex-col items-center justify-center rounded-md border border-critical/25 bg-critical-subtle/60 px-4 text-center"
-          >
-            <p className="text-xs font-semibold text-critical">
-              Unable to load {title}
-            </p>
-            <p className="mt-1 text-xs text-ink-secondary">{slot.error}</p>
-          </div>
+          <ErrorPanel
+            title={`Unable to load ${title}`}
+            message={slot.error}
+            heightPx={chartHeightPx}
+            onRetry={onRetry}
+          />
+        ) : empty ? (
+          <EmptyPanel
+            notice={empty}
+            heightPx={chartHeightPx}
+            actionLabel="Reset filters"
+            onAction={hasFilters ? resetFilters : undefined}
+          />
         ) : (slot.loading && !response) || awaitingLensOverlay ? (
           <div
             style={{ height: `${chartHeightPx}px` }}
@@ -625,6 +662,7 @@ export function DashboardGrid({
   blindspots = [],
   onInspectSql,
   onInvestigate,
+  onRetry,
   renderBlindspotSlot,
   renderLensOverlay,
 }: DashboardGridProps) {
@@ -728,6 +766,7 @@ export function DashboardGrid({
         : buildTraditionalChannelChart(channelData),
     [isStatistical, channelData, channelOverlay],
   );
+  const channelPeriods = channelPlot.periodLabel ? `, ${channelPlot.periodLabel}` : '';
 
   // 3. Campaigns plot (memoized)
   const campaignsLensActive = isStatistical && campaignsOverlay !== null;
@@ -785,6 +824,14 @@ export function DashboardGrid({
   const aovPlot =
     aovLensActive && aovLensCandidate ? aovLensCandidate : aovTraditionalPlot;
 
+  // With the largest orders excluded, the card no longer shows the surge the
+  // wholesale callout describes.
+  const outliersExcluded = aovLensActive && aovView === 'quarters' && excludeTop1Pct;
+  const aovCallouts = outliersExcluded
+    ? blindspotsByTarget.aov.filter((b) => b.kind !== 'whale_skew')
+    : blindspotsByTarget.aov;
+  const calloutSetAside = aovCallouts.length < blindspotsByTarget.aov.length;
+
   // Traditional mode preserves exact L-FE-SHELL heights (260px / 380px).
   // In Statistical Lens mode, Trend expands to match Channel's Simpson banner height so
   // the left card doesn't leave ~140px of empty whitespace beneath the plot.
@@ -822,11 +869,15 @@ export function DashboardGrid({
         {/* 1. Performance Trend */}
         <ChartCardShell
           chartId="trend"
+          isEmpty={trendData.points.length === 0}
+          onRetry={onRetry}
           title="Monthly Performance Trend"
           subtitle={
-            isStatistical && trendOverlay
-              ? 'Conversion rate (%) with 95% CI ribbon & structural changepoints'
-              : 'Conversion rate (%) overlaid on monthly session volume'
+            !isStatistical || !trendOverlay
+              ? 'Conversion rate (%) overlaid on monthly session volume'
+              : trendData.points.length < 2
+                ? 'Conversion rate (%) with its 95% CI; one period shows no trend or changepoint'
+                : 'Conversion rate (%) with 95% CI ribbon & structural changepoints'
           }
           lensBanner={<TrendLensBanner overlay={trendOverlay} />}
           hasLensOverlay={trendOverlay !== null}
@@ -850,11 +901,13 @@ export function DashboardGrid({
         {/* 2. Channel Funnel & Mix */}
         <ChartCardShell
           chartId="channel"
+          isEmpty={channelData.rows.length === 0}
+          onRetry={onRetry}
           title="Channel Funnel & Mix"
           subtitle={
             isStatistical && channelOverlay
-              ? `Channel conversion with 95% CIs & Kitagawa breakdown, ${channelPlot.periodLabel}`
-              : `Acquisition channel conversion rate, ${channelPlot.periodLabel}`
+              ? `Channel conversion with 95% CIs & Kitagawa breakdown${channelPeriods}`
+              : `Acquisition channel conversion rate${channelPeriods}`
           }
           summaryNote={channelPlot.overallNote}
           lensBanner={
@@ -883,6 +936,8 @@ export function DashboardGrid({
         {/* 3. Campaign Leaderboard */}
         <ChartCardShell
           chartId="campaigns"
+          isEmpty={campaignsData.rows.length === 0}
+          onRetry={onRetry}
           title="Campaign Leaderboard"
           subtitle={
             campaignsLensActive
@@ -959,6 +1014,8 @@ export function DashboardGrid({
         {/* 4. Order Value & Promo */}
         <ChartCardShell
           chartId="aov"
+          isEmpty={aovData.quarters.length === 0}
+          onRetry={onRetry}
           title="Order Value & Promo"
           subtitle={aovPlot.subtitle}
           summaryNote={aovPlot.summaryNote}
@@ -969,6 +1026,7 @@ export function DashboardGrid({
               className="inline-flex rounded-sm border border-border bg-surface-muted p-0.5 text-[11px]"
             >
               <button
+                data-testid="aov-view-quarters"
                 type="button"
                 aria-pressed={aovView === 'quarters'}
                 onClick={() => setAovView('quarters')}
@@ -1006,7 +1064,10 @@ export function DashboardGrid({
           }
           hasLensOverlay={aovOverlay !== null}
           slot={aovSlot}
-          blindspots={blindspotsByTarget.aov}
+          blindspots={aovCallouts}
+          setAsideNote={
+            calloutSetAside ? 'Wholesale callout set aside: top 1% excluded' : null
+          }
           isStatistical={isStatistical}
           chartHeightPx={aovHeightPx}
           onInspectSql={onInspectSql}

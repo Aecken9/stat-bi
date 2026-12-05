@@ -63,7 +63,7 @@ test('Investigate runs the skew check in the Stat Lab on the upload', async ({ p
   await page.getByTestId('lens-toggle-statistical').click();
   await page.getByTestId('overview-investigate-skew-deal_value').click();
 
-  await expect(page.getByTestId('statlab-preset-banner')).toContainText('metric: deal_value');
+  await expect(page.getByTestId('statlab-preset-banner')).toContainText('Metric: deal_value');
   await expect(page.getByTestId('statlab-tab-distribution')).toHaveAttribute(
     'aria-selected',
     'true',
@@ -76,7 +76,7 @@ test('Investigate runs the skew check in the Stat Lab on the upload', async ({ p
 test('all four Stat Lab modules give a result on the upload', async ({ page }) => {
   await uploadLeads(page);
   await page.getByRole('button', { name: /^Stat Lab/ }).click();
-  await expect(page.getByTestId('statlab-workbench')).toContainText('upload_');
+  await expect(page.getByTestId('statlab-workbench')).toContainText('leads');
 
   await test.step('hypothesis: conversion by plan', async () => {
     await page.getByTestId('hypothesis-metric').selectOption('converted');
@@ -133,7 +133,7 @@ test('a file that is not a CSV is refused and the modal stays usable', async ({ 
       mimeType: 'text/plain',
       buffer: Buffer.from('not a table\n'),
     });
-    await expect(error).toContainText('upload_invalid');
+    await expect(error).toHaveAttribute('data-error-code', 'upload_invalid');
     await expect(error).toContainText('Only .csv files are accepted');
   });
 
@@ -147,7 +147,7 @@ test('a file that is not a CSV is refused and the modal stays usable', async ({ 
       buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]),
     });
     expect((await refused).status()).toBe(400);
-    await expect(error).toContainText('upload_invalid');
+    await expect(error).toHaveAttribute('data-error-code', 'upload_invalid');
     await expect(error).toContainText(/binary|UTF-8/);
   });
 

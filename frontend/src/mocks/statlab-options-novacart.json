@@ -9,10 +9,22 @@
       {"name": "net_margin", "label": "Net margin (USD)", "kind": "continuous", "grain": "order"}
     ],
     "group_by": [
-      {"name": "month", "grains": ["session", "order"]}, {"name": "quarter", "grains": ["session", "order"]},
-      {"name": "channel", "grains": ["session", "order"]}, {"name": "region", "grains": ["session", "order"]},
-      {"name": "device", "grains": ["session", "order"]}, {"name": "tier", "grains": ["session", "order"]},
-      {"name": "promo", "grains": ["order"]}, {"name": "campaign_name", "grains": ["session", "order"]}
+      {"name": "month", "grains": ["session", "order"],
+       "values": ["2025-12", "2026-01", "2026-02", "2026-03", "2026-04", "2026-05", "2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"]},
+      {"name": "quarter", "grains": ["session", "order"],
+       "values": ["2025-Q4", "2026-Q1", "2026-Q2", "2026-Q3", "2026-Q4"]},
+      {"name": "channel", "grains": ["session", "order"],
+       "values": ["Organic Search", "Paid Search", "Email", "Paid Social", "Direct", "Referral"]},
+      {"name": "region", "grains": ["session", "order"],
+       "values": ["Northeast", "West", "Southeast", "Midwest", "Southwest", "Pacific NW"]},
+      {"name": "device", "grains": ["session", "order"],
+       "values": ["mobile", "desktop", "tablet"]},
+      {"name": "tier", "grains": ["session", "order"],
+       "values": ["Standard", "VIP", "Plus"]},
+      {"name": "promo", "grains": ["order"],
+       "values": ["none", "SAVE20"]},
+      {"name": "campaign_name", "grains": ["session", "order"],
+       "values": ["Brand Search Core", "Shopping Feed", "Non-Brand Generic", "Friend Referral", "Competitor Conquest", "Weekly Newsletter", "Holiday Search", "Affiliate Network", "Cart Recovery", "Win-Back Series", "Long-Tail Search", "VIP Early Access", "Prospecting Video", "Lookalike Audiences", "Retargeting Carousel", "Influencer Collab", "Story Ads Test", "Alumni Pilot"]}
     ]
   },
   "regression": {
@@ -22,10 +34,10 @@
       {"name": "converted", "family": "logit", "grain": "session"}
     ],
     "predictors": [
-      {"name": "promo", "grains": ["order"]}, {"name": "tenure_days", "grains": ["session", "order"]},
-      {"name": "tier", "grains": ["session", "order"]}, {"name": "channel", "grains": ["session", "order"]},
-      {"name": "device", "grains": ["session", "order"]}, {"name": "region", "grains": ["session", "order"]},
-      {"name": "is_wholesale", "grains": ["order"]}
+      {"name": "promo", "grains": ["order"], "values": null}, {"name": "tenure_days", "grains": ["session", "order"], "values": null},
+      {"name": "tier", "grains": ["session", "order"], "values": null}, {"name": "channel", "grains": ["session", "order"], "values": null},
+      {"name": "device", "grains": ["session", "order"], "values": null}, {"name": "region", "grains": ["session", "order"], "values": null},
+      {"name": "is_wholesale", "grains": ["order"], "values": null}
     ]
   },
   "timeseries": {"metrics": ["sessions", "orders", "conversion_pct", "revenue", "net_margin", "aov", "checkout_latency_ms"]},

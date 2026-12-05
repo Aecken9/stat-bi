@@ -123,7 +123,9 @@ class Kpi(ApiModel):
     value: float
     unit: KpiUnit
     previous: float
-    delta_pct: float = Field(description="Relative change from `previous`, in percent")
+    delta_pct: float | None = Field(
+        description="Relative change from `previous`, in percent; null when `previous` is 0"
+    )
     lens: KpiLens | None = None
 
 
@@ -242,7 +244,9 @@ class OverviewCheck(ApiModel):
     title: str
     message: str
     evidence: dict[str, float | str]
-    investigate: StatLabPreset
+    investigate: StatLabPreset | None = Field(
+        description="Null when no Stat Lab module can run on the table; the message says why"
+    )
 
 
 class DatasetOverviewResponse(ApiModel):
@@ -438,6 +442,9 @@ class MetricOption(ApiModel):
 class GroupOption(ApiModel):
     name: str
     grains: list[Grain]
+    values: list[str] | None = Field(
+        description="The groups this grouping can take on the whole dataset; null for predictors"
+    )
 
 
 class OutcomeOption(ApiModel):

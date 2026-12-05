@@ -183,6 +183,29 @@ def get_date_bounds(conn: duckdb.DuckDBPyConnection, profile: TableProfile) -> Q
     return _run(conn, "Date range", sql)
 
 
+def _group_sql(group: ColumnProfile, part: DatePart | None) -> str:
+    """A row's group as the hypothesis endpoint names it."""
+    if part is None:
+        return text_sql(group)
+    day = date_sql(group.name, group.dtype)
+    if part == "month":
+        return f"strftime({day}, '%Y-%m')"
+    return f"strftime({day}, '%Y') || '-Q' || CAST(quarter({day}) AS VARCHAR)"
+
+
+def get_date_part_values(
+    conn: duckdb.DuckDBPyConnection, profile: TableProfile, group: ColumnProfile, part: DatePart
+) -> QueryResult:
+    """`value`: the months or quarters that have rows, oldest first."""
+    expression = _group_sql(group, part)
+    sql = (
+        f"SELECT {expression} AS value FROM {_table(profile.table)} "
+        f"WHERE {expression} IS NOT NULL "
+        f"GROUP BY 1 ORDER BY MIN({date_sql(group.name, group.dtype)})"
+    )
+    return _run(conn, f"Groups: {group.name} by {part}", sql)
+
+
 def get_hypothesis_frame(
     conn: duckdb.DuckDBPyConnection,
     profile: TableProfile,
@@ -194,15 +217,7 @@ def get_hypothesis_frame(
     groups: Sequence[str] | None,
 ) -> QueryResult:
     """`group, value` for rows that have both. A date part reads `2026-10` or `2026-Q3`."""
-    if part is None:
-        expression = text_sql(group)
-    else:
-        day = date_sql(group.name, group.dtype)
-        expression = (
-            f"strftime({day}, '%Y-%m')"
-            if part == "month"
-            else f"strftime({day}, '%Y') || '-Q' || CAST(quarter({day}) AS VARCHAR)"
-        )
+    expression = _group_sql(group, part)
     value = number_sql(metric)
     where, params = _where(profile, filters, [f"{expression} IS NOT NULL", f"{value} IS NOT NULL"])
     if groups is not None:

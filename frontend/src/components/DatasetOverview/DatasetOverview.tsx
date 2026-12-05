@@ -20,6 +20,9 @@ export interface DatasetOverviewProps {
   onInvestigate: (preset: StatLabPreset) => void;
 }
 
+/** Up to this many cards, every chart is drawn at once (printing and full-page captures). */
+const EAGER_CHART_CARDS = 12;
+
 export function DatasetOverview({
   datasetName,
   overview,
@@ -221,6 +224,7 @@ export function DatasetOverview({
               checks={checks.filter((ch) => ch.column === card.column)}
               isStatistical={isStatistical}
               onInvestigate={onInvestigate}
+              eagerCharts={overview.cards.length <= EAGER_CHART_CARDS}
             />
           ))}
         </div>

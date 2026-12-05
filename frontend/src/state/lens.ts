@@ -3,6 +3,8 @@ import {
   DEFAULT_DATASET,
   isValidIsoDate,
   parseStateFromSearch,
+  readReturnFilters,
+  sameFilters,
   syncStateToUrl,
   type Filters,
   type Lens,
@@ -17,6 +19,14 @@ export interface DashboardStoreState {
   filters: Filters;
   activeNav: NavSection;
   statLabPreset: StatLabPreset | null;
+  /**
+   * Set while a preset's cohort stands in for the user's filters: the dashboard
+   * keeps showing these, and leaving the Stat Lab brings them back. Editing a
+   * filter by hand makes the new filters the user's own.
+   */
+  returnFilters: Filters | null;
+  /** Bumped to start the Stat Lab afresh, dropping results that belong to another cohort. */
+  statLabSession: number;
 
   setLens: (lens: Lens) => void;
   toggleLens: () => void;
@@ -32,19 +42,33 @@ export interface DashboardStoreState {
   hydrateFromUrl: (search: string) => void;
 }
 
-function getInitialState(): Pick<
+type SyncedState = Pick<
   DashboardStoreState,
-  'lens' | 'filters' | 'activeNav' | 'statLabPreset'
-> {
+  'lens' | 'filters' | 'activeNav' | 'statLabPreset' | 'returnFilters'
+>;
+
+function currentHistoryState(): unknown {
+  return typeof window === 'undefined' ? null : window.history.state;
+}
+
+function getInitialState(): SyncedState {
   if (typeof window === 'undefined') {
     return {
       lens: 'traditional',
       filters: { dataset: DEFAULT_DATASET },
       activeNav: 'dashboard',
       statLabPreset: null,
+      returnFilters: null,
     };
   }
-  return parseStateFromSearch(window.location.search);
+  const parsed = parseStateFromSearch(window.location.search);
+  return {
+    ...parsed,
+    returnFilters:
+      parsed.activeNav === 'statlab'
+        ? readReturnFilters(currentHistoryState(), parsed.filters.dataset)
+        : null,
+  };
 }
 
 function cleanFilters(filters: Filters): Filters {
@@ -80,213 +104,126 @@ function cleanFilters(filters: Filters): Filters {
   return next;
 }
 
-const initial = getInitialState();
+/** Apply a change and mirror the result into the URL. */
+function commit(
+  state: DashboardStoreState,
+  change: Partial<SyncedState>,
+  historyMode: 'replace' | 'push' = 'replace',
+): Partial<SyncedState> {
+  syncStateToUrl({ ...state, ...change }, historyMode);
+  return change;
+}
+
+/** A filter edit by hand: the result is now the user's own cohort. */
+function editFilters(state: DashboardStoreState, next: Filters): Partial<SyncedState> {
+  const filters = cleanFilters(next);
+  const returnFilters = sameFilters(filters, state.filters) ? state.returnFilters : null;
+  return commit(state, { filters, returnFilters });
+}
 
 export const useDashboardStore = create<DashboardStoreState>((set) => ({
-  lens: initial.lens,
-  filters: initial.filters,
-  activeNav: initial.activeNav,
-  statLabPreset: initial.statLabPreset,
+  ...getInitialState(),
+  statLabSession: 0,
 
-  setLens: (lens) =>
-    set((state) => {
-      syncStateToUrl(
-        {
-          lens,
-          filters: state.filters,
-          activeNav: state.activeNav,
-          statLabPreset: state.statLabPreset,
-        },
-        'replace',
-      );
-      return { lens };
-    }),
+  setLens: (lens) => set((state) => commit(state, { lens })),
 
   toggleLens: () =>
-    set((state) => {
-      const lens: Lens = state.lens === 'traditional' ? 'statistical' : 'traditional';
-      syncStateToUrl(
-        {
-          lens,
-          filters: state.filters,
-          activeNav: state.activeNav,
-          statLabPreset: state.statLabPreset,
-        },
-        'replace',
-      );
-      return { lens };
-    }),
+    set((state) =>
+      commit(state, { lens: state.lens === 'traditional' ? 'statistical' : 'traditional' }),
+    ),
 
   setActiveNav: (activeNav) =>
     set((state) => {
       if (state.activeNav === activeNav) return state;
-      const statLabPreset = activeNav === 'statlab' ? state.statLabPreset : null;
-      syncStateToUrl(
+      const staying = activeNav === 'statlab';
+      return commit(
+        state,
         {
-          lens: state.lens,
-          filters: state.filters,
           activeNav,
-          statLabPreset,
+          statLabPreset: staying ? state.statLabPreset : null,
+          filters: staying ? state.filters : (state.returnFilters ?? state.filters),
+          returnFilters: staying ? state.returnFilters : null,
         },
         'push',
       );
-      return { activeNav, statLabPreset };
     }),
 
   setDataset: (dataset) =>
     set((state) => {
       const nextDataset = dataset || DEFAULT_DATASET;
-      const filters: Filters = { dataset: nextDataset };
-      const statLabPreset =
-        state.filters.dataset !== nextDataset ? null : state.statLabPreset;
-      syncStateToUrl(
-        {
-          lens: state.lens,
-          filters,
-          activeNav: state.activeNav,
-          statLabPreset,
-        },
-        'replace',
-      );
-      return { filters, statLabPreset };
+      return commit(state, {
+        filters: { dataset: nextDataset },
+        statLabPreset: state.filters.dataset !== nextDataset ? null : state.statLabPreset,
+        returnFilters: null,
+      });
     }),
 
   setDateRange: (dateFrom, dateTo) =>
-    set((state) => {
-      const filters = cleanFilters({
+    set((state) =>
+      editFilters(state, {
         ...state.filters,
         date_from: dateFrom || undefined,
         date_to: dateTo || undefined,
-      });
-      syncStateToUrl(
-        {
-          lens: state.lens,
-          filters,
-          activeNav: state.activeNav,
-          statLabPreset: state.statLabPreset,
-        },
-        'replace',
-      );
-      return { filters };
-    }),
+      }),
+    ),
 
   setFilterValues: (key, values) =>
-    set((state) => {
-      const filters = cleanFilters({
-        ...state.filters,
-        [key]: values.length > 0 ? values : undefined,
-      });
-      syncStateToUrl(
-        {
-          lens: state.lens,
-          filters,
-          activeNav: state.activeNav,
-          statLabPreset: state.statLabPreset,
-        },
-        'replace',
-      );
-      return { filters };
-    }),
+    set((state) =>
+      editFilters(state, { ...state.filters, [key]: values.length > 0 ? values : undefined }),
+    ),
 
   toggleFilterValue: (key, value) =>
     set((state) => {
       const current = state.filters[key] ?? [];
-      const exists = current.includes(value);
-      const nextValues = exists
+      const nextValues = current.includes(value)
         ? current.filter((item) => item !== value)
         : [...current, value];
-      const filters = cleanFilters({
+      return editFilters(state, {
         ...state.filters,
         [key]: nextValues.length > 0 ? nextValues : undefined,
       });
-      syncStateToUrl(
-        {
-          lens: state.lens,
-          filters,
-          activeNav: state.activeNav,
-          statLabPreset: state.statLabPreset,
-        },
-        'replace',
-      );
-      return { filters };
     }),
 
-  setFilters: (incoming) =>
-    set((state) => {
-      const filters = cleanFilters(incoming);
-      syncStateToUrl(
-        {
-          lens: state.lens,
-          filters,
-          activeNav: state.activeNav,
-          statLabPreset: state.statLabPreset,
-        },
-        'replace',
-      );
-      return { filters };
-    }),
+  setFilters: (incoming) => set((state) => editFilters(state, incoming)),
 
   resetFilters: () =>
-    set((state) => {
-      const filters: Filters = { dataset: state.filters.dataset || DEFAULT_DATASET };
-      syncStateToUrl(
-        {
-          lens: state.lens,
-          filters,
-          activeNav: state.activeNav,
-          statLabPreset: state.statLabPreset,
-        },
-        'replace',
-      );
-      return { filters };
-    }),
+    set((state) => editFilters(state, { dataset: state.filters.dataset || DEFAULT_DATASET })),
 
   openStatLabWithPreset: (preset) =>
     set((state) => {
       const filters = cleanFilters(preset.filters);
-      const normalizedPreset: StatLabPreset = {
-        ...preset,
-        filters,
-      };
-      const activeNav: NavSection = 'statlab';
-      syncStateToUrl(
+      const own = state.returnFilters ?? state.filters;
+      return commit(
+        state,
         {
-          lens: state.lens,
+          activeNav: 'statlab',
           filters,
-          activeNav,
-          statLabPreset: normalizedPreset,
+          statLabPreset: { ...preset, filters },
+          returnFilters: own.dataset === filters.dataset ? own : null,
         },
         'push',
       );
-      return {
-        statLabPreset: normalizedPreset,
-        filters,
-        activeNav,
-      };
     }),
 
-  clearStatLabPreset: () =>
-    set((state) => {
-      syncStateToUrl(
-        {
-          lens: state.lens,
-          filters: state.filters,
-          activeNav: state.activeNav,
-          statLabPreset: null,
-        },
-        'replace',
-      );
-      return { statLabPreset: null };
-    }),
+  clearStatLabPreset: () => set((state) => commit(state, { statLabPreset: null })),
 
   hydrateFromUrl: (search) =>
-    set(() => {
+    set((state) => {
       const parsed = parseStateFromSearch(search);
+      const stored =
+        parsed.activeNav === 'statlab'
+          ? readReturnFilters(currentHistoryState(), parsed.filters.dataset)
+          : null;
+      // Keep the object when the cohort is unchanged, so nothing is fetched again.
+      const known = [state.filters, state.returnFilters];
+      const reuse = (filters: Filters) =>
+        known.find((other) => other && sameFilters(other, filters)) ?? filters;
       return {
         lens: parsed.lens,
-        filters: parsed.filters,
+        filters: reuse(parsed.filters),
         activeNav: parsed.activeNav,
         statLabPreset: parsed.statLabPreset,
+        returnFilters: stored ? reuse(stored) : null,
       };
     }),
 }));

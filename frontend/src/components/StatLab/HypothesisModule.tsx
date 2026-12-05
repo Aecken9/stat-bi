@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Data, Layout, Shape } from 'plotly.js';
 import { post } from '../../api/client';
 import { theme } from '../../theme';
+import { ChannelBreakdown } from './ChannelBreakdown';
 import { ChartFrame } from './ChartFrame';
 import {
   formatInt,
@@ -18,13 +19,13 @@ import {
 } from './format';
 import { InterpretationCard } from './InterpretationCard';
 import { ModuleErrorBanner } from './ModuleErrorBanner';
+import { quarterWindow } from './quarters';
 import {
   ALPHA_OPTIONS,
   narrowHypothesisResult,
   type BinaryHypothesisResult,
   type ContinuousHypothesisResult,
   type DatasetOverviewResponse,
-  type FilterOptionsResponse,
   type Filters,
   type HistogramPayload,
   type HypothesisChartsPayload,
@@ -44,16 +45,16 @@ import {
   metricUnit,
   pickDefault,
   presetRequest,
+  reachableChoices,
   unitText,
   type HypothesisMetric,
 } from './vocabulary';
 
 export interface HypothesisModuleProps {
   filters: Filters;
-  filterOptions: FilterOptionsResponse | null;
   /** Vocabulary of the active dataset; the workbench remounts on dataset change. */
   options: StatLabOptionsResponse;
-  /** Uploads only: the group values offered by the form come from its cards. */
+  /** Uploads only: row counts per period for date groupings; group values come from `options`. */
   overview: DatasetOverviewResponse | null;
   overviewError: string | null;
   preset: StatLabPreset | null;
@@ -126,17 +127,6 @@ function buildBootstrapHistogram(
     },
   ];
 
-  const annotations: NonNullable<Layout['annotations']> = [
-    {
-      x: 0,
-      y: 1.07,
-      yref: 'paper',
-      text: 'Null (0)',
-      showarrow: false,
-      font: { size: 10, color: theme.colors.textMuted },
-    },
-  ];
-
   if (isFiniteNumber(ciLow) && isFiniteNumber(ciHigh)) {
     shapes.push({
       type: 'rect',
@@ -182,17 +172,6 @@ function buildBootstrapHistogram(
       yref: 'paper',
       line: { color: theme.colors.accentHover, width: 2.25 },
     });
-    annotations.push({
-      x: observedDiff,
-      y: 0.94,
-      yref: 'paper',
-      text: `Observed (${observedDiff >= 0 ? '+' : ''}${observedDiff.toFixed(2)})`,
-      showarrow: false,
-      xanchor: observedDiff < 0 ? 'right' : 'left',
-      xshift: observedDiff < 0 ? -6 : 6,
-      font: { size: 10, color: theme.colors.accentText },
-      bgcolor: theme.colors.surface,
-    });
   }
 
   return {
@@ -200,13 +179,53 @@ function buildBootstrapHistogram(
     layout: {
       bargap: 0.04,
       showlegend: false,
-      margin: { l: 48, r: 16, t: 32, b: 44 },
+      margin: { l: 48, r: 16, t: 10, b: 44 },
       xaxis: { title: { text: xAxisTitle } },
       yaxis: { title: { text: 'Bootstrap count' }, rangemode: 'tozero' },
       shapes,
-      annotations,
     },
   };
+}
+
+/** Names the bootstrap chart's lines outside the plot, where no label can cover a bar. */
+function BootstrapLegend({
+  observed,
+  hasInterval,
+  ciLevel,
+}: {
+  observed: string | null;
+  hasInterval: boolean;
+  ciLevel: string;
+}) {
+  return (
+    <div
+      data-testid="bootstrap-legend"
+      className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] tabular-nums text-ink-secondary"
+    >
+      {observed !== null && (
+        <span className="inline-flex items-center gap-1.5 font-medium text-accent-ink">
+          <span aria-hidden="true" className="inline-block w-3.5 border-t-2 border-accent-hover" />
+          Observed {observed}
+        </span>
+      )}
+      <span className="inline-flex items-center gap-1.5">
+        <span
+          aria-hidden="true"
+          className="inline-block w-3.5 border-t-2 border-dashed border-ink-muted"
+        />
+        Null (0)
+      </span>
+      {hasInterval && (
+        <span className="inline-flex items-center gap-1.5">
+          <span
+            aria-hidden="true"
+            className="inline-block h-2.5 w-3.5 border-x border-dotted border-accent bg-accent-subtle"
+          />
+          {ciLevel} CI
+        </span>
+      )}
+    </div>
+  );
 }
 
 function BinaryResultView({
@@ -359,6 +378,11 @@ function BinaryResultView({
           <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
             Bootstrap Difference Distribution
           </h4>
+          <BootstrapLegend
+            observed={isFiniteNumber(result.diff_pp) ? formatPp(result.diff_pp) : null}
+            hasInterval={isFiniteNumber(result.ci_low) && isFiniteNumber(result.ci_high)}
+            ciLevel={ciLevel}
+          />
           <div className="mt-2">
             {bootstrapPlot ? (
               <ChartFrame
@@ -619,6 +643,13 @@ function ContinuousResultView({
           <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
             Bootstrap Difference Distribution
           </h4>
+          <BootstrapLegend
+            observed={
+              isFiniteNumber(result.diff) ? formatMetricValue(result.diff, unit, true) : null
+            }
+            hasInterval={isFiniteNumber(result.ci_low) && isFiniteNumber(result.ci_high)}
+            ciLevel={ciLevel}
+          />
           <div className="mt-2">
             {bootstrapPlot ? (
               <ChartFrame
@@ -754,6 +785,29 @@ function MultiGroupResultView({
       hoverinfo: 'skip',
     });
 
+    if (showShrunkOnFunnel) {
+      const withShrunk = groups.filter((g) => isFiniteNumber(g.shrunk_pct));
+      if (withShrunk.length > 0) {
+        traces.push({
+          type: 'scatter',
+          mode: 'markers',
+          name: 'EB Shrunk',
+          x: withShrunk.map((g) => g.n),
+          y: withShrunk.map((g) => g.shrunk_pct as number),
+          text: withShrunk.map((g) => g.name),
+          marker: {
+            // Wider than the status markers drawn over it, so neither hides the other.
+            size: 14,
+            color: theme.colors.accent,
+            symbol: 'x-thin',
+            line: { color: theme.colors.accent, width: 1.5 },
+          },
+          hovertemplate:
+            '<b>%{text}</b> (EB shrunk)<br>n = %{x:,}<br>Shrunk rate: %{y:.2f}%<extra></extra>',
+        });
+      }
+    }
+
     const sigGroups = groups.filter((g) => g.significant);
     const nonSigGroups = groups.filter((g) => !g.significant);
 
@@ -802,27 +856,6 @@ function MultiGroupResultView({
         hovertemplate:
           '<b>%{text}</b><br>n = %{x:,}<br>Raw rate: %{y:.2f}%<br>EB shrunk: %{customdata[0]}<br>p = %{customdata[1]} · q = %{customdata[2]}<extra></extra>',
       });
-    }
-
-    if (showShrunkOnFunnel) {
-      const withShrunk = groups.filter((g) => isFiniteNumber(g.shrunk_pct));
-      if (withShrunk.length > 0) {
-        traces.push({
-          type: 'scatter',
-          mode: 'markers',
-          name: 'EB Shrunk',
-          x: withShrunk.map((g) => g.n),
-          y: withShrunk.map((g) => g.shrunk_pct as number),
-          text: withShrunk.map((g) => g.name),
-          marker: {
-            size: 6,
-            color: theme.colors.accent,
-            symbol: 'x',
-          },
-          hovertemplate:
-            '<b>%{text}</b> (EB shrunk)<br>n = %{x:,}<br>Shrunk rate: %{y:.2f}%<extra></extra>',
-        });
-      }
     }
 
     const layout: Partial<Layout> = {
@@ -990,7 +1023,6 @@ function firstGroupBy(
 
 export function HypothesisModule({
   filters,
-  filterOptions,
   options,
   overview,
   overviewError,
@@ -1015,13 +1047,14 @@ export function HypothesisModule({
     ),
   );
   const [compareMode, setCompareMode] = useState<CompareMode>('two');
-  // null = follow the default pair for the current group-by (it can arrive late:
-  // an upload's group values come with its overview).
+  // null = follow the default pair for the current group-by (it can change late:
+  // an upload's row counts per period come with its overview).
   const [pickedPair, setPickedPair] = useState<[string, string] | null>(null);
   const [alpha, setAlpha] = useState<number>(0.05);
 
   const [response, setResponse] = useState<HypothesisResponse | null>(null);
   const [runMetric, setRunMetric] = useState<string>(metric);
+  const [runRequest, setRunRequest] = useState<HypothesisRequest | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<ModuleErrorState | null>(null);
 
@@ -1032,8 +1065,8 @@ export function HypothesisModule({
   const mode: CompareMode = binaryMetric ? compareMode : 'two';
 
   const groupSource = useMemo(
-    () => ({ dataset, filters, filterOptions, overview }),
-    [dataset, filters, filterOptions, overview],
+    () => ({ options, filters, overview }),
+    [options, filters, overview],
   );
   const [groupA, groupB] = pickedPair ?? getDefaultGroupPair(groupBy, groupSource);
   const groupChoices = useMemo(() => {
@@ -1066,6 +1099,7 @@ export function HypothesisModule({
         if (controller.signal.aborted) return;
         setResponse(res);
         setRunMetric(payload.metric);
+        setRunRequest(payload);
         setLoading(false);
       })
       .catch((err: unknown) => {
@@ -1128,7 +1162,10 @@ export function HypothesisModule({
     mode === 'two' && !isNovaCart(dataset) && !overview && !overviewError;
   // A date filter can leave a date-part grouping with fewer than two periods.
   const tooFewGroups =
-    mode === 'two' && !awaitingGroups && !overviewError && groupChoices.length < 2;
+    mode === 'two' &&
+    !awaitingGroups &&
+    !overviewError &&
+    reachableChoices(groupBy, groupChoices, groupSource).length < 2;
   const sameGroupSelected = mode === 'two' && Boolean(groupA) && groupA === groupB;
   const missingGroups = mode === 'two' && (!groupA || !groupB);
 
@@ -1154,6 +1191,13 @@ export function HypothesisModule({
     : undefined;
   const narrowed = response ? narrowHypothesisResult(response.result) : null;
   const charts = (response?.charts ?? {}) as HypothesisChartsPayload;
+  // Conversion compared between two quarters also gets its split by channel.
+  const byQuarter =
+    runRequest !== null &&
+    isNovaCart(dataset) &&
+    runRequest.metric === 'converted' &&
+    runRequest.group_by === 'quarter';
+  const channelWindow = byQuarter ? quarterWindow(runRequest.groups, runRequest.filters) : null;
 
   return (
     <div className="min-w-0 space-y-5">
@@ -1350,7 +1394,7 @@ export function HypothesisModule({
             <button
               type="submit"
               data-testid="hypothesis-run"
-              disabled={loading || sameGroupSelected || missingGroups}
+              disabled={loading || tooFewGroups || sameGroupSelected || missingGroups}
               className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-xs font-semibold text-surface shadow-card transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
             >
               {loading ? 'Running…' : 'Run Test'}
@@ -1498,6 +1542,20 @@ export function HypothesisModule({
             sqlTitle="Stat Lab · Hypothesis & A/B"
             onInspectSql={onInspectSql}
           />
+
+          {byQuarter && channelWindow && (
+            <ChannelBreakdown
+              filters={runRequest.filters}
+              window={channelWindow}
+              onInspectSql={onInspectSql}
+            />
+          )}
+          {byQuarter && !channelWindow && (
+            <p className="rounded-md border border-dashed border-border-strong bg-surface-subtle px-4 py-2.5 text-xs text-ink-muted">
+              To see conversion split by channel, compare two consecutive quarters that the date
+              filters cover whole.
+            </p>
+          )}
 
           {narrowed.test === 'two_proportion_z' && (
             <BinaryResultView

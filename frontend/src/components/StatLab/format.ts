@@ -103,57 +103,96 @@ export function formatInterval(
   return `[${formatter(low)}, ${formatter(high)}]`;
 }
 
+const STAT_LABELS: Record<string, string> = {
+  z: 'z-statistic',
+  t: 't-statistic',
+  u: 'U-statistic',
+  df: 'Degrees of freedom',
+  n: 'Sample size (n)',
+  p_value: 'p-value',
+  q_value: 'q-value',
+  min_q_value: 'Smallest q-value',
+  diff: 'Difference',
+  diff_pp: 'Difference (pp)',
+  ci_low: 'CI lower bound',
+  ci_high: 'CI upper bound',
+  relative_lift_pct: 'Relative lift (%)',
+  cohens_h: "Cohen's h",
+  cohens_d: "Cohen's d",
+  rank_biserial: 'Rank-biserial r',
+  power: 'Statistical power',
+  mde: 'MDE (80% power)',
+  mde_pp: 'MDE (80% power, pp)',
+  pooled_rate_pct: 'Pooled rate (%)',
+  prior_alpha: 'Prior α',
+  prior_beta: 'Prior β',
+  n_groups: 'Groups',
+  n_significant: 'Significant groups',
+  fdr_q: 'FDR level (q)',
+  homogeneity_p_value: 'Homogeneity p-value',
+  naive_estimate: 'Raw estimate',
+  adjusted_estimate: 'Adjusted estimate',
+  naive_p_value: 'Raw p-value',
+  adjusted_p_value: 'Adjusted p-value',
+  naive_odds_ratio: 'Raw odds ratio',
+  adjusted_odds_ratio: 'Adjusted odds ratio',
+  max_vif: 'Largest VIF',
+  r2: 'R² (adjusted model)',
+  naive_r2: 'R² (raw model)',
+  auc: 'ROC AUC (adjusted)',
+  naive_auc: 'ROC AUC (raw)',
+  mcfadden_r2: "McFadden's R²",
+  breusch_pagan_p: 'Breusch–Pagan p',
+  classical_p_value: 'Classical p-value',
+  hc3_p_value: 'HC3 robust p-value',
+  seasonal_strength: 'Seasonal strength',
+  seasonal_p_value: 'Seasonality p-value',
+  trend_strength: 'Trend strength',
+  resid_sd: 'STL residual SD',
+  n_changepoints: 'Changepoints',
+  noise_sd: 'Noise SD',
+  lag1_autocorrelation: 'Lag-1 autocorrelation',
+  shift: 'Level shift',
+  shift_ms: 'Level shift (ms)',
+  shift_pct: 'Level shift (%)',
+  shift_p_value: 'Shift p-value',
+  mean_forecast: 'Mean forecast',
+  aicc: 'AICc',
+  horizon: 'Forecast horizon',
+  forecast_resid_sd: 'Forecast residual SD',
+  mean: 'Mean',
+  median: 'Median',
+  trimmed_mean: 'Trimmed mean',
+  skew: 'Skewness (γ₁)',
+  kurtosis: 'Excess kurtosis',
+  sd: 'Standard deviation',
+  iqr_fence: 'Upper IQR fence',
+};
+
 export function formatStatKey(key: string): string {
-  const known: Record<string, string> = {
-    z: 'z-statistic',
-    t: 't-statistic',
-    u: 'U-statistic',
-    df: 'Degrees of freedom',
-    p_value: 'p-value',
-    q_value: 'q-value',
-    min_q_value: 'Min q-value',
-    diff_pp: 'Difference (pp)',
-    diff: 'Difference',
-    cohens_h: "Cohen's h",
-    cohens_d: "Cohen's d",
-    rank_biserial: 'Rank-biserial r',
-    power: 'Statistical power',
-    mde_pp: 'MDE (80% power, pp)',
-    mde: 'MDE (80% power)',
-    naive_promo: 'Naive promo coef',
-    adjusted_promo: 'Adjusted promo coef',
-    adjusted_p_value: 'Adjusted p-value',
-    r2: 'R²',
-    auc: 'ROC AUC',
-    max_vif: 'Max VIF',
-    shift_ms: 'Level shift (ms)',
-    shift_pct: 'Level shift (%)',
-    resid_sd: 'STL residual SD',
-    forecast_resid_sd: 'Forecast residual SD',
-    iqr_fence: 'Upper IQR fence',
-    mean: 'Mean',
-    median: 'Median',
-    skew: 'Skewness (γ₁)',
-    kurtosis: 'Excess kurtosis',
-    n: 'Sample size (n)',
-  };
-  if (known[key]) return known[key];
-  return key
-    .replace(/_/g, ' ')
-    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+  const known = STAT_LABELS[key];
+  if (known) return known;
+  // Regression adds one raw and one adjusted coefficient per model term.
+  const coefficient = /^(naive|adjusted)_(.+)$/.exec(key);
+  if (coefficient) {
+    const [, model, term] = coefficient;
+    return `${model === 'naive' ? 'Raw' : 'Adjusted'} coefficient: ${term}`;
+  }
+  const words = key.replace(/_/g, ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 export function formatStatValue(key: string, value: number | null | undefined): string {
   if (!isFiniteNumber(value)) return 'n/a';
-  if (key.includes('p_value') || key.includes('q_value')) {
+  if (key.includes('p_value') || key.includes('q_value') || key.endsWith('_p')) {
     return formatPValue(value);
   }
   if (key === 'power') return formatPower(value);
   if (key === 'r2' || key === 'auc') return value.toFixed(4);
-  if (key === 'n' || key === 'n_tests' || key === 'n_rejected') return formatInt(value);
+  if (key === 'n' || key.startsWith('n_')) return formatInt(value);
   if (Math.abs(value) >= 1000) return value.toLocaleString('en-US', { maximumFractionDigits: 2 });
   if (Math.abs(value) > 0 && Math.abs(value) < 0.001) return value.toExponential(2);
-  return value.toFixed(4).replace(/\.?0+$/, '');
+  return String(Number(value.toFixed(4)));
 }
 
 export function isAbortError(err: unknown): boolean {
@@ -163,6 +202,10 @@ export function isAbortError(err: unknown): boolean {
 export function toModuleError(err: unknown): ModuleErrorState {
   if (err instanceof ApiError) {
     return { code: err.code, message: err.message };
+  }
+  if (err instanceof TypeError) {
+    // fetch rejects with a TypeError when the server cannot be reached.
+    return { code: 'request_failed', message: 'The API could not be reached.' };
   }
   if (err instanceof Error) {
     return { code: 'request_failed', message: err.message };

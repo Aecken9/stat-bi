@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react';
 import type { components } from '../api/types';
-import { useDashboardStore } from '../state/lens';
+import type { Notice } from '../state/coverage';
+import { countActiveFilters, useDashboardStore } from '../state/lens';
 import { BlindspotPanel, formatPValue } from './lens';
+import { EmptyPanel, ErrorPanel } from './PanelMessage';
 
 type Kpi = components['schemas']['Kpi'];
 type KpiLens = components['schemas']['KpiLens'];
@@ -17,6 +19,8 @@ export interface KpiStripProps {
   blindspotsError?: string | null;
   loading?: boolean;
   error?: string | null;
+  notice?: Notice | null;
+  onRetry?: () => void;
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
   onInvestigate?: (preset: StatLabPreset) => void;
   renderBlindspotSlot?: (items: Blindspot[]) => ReactNode;
@@ -53,6 +57,18 @@ function formatDeltaPct(deltaPct: number): string {
   return `${sign}${deltaPct.toFixed(1)}%`;
 }
 
+/** The change chip. Without a previous value there is no percentage and no direction. */
+function deltaMeta(kpi: Kpi): { text: string; label: string; arrow: string | null } {
+  if (kpi.delta_pct === null) {
+    return kpi.value === 0
+      ? { text: '—', label: 'No change to report: the previous period was 0', arrow: null }
+      : { text: 'new', label: 'New: the previous period was 0', arrow: null };
+  }
+  const text = formatDeltaPct(kpi.delta_pct);
+  const arrow = kpi.delta_pct > 0 ? '▲' : kpi.delta_pct < 0 ? '▼' : '—';
+  return { text, label: `Change ${text}`, arrow };
+}
+
 function badgeMeta(badge: KpiLens['badge']): {
   label: string;
   symbol: string;
@@ -67,7 +83,7 @@ function badgeMeta(badge: KpiLens['badge']): {
       };
     case 'warning':
       return {
-        label: 'Warning',
+        label: 'Too few to test',
         symbol: '▲',
         classes: 'bg-warning-subtle text-warning border-warning/25',
       };
@@ -89,12 +105,16 @@ export function KpiStrip({
   blindspotsError = null,
   loading = false,
   error = null,
+  notice = null,
+  onRetry,
   onInspectSql,
   onInvestigate,
   renderBlindspotSlot,
 }: KpiStripProps) {
   const lens = useDashboardStore((s) => s.lens);
   const isStatistical = lens === 'statistical';
+  const resetFilters = useDashboardStore((s) => s.resetFilters);
+  const hasFilters = useDashboardStore((s) => countActiveFilters(s.filters) > 0);
   const isRefetching = loading && kpis.length > 0;
   const sqlDisabled = loading || Boolean(error) || sql.length === 0;
 
@@ -179,12 +199,13 @@ export function KpiStrip({
       </div>
 
       {error ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-critical/25 bg-critical-subtle px-4 py-3 text-xs text-critical"
-        >
-          Unable to load KPIs: {error}
-        </div>
+        <ErrorPanel title="Unable to load KPIs" message={error} onRetry={onRetry} />
+      ) : notice ? (
+        <EmptyPanel
+          notice={notice}
+          actionLabel="Reset filters"
+          onAction={hasFilters ? resetFilters : undefined}
+        />
       ) : loading && kpis.length === 0 ? (
         <div className="grid grid-cols-1 gap-grid-gap sm:grid-cols-2 lg:grid-cols-5">
           {Array.from({ length: 5 }).map((_, idx) => (
@@ -205,13 +226,13 @@ export function KpiStrip({
           }`}
         >
           {kpis.map((kpi) => {
-            const isPositive = kpi.delta_pct > 0;
-            const isNegative = kpi.delta_pct < 0;
-            const arrow = isPositive ? '▲' : isNegative ? '▼' : '—';
+            const isPositive = (kpi.delta_pct ?? 0) > 0;
+            const isNegative = (kpi.delta_pct ?? 0) < 0;
+            const delta = deltaMeta(kpi);
             const lensInfo = kpi.lens ?? null;
 
             const deltaToneClasses =
-              isStatistical && lensInfo?.badge === 'noise'
+              isStatistical && lensInfo?.badge === 'noise' && delta.arrow !== null
                 ? 'border-border bg-noise-subtle text-noise'
                 : isPositive
                   ? 'border-signal/25 bg-signal-subtle text-signal'
@@ -235,13 +256,17 @@ export function KpiStrip({
                       {kpi.label}
                     </span>
                     <span
-                      aria-label={`Change ${formatDeltaPct(kpi.delta_pct)}`}
+                      aria-label={delta.label}
+                      title={kpi.delta_pct === null ? delta.label : undefined}
+                      data-testid={`kpi-delta-${kpi.id}`}
                       className={`inline-flex shrink-0 items-center gap-0.5 rounded-sm border px-1.5 py-0.5 tabular-nums text-[11px] font-medium ${deltaToneClasses}`}
                     >
-                      <span aria-hidden="true" className="text-[9px]">
-                        {arrow}
-                      </span>
-                      {formatDeltaPct(kpi.delta_pct)}
+                      {delta.arrow !== null && (
+                        <span aria-hidden="true" className="text-[9px]">
+                          {delta.arrow}
+                        </span>
+                      )}
+                      {delta.text}
                     </span>
                   </div>
 
@@ -283,7 +308,7 @@ export function KpiStrip({
                             {badge.symbol}
                           </span>
                           <span>{badge.label}</span>
-                          {Number.isFinite(lensInfo.p_value) && (
+                          {lensInfo.badge !== 'warning' && Number.isFinite(lensInfo.p_value) && (
                             <>
                               <span className="opacity-70">·</span>
                               <span>{formatPValue(lensInfo.p_value)}</span>
@@ -294,8 +319,8 @@ export function KpiStrip({
                     )}
                   </div>
                 ) : (
-                  <div className="mt-3 flex items-center justify-between border-t border-border pt-2.5 text-[11px] text-ink-muted">
-                    <span>MoM comparison</span>
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-x-2 border-t border-border pt-2.5 text-[11px] text-ink-muted">
+                    <span>vs. prior month</span>
                     <span className="font-medium text-ink-secondary">Point est.</span>
                   </div>
                 )}

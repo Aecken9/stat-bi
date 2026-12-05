@@ -14,11 +14,13 @@ import {
   type StatLabOptionsResponse,
   type StatLabPreset,
 } from './types';
-import { isNovaCart } from './vocabulary';
+import { describePreset, isNovaCart } from './vocabulary';
 
 export interface StatLabWorkbenchProps {
   preset: StatLabPreset | null;
   filters: Filters;
+  /** The name the header gives `filters.dataset`. */
+  datasetName: string;
   filterOptions: FilterOptionsResponse | null;
   /** `/api/statlab/options` for `filters.dataset`; null until it arrives. */
   options: StatLabOptionsResponse | null;
@@ -58,18 +60,6 @@ const MODULE_TABS: readonly {
   },
 ];
 
-function summarizePresetParams(preset: StatLabPreset): string {
-  const parts: string[] = [];
-  for (const [key, value] of Object.entries(preset.params)) {
-    if (Array.isArray(value)) {
-      parts.push(`${key}: ${value.join(', ')}`);
-    } else if (value !== null && value !== undefined) {
-      parts.push(`${key}: ${String(value)}`);
-    }
-  }
-  return parts.join(' · ');
-}
-
 function activeFilterChips(
   filters: Filters,
   options: StatLabOptionsResponse | null,
@@ -98,6 +88,7 @@ function activeFilterChips(
 export function StatLabWorkbench({
   preset,
   filters,
+  datasetName,
   filterOptions,
   options,
   optionsError,
@@ -157,8 +148,11 @@ export function StatLabWorkbench({
               <h2 className="text-base font-semibold tracking-tight text-ink">
                 Stat Lab
               </h2>
-              <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[11px] font-medium text-accent-ink">
-                {filters.dataset}
+              <span
+                title={filters.dataset}
+                className="max-w-[220px] truncate rounded-sm bg-accent-subtle px-2 py-0.5 text-[11px] font-medium text-accent-ink"
+              >
+                {datasetName}
               </span>
             </div>
             <p className="mt-0.5 text-xs text-ink-muted">
@@ -216,7 +210,7 @@ export function StatLabWorkbench({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span
-                    className={`truncate text-xs font-semibold ${
+                    className={`text-xs font-semibold ${
                       isActive ? 'text-accent-ink' : 'text-ink'
                     }`}
                   >
@@ -228,7 +222,7 @@ export function StatLabWorkbench({
                     </span>
                   )}
                 </div>
-                <span className="mt-0.5 line-clamp-1 text-[11px] text-ink-muted">
+                <span className="mt-0.5 text-[11px] leading-snug text-ink-muted">
                   {tab.shortDescription}
                 </span>
               </button>
@@ -238,7 +232,7 @@ export function StatLabWorkbench({
       </div>
 
       {/* Blindspot Preset Banner */}
-      {preset && (
+      {preset && preset.module === activeModule && (
         <div
           data-testid="statlab-preset-banner"
           className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-accent/25 bg-accent-subtle px-4 py-3 text-xs"
@@ -250,9 +244,7 @@ export function StatLabWorkbench({
                 : 'Investigating Overview Check'}{' '}
               ({preset.module}):
             </span>{' '}
-            <span className="break-words font-mono text-ink-secondary">
-              {summarizePresetParams(preset)}
-            </span>
+            <span className="break-words text-ink-secondary">{describePreset(preset)}</span>
           </div>
           <button
             type="button"
@@ -293,7 +285,6 @@ export function StatLabWorkbench({
             {tab.id === 'hypothesis' && (
               <HypothesisModule
                 filters={filters}
-                filterOptions={filterOptions}
                 options={options}
                 overview={overview}
                 overviewError={overviewError}

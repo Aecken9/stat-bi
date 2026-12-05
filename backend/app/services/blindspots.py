@@ -9,8 +9,12 @@ other engines.
 
 import calendar
 import datetime as dt
+import hashlib
 import math
+import threading
+from collections import OrderedDict
 from collections.abc import Mapping
+from concurrent.futures import Future
 from dataclasses import dataclass
 from typing import Any
 
@@ -198,6 +202,19 @@ class LatencyShift:
     recovered: bool  # a later shift took the level back down by at least half of this one
 
 
+# The statistical lens asks for the same shifts twice at once (the audit and the trend overlay),
+# and they are the slowest part of both. The latest results are shared, and a caller that arrives
+# while the first is still computing waits for it instead of repeating the work.
+_SHIFT_CACHE_SIZE = 32
+_shift_cache: "OrderedDict[tuple[str, str], Future[tuple[LatencyShift, ...]]]" = OrderedDict()
+_shift_cache_lock = threading.Lock()
+
+
+def _shift_key(latency: pd.DataFrame, span: object, since: object) -> tuple[str, str]:
+    rows = pd.util.hash_pandas_object(latency[["date", "device", "value"]], index=False)
+    return hashlib.sha256(rows.to_numpy().tobytes()).hexdigest(), repr((span, since))
+
+
 def latency_shifts(
     latency: pd.DataFrame,
     span: tuple[dt.date, dt.date] | None = None,
@@ -212,8 +229,34 @@ def latency_shifts(
 
     The shifts are those the Stat Lab's `analyze_timeseries` finds on daily data (STL, then CUSUM
     on the seasonally adjusted series, then least-squares dating), without the forecast it also
-    fits.
+    fits. The result depends only on the arguments and is cached for the latest few of them.
     """
+    key = _shift_key(latency, span, since)
+    with _shift_cache_lock:
+        pending = _shift_cache.get(key)
+        owner = pending is None
+        if pending is None:
+            pending = _shift_cache[key] = Future()
+            while len(_shift_cache) > _SHIFT_CACHE_SIZE:
+                _shift_cache.popitem(last=False)
+        else:
+            _shift_cache.move_to_end(key)
+    if owner:
+        try:
+            pending.set_result(tuple(_find_latency_shifts(latency, span, since)))
+        except BaseException as error:
+            with _shift_cache_lock:
+                if _shift_cache.get(key) is pending:
+                    del _shift_cache[key]
+            pending.set_exception(error)
+    return list(pending.result())
+
+
+def _find_latency_shifts(
+    latency: pd.DataFrame,
+    span: tuple[dt.date, dt.date] | None,
+    since: dt.date | None,
+) -> list[LatencyShift]:
     period, _, block, min_segment = FREQUENCIES["D"]
     found = []
     for device, group in latency.groupby("device", sort=True):

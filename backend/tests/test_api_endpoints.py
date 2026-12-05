@@ -10,6 +10,8 @@ from scipy import stats
 from statsmodels.stats.proportion import proportion_confint
 
 from app.main import MOCKS_DIR
+from app.routers.kpis import _kpi
+from app.schemas import Kpi
 from app.services import InsufficientDataError, bi_queries
 
 NOVACART = {"dataset": "novacart"}
@@ -241,8 +243,26 @@ def test_unmatched_filter_values_are_not_errors(api_client):
     kpis = post(api_client, "/api/dashboard/kpis", body)["kpis"]
     assert all(k["value"] == 0 and k["lens"]["badge"] == "warning" for k in kpis)
     assert all(k["lens"]["p_value"] == 1.0 for k in kpis)
+    assert all(k["delta_pct"] is None for k in kpis)  # nothing to compare with, not "no change"
     assert post(api_client, "/api/dashboard/chart/trend", body)["data"]["points"] == []
     assert post(api_client, "/api/dashboard/blindspots", {"filters": filters})["blindspots"] == []
+
+
+@pytest.mark.parametrize(
+    "previous, value, delta",
+    [
+        (0.0, 5.0, None),
+        (0.0, 0.0, None),
+        (4.0, 5.0, 25.0),
+        (4.0, 4.0, 0.0),
+        (-4.0, -3.0, 25.0),
+        (4.0, 0.0, -100.0),
+    ],
+)
+def test_a_kpi_change_needs_a_previous_value(previous, value, delta):
+    kpi = _kpi("net_margin", "Net margin", "usd", previous, value, None)
+    assert kpi["delta_pct"] == delta
+    assert Kpi.model_validate(kpi).delta_pct == delta
 
 
 def test_a_kpi_with_too_few_observations_is_a_warning(api_client):
