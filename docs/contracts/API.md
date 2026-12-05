@@ -183,7 +183,8 @@ from fixtures until L-CSV-API replaces them.
 `upload_invalid`; unreadable, empty or binary ⇒ 400 `upload_invalid`, message never echoes server paths).
 The server picks `dataset_id` (`upload_` + 6 hex chars) and `table` (the file stem, lower-cased, non
 `[a-z0-9_]` characters replaced by `_`, prefixed `t_` if it starts with a digit). Column `role`: `id` (no nulls,
-all values distinct, and the name is an id name: `id`, or ending in `_id`, `-id`, ` id` or camel-case `Id`; see pin 4e), `date` (DuckDB detects DATE/TIMESTAMP), `numeric`, else
+all values distinct, and the name is an id name: `id`, or ending in `_id`, `-id`, ` id` (any case), or `Id`/`ID`
+right after a lower-case letter, as in `orderId` or `CustomerID`; see pin 4e), `date` (DuckDB detects DATE/TIMESTAMP), `numeric`, else
 `categorical`. Uploads then appear in `GET /api/datasets` with `source: "upload"` and `name` = the original file name.
 
 ### 2. Overview: `POST /api/datasets/{dataset_id}/overview` with `{ lens }`
@@ -217,4 +218,5 @@ b. A `hypothesis` preset on a continuous metric carries `groups` (two groups wit
 c. A numeric time-series metric on an upload is the **mean** per period; `rows` is the row count per period.
 d. Regression predictors list categorical columns with 2–50 values only; `small_n` is one check per column.
 e. The `id` role needs an id *name* (pin 1). An all-distinct integer measure (revenue in whole units) stays `numeric`,
-   and a name merely ending in the letters "id" (`amount_paid`) does not count.
+   and a name merely ending in the letters "id" (`amount_paid`, `AmountPaid`, `PAID`) does not count. Text-only uploads:
+   see CCR #13 (W4).
