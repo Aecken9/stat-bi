@@ -38,6 +38,16 @@ function throwIfAborted(signal?: AbortSignal): void {
   }
 }
 
+/**
+ * Yield once before sending, so a request aborted in the same tick (React
+ * StrictMode mounts, unmounts and mounts again in development) never reaches the
+ * server, where it would still be computed and slow the one that replaces it.
+ */
+async function beforeSend(signal?: AbortSignal): Promise<void> {
+  await Promise.resolve();
+  throwIfAborted(signal);
+}
+
 async function resolveMock<T>(path: string, signal?: AbortSignal): Promise<T> {
   throwIfAborted(signal);
 
@@ -113,6 +123,7 @@ export async function get<T>(path: string, options: RequestOptions = {}): Promis
     return resolveMock<T>(path, options.signal);
   }
 
+  await beforeSend(options.signal);
   const res = await fetch(buildUrl(path, options.params), {
     method: 'GET',
     headers: {
@@ -138,6 +149,7 @@ export async function post<T, B = unknown>(
     return resolveMock<T>(path, options.signal);
   }
 
+  await beforeSend(options.signal);
   const res = await fetch(buildUrl(path, options.params), {
     method: 'POST',
     headers: {
@@ -165,6 +177,7 @@ export async function postForm<T>(
     return resolveMock<T>(path, options.signal);
   }
 
+  await beforeSend(options.signal);
   const res = await fetch(buildUrl(path, options.params), {
     method: 'POST',
     headers: {
