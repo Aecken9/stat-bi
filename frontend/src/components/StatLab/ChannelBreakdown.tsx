@@ -226,7 +226,9 @@ function Breakdown({
                 <td className="px-3 py-1.5 text-right text-ink-secondary">
                   {row.lens
                     ? `${share(row.lens.q2_share_pct)} → ${share(row.lens.q3_share_pct)}`
-                    : '100%'}
+                    : row.channel === 'Overall'
+                      ? '100%'
+                      : '—'}
                 </td>
                 <td className="px-3 py-1.5 text-right text-ink-secondary">
                   {points(row.lens ? row.lens.rate_effect_pp : kitagawa?.rate_effect_pp)}

@@ -54,7 +54,7 @@ export interface HypothesisModuleProps {
   filters: Filters;
   /** Vocabulary of the active dataset; the workbench remounts on dataset change. */
   options: StatLabOptionsResponse;
-  /** Uploads only: the group values offered by the form come from its cards. */
+  /** Uploads only: row counts per period for date groupings; group values come from `options`. */
   overview: DatasetOverviewResponse | null;
   overviewError: string | null;
   preset: StatLabPreset | null;

@@ -807,7 +807,7 @@ export function RegressionModule({
           {/* Residual Plot + optional Confounder Breakdown */}
           <div
             className={`grid grid-cols-1 gap-4 ${
-              showPromoShare ? 'lg:grid-cols-2' : ''
+              showPromoShare && promoSharePlot ? 'lg:grid-cols-2' : ''
             }`}
           >
             <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">

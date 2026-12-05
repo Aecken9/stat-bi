@@ -113,7 +113,9 @@ async function parseErrorResponse(res: Response): Promise<ApiError> {
           : undefined;
     const message = data.error?.message ?? detailMessage ?? res.statusText;
     return new ApiError(res.status, code, message);
-  } catch {
+  } catch (err) {
+    // An abort while reading the error body is still an abort, not a failed request.
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
     return new ApiError(res.status, `http_${res.status}`, res.statusText || 'Request failed');
   }
 }

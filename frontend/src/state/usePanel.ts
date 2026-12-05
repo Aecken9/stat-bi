@@ -54,9 +54,12 @@ export function usePanel<T>({
     }));
     post<T, unknown>(path, JSON.parse(body), { signal: controller.signal })
       .then((data) => {
+        // A response that lands after its request was superseded must not overwrite the new one.
+        if (controller.signal.aborted) return;
         setState({ data, loading: false, error: null, notice: null });
       })
       .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
         if (err instanceof DOMException && err.name === 'AbortError') return;
         const tooLittle = err instanceof ApiError && err.code === 'insufficient_data';
         setState({
