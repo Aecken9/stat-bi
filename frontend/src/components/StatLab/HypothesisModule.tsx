@@ -24,7 +24,6 @@ import {
   type BinaryHypothesisResult,
   type ContinuousHypothesisResult,
   type DatasetOverviewResponse,
-  type FilterOptionsResponse,
   type Filters,
   type HistogramPayload,
   type HypothesisChartsPayload,
@@ -50,7 +49,6 @@ import {
 
 export interface HypothesisModuleProps {
   filters: Filters;
-  filterOptions: FilterOptionsResponse | null;
   /** Vocabulary of the active dataset; the workbench remounts on dataset change. */
   options: StatLabOptionsResponse;
   /** Uploads only: the group values offered by the form come from its cards. */
@@ -990,7 +988,6 @@ function firstGroupBy(
 
 export function HypothesisModule({
   filters,
-  filterOptions,
   options,
   overview,
   overviewError,
@@ -1015,8 +1012,8 @@ export function HypothesisModule({
     ),
   );
   const [compareMode, setCompareMode] = useState<CompareMode>('two');
-  // null = follow the default pair for the current group-by (it can arrive late:
-  // an upload's group values come with its overview).
+  // null = follow the default pair for the current group-by (it can change late:
+  // an upload's row counts per period come with its overview).
   const [pickedPair, setPickedPair] = useState<[string, string] | null>(null);
   const [alpha, setAlpha] = useState<number>(0.05);
 
@@ -1032,8 +1029,8 @@ export function HypothesisModule({
   const mode: CompareMode = binaryMetric ? compareMode : 'two';
 
   const groupSource = useMemo(
-    () => ({ dataset, filters, filterOptions, overview }),
-    [dataset, filters, filterOptions, overview],
+    () => ({ options, filters, overview }),
+    [options, filters, overview],
   );
   const [groupA, groupB] = pickedPair ?? getDefaultGroupPair(groupBy, groupSource);
   const groupChoices = useMemo(() => {

@@ -269,9 +269,10 @@ def test_extreme_magnitudes_never_break_a_preset(csv_api, values):
     text = to_csv({"v": values, "h": [["a", "b", "c"][i % 3] for i in range(80)]})
     dataset = csv_api.upload(text)["dataset_id"]
     for check in overview(csv_api, dataset)["checks"]:
-        if "No Stat Lab module" in check["message"]:
-            assert_stands_in(csv_api, check)
+        if check["investigate"] is None:
+            assert_nothing_to_run(check)
         else:
+            assert "No Stat Lab module" not in check["message"]
             run_preset(csv_api, check["investigate"])
     body = {"filters": {"dataset": dataset}, "metric": "v", "trim_pct": 0}
     response = csv_api.client.post("/api/statlab/distribution", json=body)
@@ -571,15 +572,11 @@ def test_small_n_fires_on_a_table_without_numbers(csv_api, span, freq):
     run_preset(csv_api, check["investigate"])
 
 
-def assert_stands_in(api, check: dict) -> None:
-    """The check says nothing can run, and its preset is refused cleanly."""
+def assert_nothing_to_run(check: dict) -> None:
+    """No module can run on the table: the check has no preset and its message says why."""
+    assert check["investigate"] is None
     assert "No Stat Lab module can take this further" in check["message"]
-    preset = check["investigate"]
-    assert preset["module"] == "distribution"
-    body = preset["params"] | {"filters": preset["filters"]}
-    response = api.client.post("/api/statlab/distribution", json=body)
-    assert response.status_code == 400, response.text
-    assert "numeric column" in response.json()["error"]["message"]
+    assert "numeric column" in check["message"] and "date column" in check["message"]
 
 
 def test_small_n_and_missing_fire_on_a_text_only_table(csv_api):
@@ -593,7 +590,7 @@ def test_small_n_and_missing_fire_on_a_text_only_table(csv_api):
     assert checks[0]["evidence"] == {"value": "blue", "n": 10, "n_small_values": 1}
     assert checks[1]["evidence"] == {"n_missing": 20, "pct_missing": 20.0}
     for check in checks:
-        assert_stands_in(csv_api, check)
+        assert_nothing_to_run(check)
 
 
 def test_no_preset_points_past_the_last_forecastable_year(csv_api):
@@ -601,7 +598,7 @@ def test_no_preset_points_past_the_last_forecastable_year(csv_api):
     columns = {"day": days, "team": ["red"] * 50 + ["blue"] * 10}
     dataset = csv_api.upload(to_csv(columns))["dataset_id"]
     check = of_kind(overview(csv_api, dataset), "small_n")["team"]
-    assert_stands_in(csv_api, check)
+    assert_nothing_to_run(check)
 
 
 def test_a_significant_comparison_on_a_skewed_metric_carries_a_caution(csv_api):

@@ -73,10 +73,48 @@ def fixture(name: str):
 # --- Options --------------------------------------------------------------------------------
 
 
-def test_novacart_options_are_the_pinned_vocabulary(csv_api):
-    response = csv_api.client.get("/api/statlab/options/novacart")
+def test_novacart_options_are_the_pinned_vocabulary(api_client):
+    response = api_client.get("/api/statlab/options/novacart")
     assert response.status_code == 200
     assert response.json() == fixture("statlab-options-novacart")
+
+
+def test_novacart_group_values_are_the_whole_datasets_groups(api_client, novacart):
+    options = api_client.get("/api/statlab/options/novacart").json()
+    assert all(p["values"] is None for p in options["regression"]["predictors"])
+    values = {g["name"]: g["values"] for g in options["hypothesis"]["group_by"]}
+    sessions = novacart.execute("SELECT * FROM vw_sessions").df()
+    for name in ("channel", "region", "device", "tier", "campaign_name"):
+        counts = sessions[name].dropna().value_counts()
+        expected = sorted(counts.index, key=lambda v: (-counts[v], v))
+        assert values[name] == expected[:50], name
+    months = sorted(sessions["month"].dt.strftime("%Y-%m").unique())
+    assert values["month"] == months and len(months) == 12
+    assert values["quarter"] == sorted(sessions["quarter"].unique())
+    orders = sessions[sessions["order_id"].notna()]
+    n_promo = int((orders["promo_code"] == "SAVE20").sum())
+    assert n_promo < len(orders) - n_promo
+    assert values["promo"] == ["none", "SAVE20"]
+
+
+@pytest.mark.parametrize(
+    "group_by", ["month", "quarter", "channel", "region", "device", "tier", "campaign_name"]
+)
+def test_novacart_group_values_are_named_as_the_comparison_names_them(api_client, group_by):
+    options = api_client.get("/api/statlab/options/novacart").json()
+    values = next(g for g in options["hypothesis"]["group_by"] if g["name"] == group_by)["values"]
+    body = {"filters": {"dataset": "novacart"}, "metric": "converted", "group_by": group_by}
+    response = api_client.post("/api/statlab/hypothesis", json=body)
+    assert response.status_code == 200, response.text
+    assert {g["name"] for g in response.json()["result"]["groups"]} == set(values)
+
+
+def test_novacart_promo_values_are_the_comparisons_groups(api_client):
+    body = {"filters": {"dataset": "novacart"}, "metric": "net_margin", "group_by": "promo"}
+    response = api_client.post(
+        "/api/statlab/hypothesis", json=body | {"groups": ["none", "SAVE20"]}
+    )
+    assert response.status_code == 200, response.text
 
 
 def test_options_for_an_upload_with_a_date_column(shared_csv_api, dataset):
@@ -89,11 +127,12 @@ def test_options_for_an_upload_with_a_date_column(shared_csv_api, dataset):
         (name, "binary" if name == "won" else "continuous", "row") for name in numeric
     ]
     # `constant` has one value and `note` has 90: neither can group.
-    assert [g["name"] for g in options["hypothesis"]["group_by"]] == [
-        "segment",
-        "day:month",
-        "day:quarter",
-    ]
+    assert {g["name"]: g["values"] for g in options["hypothesis"]["group_by"]} == {
+        "segment": ["a", "b", "c", "d"],
+        "day:month": ["2026-01", "2026-02", "2026-03", "2026-04"],
+        "day:quarter": ["2026-Q1", "2026-Q2"],
+    }
+    assert all(p["values"] is None for p in options["regression"]["predictors"])
     assert [(o["name"], o["family"]) for o in options["regression"]["outcomes"]] == [
         (name, "logit" if name == "won" else "ols") for name in numeric
     ]
@@ -116,6 +155,31 @@ def test_options_without_a_date_column(csv_api):
     filters = {"dataset": dataset, "date_from": "2030-01-01"}
     body = {"filters": filters, "metric": "size", "trim_pct": 0}
     assert csv_api.client.post("/api/statlab/distribution", json=body).json()["summary"]["n"] == 40
+
+
+def test_group_values_are_ordered_by_rows_and_by_time(csv_api):
+    # Teams by row count (not by name); months by date (not by file order or count), with the
+    # months that have no rows left out.
+    teams = ["zulu"] * 45 + ["alpha"] * 15 + ["mike"] * 30
+    months = ["2027-02"] * 35 + ["2026-11"] * 40 + ["2026-12"] * 15
+    columns = {
+        "day": [f"{m}-{1 + i % 28:02d}" for i, m in enumerate(months)],
+        "team": teams,
+        "score": [i % 7 for i in range(90)],
+    }
+    dataset = csv_api.upload(to_csv(columns))["dataset_id"]
+    options = csv_api.client.get(f"/api/statlab/options/{dataset}").json()
+    values = {g["name"]: g["values"] for g in options["hypothesis"]["group_by"]}
+    assert values == {
+        "team": ["zulu", "mike", "alpha"],
+        "day:month": ["2026-11", "2026-12", "2027-02"],
+        "day:quarter": ["2026-Q4", "2027-Q1"],
+    }
+    body = {"filters": {"dataset": dataset}, "metric": "score", "group_by": "day:quarter"}
+    response = csv_api.client.post(
+        "/api/statlab/hypothesis", json=body | {"groups": values["day:quarter"]}
+    )
+    assert response.status_code == 200, response.text
 
 
 def test_every_offered_metric_and_outcome_runs(shared_csv_api, lab, dataset):

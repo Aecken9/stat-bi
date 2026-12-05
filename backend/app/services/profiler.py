@@ -289,13 +289,24 @@ def timeseries_metric(profile: TableProfile, name: str) -> ColumnProfile | None:
     return metrics[name] if name in metrics else numeric_metric(profile, name)
 
 
-def statlab_options(dataset_id: str, profile: TableProfile) -> StatLabOptionsResponse:
-    """The four modules' vocabulary for an upload (Wave 3 pin 3)."""
-    numeric = profile.numeric
-    date = profile.date_column
+def hypothesis_groups(profile: TableProfile) -> list[str]:
+    """What an upload can be grouped by: its groupable columns, then the parts of its date."""
     groups = [c.name for c in profile.groupable]
+    date = profile.date_column
     if date is not None:
         groups += [n for part in DATE_PARTS if (n := f"{date.name}:{part}") not in groups]
+    return groups
+
+
+def statlab_options(
+    dataset_id: str, profile: TableProfile, group_values: Mapping[str, Sequence[str]]
+) -> StatLabOptionsResponse:
+    """The four modules' vocabulary for an upload (Wave 3 pin 3).
+
+    `group_values` holds, for each of `hypothesis_groups`, the groups it takes (Wave 4 pin 2).
+    """
+    numeric = profile.numeric
+    date = profile.date_column
     return StatLabOptionsResponse.model_validate(
         {
             "dataset": dataset_id,
@@ -310,7 +321,10 @@ def statlab_options(dataset_id: str, profile: TableProfile) -> StatLabOptionsRes
                     }
                     for c in numeric
                 ],
-                "group_by": [{"name": name, "grains": ["row"]} for name in groups],
+                "group_by": [
+                    {"name": name, "grains": ["row"], "values": list(group_values[name])}
+                    for name in hypothesis_groups(profile)
+                ],
             },
             "regression": {
                 "outcomes": [
@@ -318,7 +332,8 @@ def statlab_options(dataset_id: str, profile: TableProfile) -> StatLabOptionsRes
                     for c in numeric
                 ],
                 "predictors": [
-                    {"name": c.name, "grains": ["row"]} for c in [*profile.groupable, *numeric]
+                    {"name": c.name, "grains": ["row"], "values": None}
+                    for c in [*profile.groupable, *numeric]
                 ],
             },
             "timeseries": {"metrics": list(timeseries_metrics(profile))},
@@ -335,8 +350,11 @@ _NOVACART_METRIC_LABELS = {
 }
 
 
-def novacart_options() -> StatLabOptionsResponse:
-    """NovaCart's vocabulary (Wave 2 pin 3), built from the lists the queries enforce."""
+def novacart_options(group_values: Mapping[str, Sequence[str]]) -> StatLabOptionsResponse:
+    """NovaCart's vocabulary (Wave 2 pin 3), built from the lists the queries enforce.
+
+    `group_values` holds the groups each grouping takes in the database (Wave 4 pin 2).
+    """
     both = ["session", "order"]
     return StatLabOptionsResponse.model_validate(
         {
@@ -353,7 +371,11 @@ def novacart_options() -> StatLabOptionsResponse:
                     for name, grain in bi_queries.HYPOTHESIS_METRICS.items()
                 ],
                 "group_by": [
-                    {"name": name, "grains": ["order"] if name == "promo" else both}
+                    {
+                        "name": name,
+                        "grains": ["order"] if name == "promo" else both,
+                        "values": list(group_values[name]),
+                    }
                     for name in bi_queries.HYPOTHESIS_GROUP_BY
                 ],
             },
@@ -368,6 +390,7 @@ def novacart_options() -> StatLabOptionsResponse:
                         "grains": both
                         if name in bi_queries.REGRESSION_SESSION_FEATURES
                         else ["order"],
+                        "values": None,
                     }
                     for name in bi_queries.REGRESSION_ORDER_FEATURES
                 ],
@@ -724,20 +747,6 @@ def _fallback_preset(inputs: CheckInputs) -> StatLabPreset | None:
     return None
 
 
-def _stand_in_preset(inputs: CheckInputs, column: str) -> StatLabPreset:
-    """For a table no module can run on: the API refuses it with a plain `bad_filter` or 422.
-
-    `OverviewCheck.investigate` is required by the contract, and a column's small or missing
-    values are worth reporting anyway (BOARD change request 13 asks to make it optional).
-    """
-    return _preset(inputs, "distribution", {"metric": column, "trim_pct": 0})
-
-
-def _check(preset: StatLabPreset | None, **fields: Any) -> list[OverviewCheck]:
-    """The check, or nothing when no Stat Lab module could run on this data."""
-    return [] if preset is None else [OverviewCheck(investigate=preset, **fields)]
-
-
 def _skew_checks(inputs: CheckInputs) -> list[OverviewCheck]:
     found = []
     for column in inputs.profile.numeric:
@@ -766,14 +775,16 @@ def _skew_checks(inputs: CheckInputs) -> list[OverviewCheck]:
                 f"{format_number(summary.mean)} and the median {format_number(summary.median)}. "
                 "Report the median, or a trimmed mean next to the mean."
             )
-        found += _check(
-            _preset(inputs, "distribution", {"metric": name, "trim_pct": 1}),
-            kind="skew",
-            severity="critical" if abs(skew) > SKEW_CRITICAL else "warn",
-            column=name,
-            title=title,
-            message=message,
-            evidence={"skew": skew, "mean": summary.mean, "median": summary.median},
+        found.append(
+            OverviewCheck(
+                investigate=_preset(inputs, "distribution", {"metric": name, "trim_pct": 1}),
+                kind="skew",
+                severity="critical" if abs(skew) > SKEW_CRITICAL else "warn",
+                column=name,
+                title=title,
+                message=message,
+                evidence={"skew": skew, "mean": summary.mean, "median": summary.median},
+            )
         )
     return found
 
@@ -793,17 +804,19 @@ def _small_n_checks(inputs: CheckInputs) -> list[OverviewCheck]:
         more = f" {others} more of its values also have fewer than {SMALL_N}." if others else ""
         preset = _first_comparison(inputs, column.name) or _fallback_preset(inputs)
         stuck = "" if preset else NOTHING_TO_RUN
-        found += _check(
-            preset or _stand_in_preset(inputs, column.name),
-            kind="small_n",
-            severity="warn",
-            column=column.name,
-            title=f"{column.name} has values with too few rows to compare",
-            message=(
-                f"{column.name} = {value} has only {n} rows; any rate or average for it is very "
-                f"noisy.{more}{stuck}"
-            ),
-            evidence={"value": value, "n": n, "n_small_values": len(small)},
+        found.append(
+            OverviewCheck(
+                investigate=preset,
+                kind="small_n",
+                severity="warn",
+                column=column.name,
+                title=f"{column.name} has values with too few rows to compare",
+                message=(
+                    f"{column.name} = {value} has only {n} rows; any rate or average for it is "
+                    f"very noisy.{more}{stuck}"
+                ),
+                evidence={"value": value, "n": n, "n_small_values": len(small)},
+            )
         )
     return found
 
@@ -823,17 +836,19 @@ def _missing_checks(inputs: CheckInputs) -> list[OverviewCheck]:
             preset = _first_comparison(inputs, name)
         preset = preset or _fallback_preset(inputs)
         stuck = "" if preset else NOTHING_TO_RUN
-        found += _check(
-            preset or _stand_in_preset(inputs, name),
-            kind="missing",
-            severity="warn" if pct > MISSING_WARN_PCT else "info",
-            column=name,
-            title=f"Some {name} values are missing",
-            message=(
-                f"{column.n_missing:,} of {n_rows:,} rows ({pct:.1f}%) have no {name}; they are "
-                f"left out of any statistic that uses it.{stuck}"
-            ),
-            evidence={"n_missing": column.n_missing, "pct_missing": round(pct, 2)},
+        found.append(
+            OverviewCheck(
+                investigate=preset,
+                kind="missing",
+                severity="warn" if pct > MISSING_WARN_PCT else "info",
+                column=name,
+                title=f"Some {name} values are missing",
+                message=(
+                    f"{column.n_missing:,} of {n_rows:,} rows ({pct:.1f}%) have no {name}; they "
+                    f"are left out of any statistic that uses it.{stuck}"
+                ),
+                evidence={"n_missing": column.n_missing, "pct_missing": round(pct, 2)},
+            )
         )
     return found
 
@@ -904,24 +919,26 @@ def _multiple_comparison_checks(inputs: CheckInputs) -> list[OverviewCheck]:
         untested = ""
         if skipped:
             untested = f" Not tested, having too few or unvarying values: {skipped} of the groups."
-        found += _check(
-            preset,
-            kind="multiple_comparisons",
-            severity="warn" if significant else "info",
-            column=column.name,
-            title=title,
-            message=(
-                f"Comparing {metric} in each of {tested} {column.name} groups with the rest: the "
-                f"smallest raw {format_p(min_p)} ({standout}), and after Benjamini-Hochberg "
-                f"correction {outcome}.{untested}{caution}"
-            ),
-            evidence={
-                "groups_tested": tested,
-                "groups_skipped": skipped,
-                "significant_after_bh": significant,
-                "min_p_value": min_p,
-                "min_q_value": min_q,
-            },
+        found.append(
+            OverviewCheck(
+                investigate=preset,
+                kind="multiple_comparisons",
+                severity="warn" if significant else "info",
+                column=column.name,
+                title=title,
+                message=(
+                    f"Comparing {metric} in each of {tested} {column.name} groups with the rest: "
+                    f"the smallest raw {format_p(min_p)} ({standout}), and after "
+                    f"Benjamini-Hochberg correction {outcome}.{untested}{caution}"
+                ),
+                evidence={
+                    "groups_tested": tested,
+                    "groups_skipped": skipped,
+                    "significant_after_bh": significant,
+                    "min_p_value": min_p,
+                    "min_q_value": min_q,
+                },
+            )
         )
     return found
 
@@ -930,7 +947,7 @@ def overview_checks(inputs: CheckInputs) -> list[OverviewCheck]:
     """All Statistical Lens checks of Wave 3 pin 2, grouped by kind, columns in file order.
 
     On a table no Stat Lab module can run on (no numeric column and no usable date column), the
-    `small_n` and `missing` checks still fire; their message says so (see `_stand_in_preset`).
+    `small_n` and `missing` checks still fire, with no `investigate` and a message saying why.
     """
     return [
         *_skew_checks(inputs),

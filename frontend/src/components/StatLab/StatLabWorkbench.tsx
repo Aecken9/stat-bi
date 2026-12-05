@@ -293,7 +293,6 @@ export function StatLabWorkbench({
             {tab.id === 'hypothesis' && (
               <HypothesisModule
                 filters={filters}
-                filterOptions={filterOptions}
                 options={options}
                 overview={overview}
                 overviewError={overviewError}

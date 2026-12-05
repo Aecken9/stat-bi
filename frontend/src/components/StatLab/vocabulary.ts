@@ -8,7 +8,6 @@ import { DEFAULT_DATASET } from '../../state/urlSync';
 import type { MetricUnit } from './format';
 import type {
   DatasetOverviewResponse,
-  FilterOptionsResponse,
   Filters,
   StatLabOptionsResponse,
   StatLabPreset,
@@ -16,8 +15,6 @@ import type {
 
 /** Rows needed per group before a two-group comparison can run. */
 const MIN_GROUP_ROWS = 30;
-/** Upper bound on month options for an upload spanning many years (latest kept). */
-const MAX_MONTH_CHOICES = 600;
 
 export function isNovaCart(dataset: string): boolean {
   return dataset === DEFAULT_DATASET;
@@ -167,99 +164,19 @@ export function unitText(unit: MetricUnit): string {
 /* Group values for the two-group hypothesis form                             */
 /* -------------------------------------------------------------------------- */
 
-const NOVACART_MONTHS: readonly string[] = [
-  '2025-12',
-  '2026-01',
-  '2026-02',
-  '2026-03',
-  '2026-04',
-  '2026-05',
-  '2026-06',
-  '2026-07',
-  '2026-08',
-  '2026-09',
-  '2026-10',
-  '2026-11',
-];
-
-const NOVACART_QUARTERS: readonly string[] = [
-  '2025-Q4',
-  '2026-Q1',
-  '2026-Q2',
-  '2026-Q3',
-  '2026-Q4',
-];
-
-const NOVACART_CAMPAIGNS: readonly string[] = [
-  'Alumni Pilot',
-  'Cart Recovery',
-  'Weekly Newsletter',
-  'VIP Early Access',
-  'Shopping Feed',
-  'Holiday Search',
-  'Friend Referral',
-  'Brand Search Core',
-  'Win-Back Series',
-  'Non-Brand Generic',
-  'Affiliate Network',
-  'Long-Tail Search',
-  'Competitor Conquest',
-  'Retargeting Carousel',
-  'Prospecting Video',
-  'Lookalike Audiences',
-  'Story Ads Test',
-  'Influencer Collab',
-];
-
 export interface GroupValueSource {
-  dataset: string;
+  options: StatLabOptionsResponse;
   filters: Filters;
-  filterOptions: FilterOptionsResponse | null;
   overview: DatasetOverviewResponse | null;
 }
 
-function orElse(values: string[] | undefined, fallback: string[]): string[] {
-  return values?.length ? [...values] : fallback;
-}
-
-function novaCartChoices(
-  groupBy: string,
-  filterOptions: FilterOptionsResponse | null,
-): string[] {
-  switch (groupBy) {
-    case 'month':
-      return [...NOVACART_MONTHS];
-    case 'quarter':
-      return [...NOVACART_QUARTERS];
-    case 'channel':
-      return orElse(filterOptions?.channels, [
-        'Organic Search',
-        'Paid Search',
-        'Paid Social',
-        'Email',
-        'Referral',
-        'Direct',
-      ]);
-    case 'region':
-      return orElse(filterOptions?.regions, [
-        'Northeast',
-        'Southeast',
-        'Midwest',
-        'Southwest',
-        'West',
-        'Pacific NW',
-      ]);
-    case 'device':
-      return orElse(filterOptions?.devices, ['desktop', 'mobile', 'tablet']);
-    case 'tier':
-      return orElse(filterOptions?.tiers, ['Standard', 'Plus', 'VIP']);
-    case 'promo':
-      return ['none', 'SAVE20'];
-    case 'campaign_name':
-      return [...NOVACART_CAMPAIGNS];
-    default:
-      return [];
-  }
+/**
+ * Values the form offers for `groupBy`: what the grouping takes on the whole
+ * dataset, as the options list them (API.md Wave 4 pin 2).
+ */
+export function getGroupChoices(groupBy: string, source: GroupValueSource): string[] {
+  const group = source.options.hypothesis.group_by.find((g) => g.name === groupBy);
+  return [...(group?.values ?? [])];
 }
 
 type DatePart = 'month' | 'quarter';
@@ -283,14 +200,9 @@ function monthNumber(iso: string): number {
   return Number(iso.slice(0, 4)) * 12 + Number(iso.slice(5, 7)) - 1;
 }
 
-function periodsBetween(minIso: string, maxIso: string, part: DatePart): string[] {
-  const last = monthNumber(maxIso);
-  const first = Math.max(monthNumber(minIso), last - MAX_MONTH_CHOICES + 1);
-  const keys = new Set<string>();
-  for (let n = first; n <= last; n += 1) {
-    keys.add(periodKey(Math.floor(n / 12), n % 12, part));
-  }
-  return Array.from(keys);
+function keyOfDay(iso: string, part: DatePart): string {
+  const n = monthNumber(iso);
+  return periodKey(Math.floor(n / 12), n % 12, part);
 }
 
 function dateCardOf(overview: DatasetOverviewResponse) {
@@ -298,33 +210,11 @@ function dateCardOf(overview: DatasetOverviewResponse) {
   return card?.role === 'date' ? card : null;
 }
 
-/** Date column bounds of an uploaded dataset, narrowed by the global date filters. */
-function dateRange(
-  overview: DatasetOverviewResponse,
-  filters: Filters,
-): [string, string] | null {
-  const card = dateCardOf(overview);
-  if (!card?.min || !card.max) return null;
-  const min = filters.date_from && filters.date_from > card.min ? filters.date_from : card.min;
-  const max = filters.date_to && filters.date_to < card.max ? filters.date_to : card.max;
-  return min <= max ? [min, max] : null;
-}
-
-/**
- * Values the form can offer for `groupBy`. For uploads these come from the
- * overview cards, so a categorical column lists its 10 most frequent values.
- */
-export function getGroupChoices(groupBy: string, source: GroupValueSource): string[] {
-  const { dataset, overview, filters, filterOptions } = source;
-  if (isNovaCart(dataset)) return novaCartChoices(groupBy, filterOptions);
-  if (!overview) return [];
-
-  const card = overview.cards.find((c) => c.column === groupBy);
-  if (card?.role === 'categorical') return card.top.map((item) => item.value);
-
-  const part = datePartOf(groupBy, overview.date_column);
-  const range = part ? dateRange(overview, filters) : null;
-  return part && range ? periodsBetween(range[0], range[1], part) : [];
+/** The periods the global date filters reach into. */
+function insideFilters(choices: string[], part: DatePart, filters: Filters): string[] {
+  const first = filters.date_from ? keyOfDay(filters.date_from, part) : null;
+  const last = filters.date_to ? keyOfDay(filters.date_to, part) : null;
+  return choices.filter((c) => (first === null || c >= first) && (last === null || c <= last));
 }
 
 /** `2026-03-14` shifted by whole days. */
@@ -342,13 +232,9 @@ function cutByFilters(
   overview: DatasetOverviewResponse,
 ): boolean {
   const card = dateCardOf(overview);
-  const keyOf = (iso: string) => {
-    const n = monthNumber(iso);
-    return periodKey(Math.floor(n / 12), n % 12, part);
-  };
   // A bound cuts a period when the day just beyond it belongs to the same one.
   const cuts = (bound: string, beyond: number) =>
-    keyOf(bound) === key && keyOf(shiftDay(bound, beyond)) === key;
+    keyOfDay(bound, part) === key && keyOfDay(shiftDay(bound, beyond), part) === key;
   const { date_from: from, date_to: to } = filters;
   return Boolean(
     (from && card?.min && from > card.min && cuts(from, -1)) ||
@@ -356,37 +242,49 @@ function cutByFilters(
   );
 }
 
+/** NovaCart's categorical groupings that a global filter can narrow. */
+const FILTERED_GROUPS: Record<string, 'channels' | 'regions' | 'devices' | 'tiers'> = {
+  channel: 'channels',
+  region: 'regions',
+  device: 'devices',
+  tier: 'tiers',
+};
+
 export function getDefaultGroupPair(
   groupBy: string,
   source: GroupValueSource,
 ): [string, string] {
-  if (isNovaCart(source.dataset)) {
+  const novaCart = isNovaCart(source.options.dataset);
+  if (novaCart) {
     if (groupBy === 'month') return ['2026-10', '2026-11'];
     if (groupBy === 'quarter') return ['2026-Q2', '2026-Q3'];
     if (groupBy === 'promo') return ['none', 'SAVE20'];
   }
   const choices = getGroupChoices(groupBy, source);
-  const { overview } = source;
-  const part = overview && !isNovaCart(source.dataset)
-    ? datePartOf(groupBy, overview.date_column)
-    : null;
+  const { overview, filters } = source;
+  const part = overview && !novaCart ? datePartOf(groupBy, overview.date_column) : null;
 
   if (overview && part && choices.length >= 2) {
-    // Compare the two latest periods that look large enough to test.
+    // Compare the two latest filtered periods that look large enough to test.
     const rows = new Map<string, number>();
     for (const point of dateCardOf(overview)?.series ?? []) {
-      const n = monthNumber(point.period);
-      const key = periodKey(Math.floor(n / 12), n % 12, part);
+      const key = keyOfDay(point.period, part);
       rows.set(key, (rows.get(key) ?? 0) + point.count);
     }
-    const large = choices.filter((c) => (rows.get(c) ?? 0) >= MIN_GROUP_ROWS);
+    const inside = insideFilters(choices, part, filters);
+    const large = inside.filter((c) => (rows.get(c) ?? 0) >= MIN_GROUP_ROWS);
     // Row counts are unfiltered, so a period the filters cut may be much smaller.
-    const whole = large.filter((c) => !cutByFilters(c, part, source.filters, overview));
-    const candidates = [whole, large, choices].find((list) => list.length >= 2) ?? choices;
+    const whole = large.filter((c) => !cutByFilters(c, part, filters, overview));
+    const candidates = [whole, large, inside].find((list) => list.length >= 2) ?? choices;
     const [a, b] = candidates.slice(-2);
     return [a, b];
   }
-  return [choices[0] ?? '', choices[1] ?? choices[0] ?? ''];
+  // The two largest groups the global filters leave in.
+  const key = novaCart ? FILTERED_GROUPS[groupBy] : undefined;
+  const kept = key ? (filters[key] ?? []) : [];
+  const narrowed = choices.filter((c) => kept.includes(c));
+  const [a, b] = narrowed.length >= 2 ? narrowed : choices;
+  return [a ?? '', b ?? a ?? ''];
 }
 
 export type HypothesisMetric = StatLabOptionsResponse['hypothesis']['metrics'][number];

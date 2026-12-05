@@ -16,7 +16,7 @@ from app.schemas import (
     DatasetUploadResponse,
     StatLabOptionsResponse,
 )
-from app.services import bi_queries, profiler
+from app.services import bi_queries, profiler, upload_queries
 
 MOCKS_DIR = Path(__file__).resolve().parents[3] / "frontend" / "src" / "mocks"
 UPLOAD_PATH = "/api/datasets/upload"
@@ -68,6 +68,27 @@ def dataset_overview(dataset_id: str, body: DatasetOverviewRequest, db: Db) -> A
     return build_overview(Queries(conn, profile), dataset_id, body.lens)
 
 
+def _novacart_group_values(queries: Queries) -> dict[str, list[str]]:
+    limit = profiler.GROUP_VALUES[1]
+    return {
+        name: queries.run(bi_queries.get_grouping_values, name, limit)["value"].tolist()
+        for name in bi_queries.HYPOTHESIS_GROUP_BY
+    }
+
+
+def _upload_group_values(queries: Queries, table: profiler.TableProfile) -> dict[str, list[str]]:
+    values = {}
+    for name in profiler.hypothesis_groups(table):
+        column, part = profiler.group_spec(table, name)
+        if part is None:
+            limit = profiler.GROUP_VALUES[1]
+            frame = queries.run(upload_queries.get_value_counts, table, column, limit)
+        else:
+            frame = queries.run(upload_queries.get_date_part_values, table, column, part)
+        values[name] = frame["value"].tolist()
+    return values
+
+
 @router.get(
     "/api/statlab/options/{dataset}",
     response_model=StatLabOptionsResponse,
@@ -75,6 +96,7 @@ def dataset_overview(dataset_id: str, body: DatasetOverviewRequest, db: Db) -> A
 )
 def statlab_options(dataset: str, db: Db) -> Any:
     if dataset == NOVACART_DATASET:
-        return profiler.novacart_options()
-    _, profile = db.open_upload(dataset)
-    return profiler.statlab_options(dataset, profile)
+        return profiler.novacart_options(_novacart_group_values(Queries(db.open(dataset))))
+    conn, profile = db.open_upload(dataset)
+    values = _upload_group_values(Queries(conn, profile), profile)
+    return profiler.statlab_options(dataset, profile, values)

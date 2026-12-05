@@ -590,6 +590,11 @@ export interface components {
             name: string;
             /** Grains */
             grains: ("session" | "order" | "row")[];
+            /**
+             * Values
+             * @description The groups this grouping can take on the whole dataset; null for predictors
+             */
+            values: string[] | null;
         };
         /** HealthResponse */
         HealthResponse: {
@@ -665,9 +670,9 @@ export interface components {
             previous: number;
             /**
              * Delta Pct
-             * @description Relative change from `previous`, in percent
+             * @description Relative change from `previous`, in percent; null when `previous` is 0
              */
-            delta_pct: number;
+            delta_pct: number | null;
             lens?: components["schemas"]["KpiLens"] | null;
         };
         /** KpiLens */
@@ -799,7 +804,8 @@ export interface components {
             evidence: {
                 [key: string]: number | string;
             };
-            investigate: components["schemas"]["StatLabPreset"];
+            /** @description Null when no Stat Lab module can run on the table; the message says why */
+            investigate: components["schemas"]["StatLabPreset"] | null;
         };
         /** PeriodCount */
         PeriodCount: {

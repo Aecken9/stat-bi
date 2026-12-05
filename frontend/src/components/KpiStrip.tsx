@@ -57,6 +57,18 @@ function formatDeltaPct(deltaPct: number): string {
   return `${sign}${deltaPct.toFixed(1)}%`;
 }
 
+/** The change chip. Without a previous value there is no percentage and no direction. */
+function deltaMeta(kpi: Kpi): { text: string; label: string; arrow: string | null } {
+  if (kpi.delta_pct === null) {
+    return kpi.value === 0
+      ? { text: '—', label: 'No change to report: the previous period was 0', arrow: null }
+      : { text: 'new', label: 'New: the previous period was 0', arrow: null };
+  }
+  const text = formatDeltaPct(kpi.delta_pct);
+  const arrow = kpi.delta_pct > 0 ? '▲' : kpi.delta_pct < 0 ? '▼' : '—';
+  return { text, label: `Change ${text}`, arrow };
+}
+
 function badgeMeta(badge: KpiLens['badge']): {
   label: string;
   symbol: string;
@@ -214,13 +226,13 @@ export function KpiStrip({
           }`}
         >
           {kpis.map((kpi) => {
-            const isPositive = kpi.delta_pct > 0;
-            const isNegative = kpi.delta_pct < 0;
-            const arrow = isPositive ? '▲' : isNegative ? '▼' : '—';
+            const isPositive = (kpi.delta_pct ?? 0) > 0;
+            const isNegative = (kpi.delta_pct ?? 0) < 0;
+            const delta = deltaMeta(kpi);
             const lensInfo = kpi.lens ?? null;
 
             const deltaToneClasses =
-              isStatistical && lensInfo?.badge === 'noise'
+              isStatistical && lensInfo?.badge === 'noise' && delta.arrow !== null
                 ? 'border-border bg-noise-subtle text-noise'
                 : isPositive
                   ? 'border-signal/25 bg-signal-subtle text-signal'
@@ -244,13 +256,17 @@ export function KpiStrip({
                       {kpi.label}
                     </span>
                     <span
-                      aria-label={`Change ${formatDeltaPct(kpi.delta_pct)}`}
+                      aria-label={delta.label}
+                      title={kpi.delta_pct === null ? delta.label : undefined}
+                      data-testid={`kpi-delta-${kpi.id}`}
                       className={`inline-flex shrink-0 items-center gap-0.5 rounded-sm border px-1.5 py-0.5 tabular-nums text-[11px] font-medium ${deltaToneClasses}`}
                     >
-                      <span aria-hidden="true" className="text-[9px]">
-                        {arrow}
-                      </span>
-                      {formatDeltaPct(kpi.delta_pct)}
+                      {delta.arrow !== null && (
+                        <span aria-hidden="true" className="text-[9px]">
+                          {delta.arrow}
+                        </span>
+                      )}
+                      {delta.text}
                     </span>
                   </div>
 
