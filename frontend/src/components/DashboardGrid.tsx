@@ -473,6 +473,8 @@ interface CardShellProps {
   renderLensOverlay?: (chartId: ChartId, response: ChartResponse) => ReactNode;
   /** The response holds no rows to draw. */
   isEmpty: boolean;
+  /** Stands in the callout row for a callout the card's controls have set aside. */
+  setAsideNote?: string | null;
   children: ReactNode;
 }
 
@@ -499,6 +501,7 @@ function ChartCardShell({
   renderBlindspotSlot,
   renderLensOverlay,
   isEmpty,
+  setAsideNote,
   children,
 }: CardShellProps) {
   const resetFilters = useDashboardStore((s) => s.resetFilters);
@@ -590,6 +593,17 @@ function ChartCardShell({
               onInvestigate={onInvestigate}
             />
           ))}
+        {isStatistical && setAsideNote && (
+          <p
+            data-testid={`callout-set-aside-${chartId}`}
+            className="mt-2.5 inline-flex max-w-full items-center gap-1.5 rounded-full border border-dashed border-border-strong bg-surface-subtle px-2.5 py-0.5 text-[11px] text-ink-secondary"
+          >
+            <span aria-hidden="true" className="text-[9px]">
+              ○
+            </span>
+            {setAsideNote}
+          </p>
+        )}
       </div>
 
       {/* Statistical Lens Overlay Controls & Readout (or loading skeleton) */}
@@ -806,6 +820,14 @@ export function DashboardGrid({
   );
   const aovPlot =
     aovLensActive && aovLensCandidate ? aovLensCandidate : aovTraditionalPlot;
+
+  // With the largest orders excluded, the card no longer shows the surge the
+  // wholesale callout describes.
+  const outliersExcluded = aovLensActive && aovView === 'quarters' && excludeTop1Pct;
+  const aovCallouts = outliersExcluded
+    ? blindspotsByTarget.aov.filter((b) => b.kind !== 'whale_skew')
+    : blindspotsByTarget.aov;
+  const calloutSetAside = aovCallouts.length < blindspotsByTarget.aov.length;
 
   // Traditional mode preserves exact L-FE-SHELL heights (260px / 380px).
   // In Statistical Lens mode, Trend expands to match Channel's Simpson banner height so
@@ -1036,7 +1058,10 @@ export function DashboardGrid({
           }
           hasLensOverlay={aovOverlay !== null}
           slot={aovSlot}
-          blindspots={blindspotsByTarget.aov}
+          blindspots={aovCallouts}
+          setAsideNote={
+            calloutSetAside ? 'Wholesale callout set aside: top 1% excluded' : null
+          }
           isStatistical={isStatistical}
           chartHeightPx={aovHeightPx}
           onInspectSql={onInspectSql}
