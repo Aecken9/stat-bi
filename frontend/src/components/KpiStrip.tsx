@@ -319,8 +319,8 @@ export function KpiStrip({
                     )}
                   </div>
                 ) : (
-                  <div className="mt-3 flex items-center justify-between border-t border-border pt-2.5 text-[11px] text-ink-muted">
-                    <span>MoM comparison</span>
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-x-2 border-t border-border pt-2.5 text-[11px] text-ink-muted">
+                    <span>vs. prior month</span>
                     <span className="font-medium text-ink-secondary">Point est.</span>
                   </div>
                 )}

@@ -163,6 +163,14 @@ export function readReturnFilters(historyState: unknown, dataset: string): Filte
   return filters?.dataset === dataset ? filters : null;
 }
 
+/** Whether the query names two real dates with the start after the end. */
+export function hasReversedDates(search: string): boolean {
+  const params = new URLSearchParams(search);
+  const from = parseDateParam(params, 'date_from');
+  const to = parseDateParam(params, 'date_to');
+  return Boolean(from && to && from > to);
+}
+
 /**
  * Parse lens, filters, active navigation section, and optional Stat Lab preset
  * from a URL query string. Repeated keys preserve commas and whitespace verbatim.

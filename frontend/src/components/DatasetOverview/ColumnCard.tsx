@@ -21,6 +21,8 @@ export interface ColumnCardProps {
   checks: OverviewCheck[];
   isStatistical: boolean;
   onInvestigate?: (preset: StatLabPreset) => void;
+  /** Draw the chart before it nears the viewport. */
+  eagerCharts: boolean;
 }
 
 function isFiniteNum(value: number | null | undefined): value is number {
@@ -283,19 +285,24 @@ function buildDatePlot(
   return { data, layout };
 }
 
-/** Mounts its chart only once it nears the viewport: a wide CSV has hundreds of cards. */
+/**
+ * Unless `eager`, mounts its chart only once it nears the viewport: a wide CSV has
+ * hundreds of cards, a typical one few enough to draw at once.
+ */
 function LazyChart({
   data,
   layout,
   heightPx,
+  eager,
 }: {
   data: Data[];
   layout: Partial<Layout>;
   heightPx: number;
+  eager: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(
-    () => typeof IntersectionObserver === 'undefined',
+    () => eager || typeof IntersectionObserver === 'undefined',
   );
 
   useEffect(() => {
@@ -324,6 +331,7 @@ export function ColumnCard({
   checks,
   isStatistical,
   onInvestigate,
+  eagerCharts,
 }: ColumnCardProps) {
   const roleMeta = roleBadgeLabel(card.role);
 
@@ -489,6 +497,7 @@ export function ColumnCard({
           {card.role === 'numeric' &&
             (numericPlot ? (
               <LazyChart
+                eager={eagerCharts}
                 data={numericPlot.data}
                 layout={numericPlot.layout}
                 heightPx={220}
@@ -502,6 +511,7 @@ export function ColumnCard({
           {card.role === 'categorical' &&
             (categoricalPlot ? (
               <LazyChart
+                eager={eagerCharts}
                 data={categoricalPlot.data}
                 layout={categoricalPlot.layout}
                 heightPx={catHeightPx}
@@ -515,6 +525,7 @@ export function ColumnCard({
           {card.role === 'date' &&
             (datePlot ? (
               <LazyChart
+                eager={eagerCharts}
                 data={datePlot.data}
                 layout={datePlot.layout}
                 heightPx={220}

@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { components } from '../api/types';
 import { datasetLabel } from '../state/datasetLabel';
-import { DEFAULT_DATASET } from '../state/urlSync';
+import { DEFAULT_DATASET, hasReversedDates, syncStateToUrl } from '../state/urlSync';
 import {
   isValidIsoDate,
   useDashboardStore,
@@ -197,8 +197,17 @@ export function HeaderBar({
   const dateFromId = useId();
   const dateToId = useId();
 
-  const effectiveDateFrom = filters.date_from ?? filterOptions?.date_min ?? '';
-  const effectiveDateTo = filters.date_to ?? filterOptions?.date_max ?? '';
+  const effectiveDateFrom = filters.date_from ?? dateBounds?.min ?? '';
+  const effectiveDateTo = filters.date_to ?? dateBounds?.max ?? '';
+
+  // A link whose range ends before it begins shows every date; say so, and take it out
+  // of the address bar so a copy of the URL matches what is on screen.
+  const [linkRangeIgnored, setLinkRangeIgnored] = useState(() =>
+    hasReversedDates(window.location.search),
+  );
+  useEffect(() => {
+    if (linkRangeIgnored) syncStateToUrl(useDashboardStore.getState(), 'replace');
+  }, [linkRangeIgnored]);
 
   const [draftFrom, setDraftFrom] = useState<string>(effectiveDateFrom);
   const [draftTo, setDraftTo] = useState<string>(effectiveDateTo);
@@ -264,8 +273,8 @@ export function HeaderBar({
       return;
     }
 
-    const boundFrom = nextFromDraft || filterOptions?.date_min || '';
-    const boundTo = nextToDraft || filterOptions?.date_max || '';
+    const boundFrom = nextFromDraft || dateBounds?.min || '';
+    const boundTo = nextToDraft || dateBounds?.max || '';
 
     if (boundFrom && boundTo && boundFrom > boundTo) {
       setDateRangeError('Start date must be on or before end date');
@@ -273,13 +282,14 @@ export function HeaderBar({
     }
 
     setDateRangeError(null);
+    setLinkRangeIgnored(false);
 
     const normalizedFrom =
-      nextFromDraft && nextFromDraft !== filterOptions?.date_min
+      nextFromDraft && nextFromDraft !== dateBounds?.min
         ? nextFromDraft
         : undefined;
     const normalizedTo =
-      nextToDraft && nextToDraft !== filterOptions?.date_max
+      nextToDraft && nextToDraft !== dateBounds?.max
         ? nextToDraft
         : undefined;
 
@@ -360,7 +370,7 @@ export function HeaderBar({
             >
               {datasets.length === 0 ? (
                 <option value={filters.dataset}>
-                  {activeDataset?.name ?? filters.dataset}
+                  {datasetLabel(filters.dataset, datasets)}
                 </option>
               ) : (
                 <>
@@ -522,6 +532,12 @@ export function HeaderBar({
                   className="bg-transparent tabular-nums text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 />
               </div>
+            )}
+
+            {linkRangeIgnored && !dateRangeError && (
+              <span role="status" className="text-xs font-medium text-warning">
+                Link dates were reversed: showing all.
+              </span>
             )}
 
             {dateRangeError && (
