@@ -95,6 +95,16 @@ def _check_trim(trim_pct: float) -> None:
         raise ValueError("trim_pct must be at least 0 and below 50")
 
 
+def _share_text(part: int, whole: int) -> str:
+    """A share to one decimal that never rounds a mixed column to none or all."""
+    pct = 100 * part / whole
+    if 0 < pct < 0.1:
+        return "<0.1%"
+    if 99.9 < pct < 100:
+        return ">99.9%"
+    return f"{pct:.1f}%"
+
+
 def describe(x: Sequence[float], trim_pct: float = 5.0, *, unit: Unit | None = None) -> Description:
     """Mean, median, trimmed mean (5% per tail by default), skewness and excess kurtosis."""
     _check_trim(trim_pct)
@@ -117,8 +127,10 @@ def describe(x: Sequence[float], trim_pct: float = 5.0, *, unit: Unit | None = N
         action = "Check the metric and filters; there is no spread to analyse."
     elif flag:
         ones = int(values.sum())
-        headline = f"{100 * summary.mean:.1f}% of values are 1 ({ones:,} of {summary.n:,})"
+        headline = f"{_share_text(ones, summary.n)} of values are 1 ({ones:,} of {summary.n:,})"
         action = "Report that rate with its counts; a median or trimmed mean says little about 0/1."
+        if summary.n < MIN_SHAPE_N:
+            action += " So few rows cannot pin the rate down."
     elif skewed:
         if math.isclose(summary.mean, summary.median, rel_tol=1e-9, abs_tol=1e-9 * sd):
             headline = "The distribution is strongly skewed, though mean and median agree"

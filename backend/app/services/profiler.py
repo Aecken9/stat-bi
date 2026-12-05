@@ -905,7 +905,8 @@ def _multiple_comparison_checks(inputs: CheckInputs) -> list[OverviewCheck]:
         if significant:
             verb = "differs" if significant == 1 else "differ"
             title = f"{significant} of {tested} {column.name} groups {verb} in {metric}"
-            outcome = f"{significant} remain significant (min q = {min_q:.2g})"
+            remain = "remains" if significant == 1 else "remain"
+            outcome = f"{significant} {remain} significant (min q = {min_q:.2g})"
         else:
             scope = f"once {tested} are tested" if skipped else f"once all {tested} are tested"
             title = f"No {column.name} group stands out {scope}"

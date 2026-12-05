@@ -135,3 +135,12 @@ def test_a_flag_column_is_read_as_a_rate():
 )
 def test_a_group_called_none_is_named_as_a_group(name, words):
     assert _group_words(name) == words
+
+
+@pytest.mark.parametrize(
+    "ones, zeros, share",
+    [(9999, 1, ">99.9%"), (1, 2999, "<0.1%"), (999, 1, "99.9%"), (1, 999, "0.1%")],
+)
+def test_a_mixed_flag_column_never_reads_as_all_or_none(ones, zeros, share):
+    headline = describe([1.0] * ones + [0.0] * zeros).interpretation.executive.headline
+    assert headline.startswith(f"{share} of values are 1")
