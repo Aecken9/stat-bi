@@ -1,0 +1,79 @@
+"""Interpretation prose writes NovaCart's money and latency with their units."""
+
+import re
+
+import pytest
+
+from app.services.interpret import format_change, format_number
+
+NOVACART = {"dataset": "novacart"}
+
+
+@pytest.mark.parametrize(
+    "value, unit, text",
+    [
+        (150.2, "usd", "$150"),
+        (89.6, "usd", "$89.60"),
+        (66335.75, "usd", "$66,336"),
+        (-40.0, "usd", "-$40.00"),
+        (0.0, "usd", "$0.00"),
+        (850.4, "ms", "850 ms"),
+        (12.345, "pct", "12.3%"),
+        (150.2, None, "150"),
+        (float("nan"), "usd", "n/a"),
+        (None, "ms", "n/a"),
+    ],
+)
+def test_numbers_carry_their_unit(value, unit, text):
+    assert format_number(value, unit) == text
+
+
+def test_a_difference_between_percentages_is_in_points():
+    assert format_change(1.25, "pct") == "1.25 points"
+    assert format_change(170.4, "ms") == "170 ms"
+
+
+def takeaway(api_client, module: str, **params) -> str:
+    body = params | {"filters": NOVACART}
+    response = api_client.post(f"/api/statlab/{module}", json=body)
+    assert response.status_code == 200, response.text
+    return response.json()["interpretation"]["executive"]["takeaway"]
+
+
+def bare_numbers(text: str) -> list[str]:
+    """Amounts written without a currency sign, ignoring dates, counts and percentages."""
+    return re.findall(r"(?:Mean|median|trimmed mean) (?!\$|-\$)[\d,.]+", text)
+
+
+def test_distribution_takeaway_is_in_dollars_or_milliseconds(api_client):
+    money = takeaway(api_client, "distribution", metric="gross_revenue", trim_pct=1)
+    assert money.count("$") == 3 and not bare_numbers(money)
+    latency = takeaway(api_client, "distribution", metric="checkout_latency_ms", trim_pct=1)
+    assert latency.count(" ms") == 3 and "$" not in latency
+
+
+def test_time_series_takeaway_names_the_unit(api_client):
+    latency = takeaway(api_client, "timeseries", metric="checkout_latency_ms", freq="D")
+    assert re.search(r"level rose by [\d,.]+ ms", latency), latency
+    assert re.search(r"forecast is [\d,.]+ ms", latency), latency
+    sessions = takeaway(api_client, "timeseries", metric="sessions", freq="D")
+    assert "$" not in sessions and " ms" not in sessions
+    rate = takeaway(api_client, "timeseries", metric="conversion_pct", freq="D")
+    assert re.search(r"forecast is [\d.]+%", rate), rate
+
+
+def test_comparison_and_regression_takeaways_are_in_dollars(api_client):
+    compared = takeaway(
+        api_client, "hypothesis", metric="net_margin", group_by="promo", groups=["none", "SAVE20"]
+    )
+    assert "$" in compared, compared
+    model = takeaway(
+        api_client,
+        "regression",
+        outcome="net_margin",
+        predictors=["promo"],
+        controls=["tenure_days", "tier"],
+        family="ols",
+    )
+    assert re.match(r"Unadjusted, promo shows \+\$\d", model), model
+    assert re.search(r"it shows -\$\d", model), model

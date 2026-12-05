@@ -18,7 +18,14 @@ from statsmodels.tsa.seasonal import STL
 
 from app.schemas import Changepoint, ForecastPoint, Interpretation, StlPoint
 from app.services import SEED, InsufficientDataError, to_float_array
-from app.services.interpret import assumption, build_interpretation, format_number, format_p
+from app.services.interpret import (
+    Unit,
+    assumption,
+    build_interpretation,
+    format_change,
+    format_number,
+    format_p,
+)
 
 MAX_MISSING_SHARE = 0.2
 MIN_FORECAST_N = 10
@@ -165,7 +172,12 @@ def _seasonality_p(values: np.ndarray, period: int) -> float | None:
 
 
 def stl_decompose(
-    series: pd.Series, period: int = 7, *, seasonal: int = 7, robust: bool = False
+    series: pd.Series,
+    period: int = 7,
+    *,
+    seasonal: int = 7,
+    robust: bool = False,
+    unit: Unit | None = None,
 ) -> StlResult:
     """Seasonal-trend decomposition by LOESS (Cleveland et al., 1990), additive.
 
@@ -207,9 +219,9 @@ def stl_decompose(
     interpretation = build_interpretation(
         headline=headline,
         takeaway=(
-            f"The underlying trend runs from {format_number(trend[0])} to "
-            f"{format_number(trend[-1])}. {n_unusual} periods deviate unusually from trend plus "
-            "seasonal pattern."
+            f"The underlying trend runs from {format_number(trend[0], unit)} to "
+            f"{format_number(trend[-1], unit)}. {n_unusual} periods deviate unusually "
+            "from trend plus seasonal pattern."
         ),
         action="Compare periods on the trend or seasonally adjusted values, not single readings.",
         test=f"STL (period {period}, seasonal window {seasonal}, "
@@ -341,6 +353,7 @@ def cusum_changepoints(
     min_shift_sd: float = 1.0,
     max_changepoints: int = 3,
     seed: int = SEED,
+    unit: Unit | None = None,
 ) -> CusumResult:
     """Detect level shifts with the CUSUM statistic S_k = sum_{i<=k} (x_i - mean(x)).
 
@@ -480,7 +493,7 @@ def cusum_changepoints(
         relative = "" if pct is None else f" ({abs(pct):.0f}%)"
         headline = f"A level shift began around {main.date.isoformat()}"
         takeaway = (
-            f"The level {moved} by {format_number(abs(main.magnitude))}{relative} from "
+            f"The level {moved} by {format_change(abs(main.magnitude), unit)}{relative} from "
             f"{main.date.isoformat()} ({format_p(main.p_value)})."
         )
         if len(changepoints) > 1:
@@ -580,7 +593,9 @@ def _fit_ets(data: pd.Series, period: int):
     return min(fits, key=lambda fit: fit[0].aicc)
 
 
-def forecast(series: pd.Series, horizon: int = 30, *, period: int = 7) -> ForecastResult:
+def forecast(
+    series: pd.Series, horizon: int = 30, *, period: int = 7, unit: Unit | None = None
+) -> ForecastResult:
     """Forecast with additive-error exponential smoothing (statsmodels ETS).
 
     Candidates with and without a damped trend compete on AICc; additive seasonality is used when
@@ -650,10 +665,13 @@ def forecast(series: pd.Series, horizon: int = 30, *, period: int = 7) -> Foreca
     average = float(np.mean(mean))
     last = points[-1]
     interpretation = build_interpretation(
-        headline=f"Expected level over the next {horizon} periods: about {format_number(average)}",
+        headline=(
+            f"Expected level over the next {horizon} periods: about {format_number(average, unit)}"
+        ),
         takeaway=(
-            f"By {last.date.isoformat()} the forecast is {format_number(last.mean)}, with 95% of "
-            f"outcomes expected between {format_number(last.lo95)} and {format_number(last.hi95)}."
+            f"By {last.date.isoformat()} the forecast is {format_number(last.mean, unit)}, "
+            f"with 95% of outcomes expected between {format_number(last.lo95, unit)} "
+            f"and {format_number(last.hi95, unit)}."
         ),
         action="Plan against the interval, and refit if new observations fall outside it.",
         test=f"Exponential smoothing {model} forecast with 80% and 95% prediction intervals",
@@ -674,7 +692,12 @@ def forecast(series: pd.Series, horizon: int = 30, *, period: int = 7) -> Foreca
 
 
 def analyze_timeseries(
-    series: pd.Series, freq: Literal["D", "W"] = "D", horizon: int = 30, *, seed: int = SEED
+    series: pd.Series,
+    freq: Literal["D", "W"] = "D",
+    horizon: int = 30,
+    *,
+    seed: int = SEED,
+    unit: Unit | None = None,
 ) -> TimeseriesAnalysis:
     """STL, changepoints on the deseasonalized series, and a forecast, with settings per `freq`.
 
@@ -691,7 +714,7 @@ def analyze_timeseries(
     expected = pd.Timedelta(days=1 if freq == "D" else 7)
     if step != expected:
         raise ValueError(f"freq {freq!r} expects dates {expected.days} day(s) apart")
-    stl = stl_decompose(series, period)
+    stl = stl_decompose(series, period, unit=unit)
     checks = list(stl.interpretation.details.assumptions)
     statistics = dict(stl.interpretation.details.statistics)
     tests = [stl.interpretation.details.test]
@@ -705,6 +728,7 @@ def analyze_timeseries(
             block_length=block,
             min_segment=min_segment,
             seed=seed,
+            unit=unit,
         )
         changepoints = shifts.changepoints
         executive = shifts.interpretation.executive
@@ -727,7 +751,7 @@ def analyze_timeseries(
 
     points: list[ForecastPoint] = []
     if len(stl.points) >= MIN_FORECAST_N:
-        ahead = forecast(series, horizon, period=season)
+        ahead = forecast(series, horizon, period=season, unit=unit)
         points = ahead.points
         takeaway += f" {ahead.interpretation.executive.takeaway}"
         checks += ahead.interpretation.details.assumptions

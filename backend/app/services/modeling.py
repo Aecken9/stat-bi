@@ -18,7 +18,7 @@ from statsmodels.tools.sm_exceptions import ConvergenceWarning, PerfectSeparatio
 from app.schemas import Assumption, Coef, Interpretation, RegressionFit, Vif
 from app.services import SEED, InsufficientDataError, to_float_array
 from app.services.hypothesis import bh_fdr, wilson_bounds
-from app.services.interpret import assumption, build_interpretation, format_number, format_p
+from app.services.interpret import Unit, assumption, build_interpretation, format_number, format_p
 
 Family = Literal["ols", "logit"]
 
@@ -226,7 +226,10 @@ def _model_fit(result, y: np.ndarray, family: Family) -> RegressionFit:
     return RegressionFit(auc=float(roc_auc_score(y, result.predict())), n=int(y.size))
 
 
-def _effect_text(coef: Coef, family: Family) -> str:
+def _effect_text(coef: Coef, family: Family, unit: Unit | None = None) -> str:
+    if family == "ols" and unit == "usd":
+        sign, size = "+" if coef.estimate >= 0 else "-", abs(coef.estimate)
+        return f"{sign}${size:,.2f}" if size >= 0.1 or size == 0 else f"{sign}${size:.2g}"
     if family == "ols":
         return f"{coef.estimate:+.3g}"
     return f"an odds ratio of {format_number(math.exp(min(coef.estimate, 700)))}"
@@ -246,6 +249,7 @@ def _interpret_models(
     statistics: dict[str, float | None],
     assumptions: list[Assumption],
     formula: str,
+    unit: Unit | None,
 ) -> Interpretation:
     term = adjusted.term
     significant = adjusted.p_value < alpha
@@ -281,18 +285,19 @@ def _interpret_models(
         headline = f"{strongest.term} is associated with {outcome} after controls; {term} is not"
         action = "Look at each predictor term separately before acting."
     takeaway = (
-        f"Unadjusted, {term} shows {_effect_text(naive, family)} ({format_p(naive.p_value)}). "
+        f"Unadjusted, {term} shows {_effect_text(naive, family, unit)} "
+        f"({format_p(naive.p_value)}). "
     )
     if controls:
         takeaway += (
-            f"Holding {held} equal it shows {_effect_text(adjusted, family)} "
+            f"Holding {held} equal it shows {_effect_text(adjusted, family, unit)} "
             f"({format_p(adjusted.p_value)})."
         )
     else:
         takeaway += "No controls were applied."
     if others:
         listed = "; ".join(
-            f"{c.term} {_effect_text(c, family)} ({format_p(c.p_value)})" for c in others[:4]
+            f"{c.term} {_effect_text(c, family, unit)} ({format_p(c.p_value)})" for c in others[:4]
         )
         takeaway += f" Other predictor terms in the adjusted model: {listed}."
     name = "OLS" if family == "ols" else "Logistic regression"
@@ -341,6 +346,7 @@ def naive_vs_adjusted(
     *,
     alpha: float = 0.05,
     seed: int = SEED,
+    unit: Unit | None = None,
 ) -> ModelComparison:
     """Fit `outcome ~ treatment` and `outcome ~ treatment + controls` on complete rows.
 
@@ -523,6 +529,7 @@ def naive_vs_adjusted(
     if sample.size > RESIDUAL_SAMPLE:
         sample = np.sort(np.random.default_rng(seed).choice(sample, RESIDUAL_SAMPLE, replace=False))
     interpretation = _interpret_models(
+        unit=unit,
         family=family,
         outcome=outcome,
         predictors=predictors,

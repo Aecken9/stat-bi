@@ -15,7 +15,14 @@ from statsmodels.stats.power import NormalIndPower
 
 from app.schemas import Assumption, Interpretation
 from app.services import SEED, InsufficientDataError, finite_values, to_float_array
-from app.services.interpret import assumption, build_interpretation, format_number, format_p
+from app.services.interpret import (
+    Unit,
+    assumption,
+    build_interpretation,
+    format_change,
+    format_number,
+    format_p,
+)
 
 Kind = Literal["auto", "welch", "mannwhitney", "two_proportion"]
 TestName = Literal["welch_t", "mann_whitney_u", "two_proportion_z"]
@@ -608,6 +615,7 @@ def _interpret_comparison(
     interval_kind: str,
     statistics: dict[str, float | None],
     assumptions: list[Assumption],
+    unit: Unit | None,
 ) -> Interpretation:
     a_name, b_name = names
     small = min(group.n for group in groups) < SMALL_N
@@ -615,7 +623,7 @@ def _interpret_comparison(
     if ci[0] != ci[1]:
         interval = (
             f"; {100 * (1 - alpha):g}% {interval_kind} interval for the difference "
-            f"{format_number(ci[0])} to {format_number(ci[1])}"
+            f"{format_number(ci[0], unit)} to {format_number(ci[1], unit)}"
         )
     word = "above" if diff >= 0 else "below"
     if test == "two_proportion_z":
@@ -625,24 +633,26 @@ def _interpret_comparison(
         )
     elif test == "welch_t":
         comparison = (
-            f"{b_name} averages {format_number(groups[1].mean)}, {format_number(abs(diff))} {word} "
-            f"{a_name} at {format_number(groups[0].mean)}"
+            f"{b_name} averages {format_number(groups[1].mean, unit)}, "
+            f"{format_change(abs(diff), unit)} {word} "
+            f"{a_name} at {format_number(groups[0].mean, unit)}"
         )
     else:
         comparison = (
             f"A value from {b_name} exceeds one from {a_name} {50 * (direction + 1):.0f}% of the "
-            f"time (ties count half). The median is {format_number(groups[1].median)} in {b_name} "
-            f"and {format_number(groups[0].median)} in {a_name}"
+            f"time (ties count half). The median is {format_number(groups[1].median, unit)} "
+            f"in {b_name} and {format_number(groups[0].median, unit)} in {a_name}"
         )
     takeaway = f"{comparison} ({format_p(p_value)}{interval})."
 
     detectable = ""
     if mde is not None:
-        unit = {"pp": " points", "metric": "", "rank_biserial": " in rank-biserial terms"}
-        detectable = (
-            f" This sample could reliably detect a difference of about "
-            f"{format_number(mde)}{unit[mde_units]}."
-        )
+        sized = {
+            "pp": f"{format_number(mde)} points",
+            "metric": format_change(mde, unit),
+            "rank_biserial": f"{format_number(mde)} in rank-biserial terms",
+        }
+        detectable = f" This sample could reliably detect a difference of about {sized[mde_units]}."
     if p_value is None:
         headline = f"{a_name} and {b_name} cannot be tested: neither group varies"
         action = "Check the metric and filters; a significance test needs variation."
@@ -695,6 +705,7 @@ def compare_two_groups(
     alpha: float = 0.05,
     n_boot: int = N_BOOT,
     seed: int = SEED,
+    unit: Unit | None = None,
 ) -> ComparisonResult:
     """Compare two independent samples; missing values are dropped.
 
@@ -823,6 +834,7 @@ def compare_two_groups(
         **extra,
     }
     interpretation = _interpret_comparison(
+        unit=unit,
         test=test,
         names=names,
         groups=groups,

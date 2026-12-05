@@ -172,6 +172,7 @@ def statlab_hypothesis(body: HypothesisRequest, db: Db) -> Any:
             names=(body.groups[0], body.groups[1]),
             alpha=body.alpha,
             n_boot=draws,
+            unit=_unit(queries, body.metric),
         )
         result, charts = comparison.as_api_result(), comparison.as_api_charts()
         interpretation = comparison.interpretation
@@ -185,6 +186,11 @@ def statlab_hypothesis(body: HypothesisRequest, db: Db) -> Any:
         "charts": charts,
         "sql": queries.sql,
     }
+
+
+def _unit(queries: Queries, metric: str) -> str | None:
+    """The unit prose writes a metric with. An upload's columns carry none we could know."""
+    return None if queries.upload is not None else bi_queries.METRIC_UNITS.get(metric)
 
 
 # --- Regression -----------------------------------------------------------------------------
@@ -218,7 +224,14 @@ def statlab_regression(body: RegressionRequest, db: Db) -> Any:
     # The lock guards the logit fit's warning capture; a large upload's OLS must not hold it.
     unguarded = queries.upload is not None and body.family == "ols"
     with nullcontext() if unguarded else MODEL_LOCK:
-        models = naive_vs_adjusted(frame, body.outcome, body.predictors, body.controls, body.family)
+        models = naive_vs_adjusted(
+            frame,
+            body.outcome,
+            body.predictors,
+            body.controls,
+            body.family,
+            unit=_unit(queries, body.outcome),
+        )
     # The engine learns of separation from a warning, which a concurrent request can swallow.
     if body.family == "logit":
         if max(models.naive_fit.auc, models.fit.auc) >= profiler.SEPARATED_AUC:
@@ -320,7 +333,9 @@ def statlab_timeseries(body: TimeseriesRequest, db: Db) -> Any:
     else:
         series = upload_series(queries, queries.upload, body.filters, body.metric, body.freq)
     with MODEL_LOCK:
-        analysis = analyze_timeseries(series, body.freq, body.horizon)
+        analysis = analyze_timeseries(
+            series, body.freq, body.horizon, unit=_unit(queries, body.metric)
+        )
     interpretation = analysis.interpretation
     if queries.upload is not None:
         column = profiler.timeseries_metric(queries.upload, body.metric)
@@ -361,9 +376,11 @@ def statlab_distribution(body: DistributionRequest, db: Db) -> Any:
         profiler.check_spread(frame["value"], body.metric)
         ids = profiler.safe_ids(frame["id"])
     values = frame["value"].to_numpy(dtype=float)
-    description = describe(values, body.trim_pct)
-    histogram, kde, qq = histogram_payload(values), kde_payload(values), qq_payload(values)
-    outliers = iqr_outliers(values, ids)
+    unit = _unit(queries, body.metric)
+    description = describe(values, body.trim_pct, unit=unit)
+    histogram = histogram_payload(values, unit=unit)
+    kde, qq = kde_payload(values), qq_payload(values)
+    outliers = iqr_outliers(values, ids, unit=unit)
     listed = outliers.outliers
     interpretation = with_statistics(description.interpretation, iqr_fence=outliers.upper_fence)
     if queries.upload is not None and len(listed) > MAX_OUTLIERS:
@@ -377,7 +394,7 @@ def statlab_distribution(body: DistributionRequest, db: Db) -> Any:
         "kde": {"x": kde.x, "density": kde.density},
         "qq": {"theoretical": qq.theoretical, "sample": qq.sample},
         "outliers": listed,
-        "sensitivity": trim_sensitivity(values).points,
+        "sensitivity": trim_sensitivity(values, unit=unit).points,
         "interpretation": interpretation,
         "sql": queries.sql,
     }

@@ -436,6 +436,17 @@ GROUP BY 1
     return _run_query(conn, f"Groups: {group_by}", sql, params)
 
 
+# The unit a NovaCart metric is written with in prose; counts have none.
+METRIC_UNITS: dict[str, str] = {
+    "gross_revenue": "usd",
+    "net_margin": "usd",
+    "revenue": "usd",
+    "aov": "usd",
+    "checkout_latency_ms": "ms",
+    "conversion_pct": "pct",
+}
+
+
 def get_dataset_row_counts(conn: duckdb.DuckDBPyConnection) -> QueryResult:
     """Return row counts per NovaCart base table via ``vw_dataset_row_counts``.
 

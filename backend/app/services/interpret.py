@@ -2,6 +2,7 @@
 
 import math
 from collections.abc import Iterable, Mapping
+from typing import Literal
 
 from app.schemas import Assumption, ExecutiveSummary, Interpretation, StatDetails
 
@@ -22,10 +23,24 @@ def format_p(p_value: float | None) -> str:
     return f"p = {p_value:.2f}"
 
 
-def format_number(value: float | None) -> str:
-    """Compact number for prose: thousands separators, about three significant digits."""
+Unit = Literal["usd", "ms", "pct"]
+
+
+def format_number(value: float | None, unit: Unit | None = None) -> str:
+    """Compact number for prose: thousands separators, about three significant digits.
+
+    A `unit` is written with the number; dollars keep their cents below 100.
+    """
     if value is None or not math.isfinite(value):
         return "n/a"
+    if unit == "usd":
+        sign, magnitude = "-" if value < 0 else "", abs(value)
+        small = magnitude < 100 and (magnitude >= 0.01 or magnitude == 0)
+        return f"{sign}${f'{magnitude:.2f}' if small else format_number(magnitude)}"
+    if unit == "ms":
+        return f"{format_number(value)} ms"
+    if unit == "pct":
+        return f"{format_number(value)}%"
     magnitude = abs(value)
     if magnitude >= 1000:
         return f"{value:,.0f}"
@@ -36,6 +51,13 @@ def format_number(value: float | None) -> str:
     if magnitude >= 0.01 or magnitude == 0:
         return f"{value:.2f}"
     return f"{value:.2g}"
+
+
+def format_change(value: float | None, unit: Unit | None = None) -> str:
+    """A difference between two values: percentages differ by points."""
+    if unit == "pct":
+        return f"{format_number(value)} points"
+    return format_number(value, unit)
 
 
 def build_interpretation(
