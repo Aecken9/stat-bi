@@ -52,11 +52,15 @@ export function loadTourAudit(): Promise<TourAudit> {
   return pending;
 }
 
-/** The Stat Lab preset the audit offers for a blindspot. */
+/** The Stat Lab preset an audit offers for a blindspot, else the built-in copy. */
+export function presetFrom(audit: TourAudit, kind: TourPresetKind): StatLabPreset {
+  return audit.find((item) => item.kind === kind)?.investigate ?? FALLBACK_PRESETS[kind];
+}
+
+/** `presetFrom` once the shared audit has settled. */
 export async function loadPreset(kind: TourPresetKind): Promise<StatLabPreset> {
   try {
-    const audit = await loadTourAudit();
-    return audit.find((item) => item.kind === kind)?.investigate ?? FALLBACK_PRESETS[kind];
+    return presetFrom(await loadTourAudit(), kind);
   } catch {
     return FALLBACK_PRESETS[kind];
   }

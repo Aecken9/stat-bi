@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useRef } from 'react';
 import { useDashboardStore } from '../state';
-import { loadPreset, type TourAudit } from './audit';
+import { presetFrom, type TourAudit } from './audit';
 import { changepointSummary } from './copy';
 import { DOCK_OFFSET_PX } from './layout';
 import type { ActiveStage } from './navigation';
@@ -72,11 +72,10 @@ function StatusLine({
 }
 
 function Summary({ audit, onLeave }: { audit: TourAudit; onLeave: () => void }) {
+  // No waiting on the audit here: a late navigation would pull the user back.
   const openLatency = () => {
     onLeave();
-    void loadPreset('changepoint').then((preset) =>
-      useDashboardStore.getState().openStatLabWithPreset(preset),
-    );
+    useDashboardStore.getState().openStatLabWithPreset(presetFrom(audit, 'changepoint'));
   };
   const openData = () => {
     onLeave();
@@ -188,7 +187,11 @@ export const TourDock = forwardRef<HTMLDivElement, TourDockProps>(function TourD
             step={step}
             stepNumber={stepNumber}
             target={target}
-            onReturn={() => onGoTo(stepNumber)}
+            onReturn={() => {
+              // The Return button is about to unmount; keep focus in the bar.
+              nextRef.current?.focus({ preventScroll: true });
+              onGoTo(stepNumber);
+            }}
           />
         ) : (
           <div className="flex-1">

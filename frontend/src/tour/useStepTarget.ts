@@ -95,7 +95,11 @@ export function useStepTarget(
       setTarget((prev) => (isSameTarget(prev, next) ? prev : next));
 
     const tick = () => {
-      if (wantedFilters === null) return;
+      if (wantedFilters === null) {
+        // Still setting up (step 5 waits for its preset); that wait counts too.
+        if (Date.now() - waitingSince > SLOW_AFTER_MS) publish({ status: 'slow', box: null });
+        return;
+      }
       const { activeNav, lens, filters } = useDashboardStore.getState();
       const leftView =
         activeNav !== step.view ||
@@ -104,6 +108,7 @@ export function useStepTarget(
       if (!leftView && step.controls && switchOn(step.controls(), handled)) return;
       // Checked after the controls, so a view the step has yet to open does not count.
       if (leftView || step.hasLeft?.()) {
+        waitingSince = Date.now();
         publish({ status: 'away', box: null });
         return;
       }
@@ -151,8 +156,9 @@ export function useStepTarget(
     };
     const releaseOnKey = (event: KeyboardEvent) => {
       if (!SCROLL_KEYS.has(event.key)) return;
-      // Space on a tour bar button presses it; every other key here moves the page.
-      if (event.key === ' ' && dockRef.current?.contains(event.target as Node)) return;
+      // In the tour bar, Space presses a button and Tab moves between them.
+      const inBar = dockRef.current?.contains(event.target as Node);
+      if (inBar && (event.key === ' ' || event.key === 'Tab')) return;
       release();
     };
     const refit = () => {
@@ -162,7 +168,6 @@ export function useStepTarget(
 
     void setUpStep(step, () => cancelled).then((key) => {
       wantedFilters = key;
-      waitingSince = Date.now();
     });
     const timer = window.setInterval(tick, TICK_MS);
     window.addEventListener('scroll', tick, { passive: true, capture: true });

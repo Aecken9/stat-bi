@@ -87,7 +87,11 @@ function probeChartCard(chartId: 'channel' | 'campaigns' | 'aov'): StepProbe {
 }
 
 function findForestPlotCard(workbench: Element): Element | null {
-  // This card has no data-testid yet (Contract Change Request in BOARD.md).
+  const tagged = Array.from(
+    workbench.querySelectorAll('[data-testid="regression-forest-plot"]'),
+  ).find(isShown);
+  if (tagged) return tagged;
+  // Fallback for builds without the test id (CCR #11): find the card by its heading.
   for (const heading of workbench.querySelectorAll('h4')) {
     if (heading.textContent?.trim() === 'Naive vs. Adjusted Forest Plot') {
       const card = heading.closest('.rounded-lg');
@@ -109,7 +113,9 @@ function probeForestPlot(): StepProbe {
   const card = findForestPlotCard(workbench);
   if (!card) return NOT_MOUNTED;
   const run = workbench.querySelector<HTMLButtonElement>('[data-testid="regression-run"]');
-  return { status: run?.disabled ? 'loading' : 'ready', candidates: [[card]] };
+  // The button is also disabled with no predictor selected, when nothing is loading.
+  const fitting = Boolean(run?.disabled && run.textContent?.includes('Fitting'));
+  return { status: fitting ? 'loading' : 'ready', candidates: [[card]] };
 }
 
 function groupButton(
