@@ -35,7 +35,7 @@ on the W2 lanes already running on it.
 | L-FE-LENS | W2 | G / Neon | `frontend/src/components/lens/**`, `frontend/src/charts/**`, `frontend/src/components/{DashboardGrid,KpiStrip}.tsx`, `docs/img/w2-lens-*.png` | L-FE-SHELL | `briefs/W2-L-FE-LENS.md` | done |
 | L-FE-LAB | W2 | G / Neon | `frontend/src/components/StatLab/**`, `frontend/src/App.tsx`, `frontend/src/state/**`, `docs/img/w2-lab-*.png` | L-FE-SHELL | `briefs/W2-L-FE-LAB.md` | done |
 | L-CSV-API | W3 | C / Sonnet | `backend/app/services/{profiler,upload_queries}.py`, `backend/app/routers/**`, `backend/app/main.py`, `backend/tests/test_csv_*.py`, additions to `backend/tests/conftest.py` | L-API | `briefs/W3-L-CSV-API.md` | review |
-| L-CSV-UI | W3 | G / Hydrogen | `frontend/src/components/{CsvUploadModal.tsx,DatasetOverview/**,HeaderBar.tsx,StatLab/**}`, `frontend/src/App.tsx`, `frontend/src/state/**`, `docs/img/w3-csv-*.png` | L-FE-LAB | `briefs/W3-L-CSV-UI.md` | blocked |
+| L-CSV-UI | W3 | G / Hydrogen | `frontend/src/components/{CsvUploadModal.tsx,DatasetOverview/**,HeaderBar.tsx,StatLab/**}`, `frontend/src/App.tsx`, `frontend/src/state/**`, `docs/img/w3-csv-*.png` | L-FE-LAB | `briefs/W3-L-CSV-UI.md` | review |
 | L-STATS-CP | W3 | C / Sonnet | `backend/app/services/{timeseries,blindspots}.py`, `backend/tests/test_stats_timeseries*.py`, `backend/tests/test_api_story.py` | L-API | `briefs/W3-L-STATS-CP.md` | review |
 | L-TOUR | W3 | G / Hydrogen | `frontend/src/components/GuidedTour.tsx`, `frontend/src/tour/**`, `frontend/src/main.tsx`, `docs/img/w3-tour-*.png` | L-FE-LENS, L-FE-LAB | `briefs/W3-L-TOUR.md` | blocked |
 | L-DOCS | W3 | G / Hydrogen | `README.md`, `docs/methodology.md`, `docs/architecture.md`, `docs/img/readme-*.png` | W2 done | `briefs/W3-L-DOCS.md` | review |
@@ -536,3 +536,32 @@ Paused at the user's request: the Gemini quota is used up. Resume order is below
   - Follow-ups, L-STATS engines: condition regressors and detect separation from fitted probabilities inside `modeling.py`; logit refuses predictors around 1e-6 as "separates"; the distribution text advises median or trimmed mean for a 0/1 column
   - Follow-ups, other: `missing` presets open analyses that do not address missingness; regressions near the size budget take 45–80 s (logit holds the model lock); integers above 2^53 are rounded in cards; CCR #12 (L-CSV-UI) is not implemented
 - Final pass (2026-12-05, after the Gemini review: LGTM on d1e8aff): pin 4e takes `CustomerID`-style names (450eabf); `missing` presets try metrics like `small_n`; ragged files with a quoted first header cell are rejected; a numeric column called `rows` is the time-series metric `rows:mean`; CCRs #13 and #14 deferred to W4; the quasi-separation nit stays with L-STATS. `uv run python -m pytest -q -rs`: 630 passed, none skipped; ruff clean
+
+### L-CSV-UI — 2026-12-04 — Google (WIP, stopped on quota) + Claude / Sonnet 5.5
+- Delivered:
+  - `frontend/src/components/CsvUploadModal.tsx`: drag/drop or picker, `.csv` / non-empty / 50 MB checks, progress, cancel, `upload_invalid`, 413 and network messages; success switches the dataset
+  - `frontend/src/components/DatasetOverview/**`: a card per column (histogram, top values, count over time; charts mount near the viewport), checks with all their evidence and **Investigate in Stat Lab**, View SQL, loading / error / back-to-NovaCart states
+  - `frontend/src/components/HeaderBar.tsx`: Upload button; uploads show only the filters their options list
+  - `frontend/src/components/StatLab/**` (new `vocabulary.ts`): every form driven by `/api/statlab/options/{dataset}`; presets sent through unchanged (pin 4b); uploads show their own column names and plain numbers
+  - `frontend/src/App.tsx`, `state/lens.ts`: NovaCart-only endpoints are not called for uploads; a dataset never shows another's data
+  - `data-testid="regression-forest-plot"` for L-TOUR (change request 11); heading and classes unchanged
+  - `docs/img/w3-csv-{upload-modal,overview-traditional,overview-statistical,statlab-handoff}.png`
+  - The Gemini WIP's structure was kept; its Stat Lab state handling, upload modal and fetch logic were rewritten (it invented preset fields, copied the NovaCart vocabulary, called NovaCart filter options on uploads and faked a progress percentage)
+- Verified:
+  - `npm ci` ok · `npm run lint`: clean · `npm run build`: green · `VITE_USE_MOCKS=1 npm run build`: green
+  - Mocks: upload returns `upload_7f3a9c`; both lenses; all 4 Investigate handoffs; all 4 modules; no console errors or warnings
+  - Live against PR #15's backend (a0d79df): CSVs uploaded through the UI (marketing leads, text-only), plus an orders export; both lenses, View SQL, all 5 checks on the leads file, every module, date-filtered runs, unknown dataset id
+  - NovaCart side by side with `master`'s frontend, before the review fixes: dashboard text identical; all 7 blindspot handoffs and 4 module defaults gave identical result text (apart from the option labels below). The only console errors were the dashboard's 422s after short-range presets, on both (already in the L-POLISH backlog)
+  - `cross-reviewer`: no blockers; its upload-modal bug (dismissing the file picker closed the modal) and nits fixed. `ui-qa`: 1 high (tiles collided at 1024 px) and the frontend medium/low items fixed; fixes re-checked in the browser
+- Measured (live, 1,200-row leads CSV): 5 checks; `Deal Value ($)` skew 6.47, mean 4,200.65 vs median 2,326.09, 37 missing (3.1%); `Lead Source` BH-FDR min p 0.121, min q 0.607; Webinar vs Trade Show runs Mann-Whitney U, p 0.414
+- Deviations from brief / new deps: no new dependencies.
+  - Upload progress is indeterminate: the API client uses `fetch`, which reports no upload bytes
+  - NovaCart hypothesis metric labels and time-series option order now come from the options endpoint (e.g. "Order value (USD)" for "Gross Revenue / AOV"); defaults and results are unchanged. Presets without `alpha` are no longer given one
+  - Layout changes that also touch NovaCart: the regression coefficient and VIF tables stack below 1280 px
+- Open questions / follow-ups:
+  - Change request 12 (group values in Stat Lab options) is pending; until then a categorical grouping offers its top 10 values
+  - Cross-review by the Google provider is still due (the rework is Claude's)
+  - L-CSV-API: a text-only CSV gets `checks: []` although `small_n` should fire (the UI withholds its all-clear and keys the amber bars); on the orders export the `campaign_name` `small_n` preset picks `is_wholesale`, with 0 successes in all 18 campaigns; `missing` presets open analyses that do not address missingness; the `is_wholesale` skew check advises median or trimmed mean for a 0/1 column
+  - L-POLISH: small amber and green text is under 4.5:1 contrast (`theme.ts`); the app shell is not responsive below about 768 px (as on `master`); cancelling an upload cannot undo an ingest the server already started
+  - Re-run the live check once PR #15 merges (its pin 4e change was still due)
+
