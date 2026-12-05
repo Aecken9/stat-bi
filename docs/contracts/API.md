@@ -215,7 +215,8 @@ a. `multiple_comparisons` tests a group only when it and the rest each have ≥ 
    check is not emitted.
 b. A `hypothesis` preset on a continuous metric carries `groups` (two groups with ≥ 30 values each, per Wave 2 pin 4);
    a binary metric's preset has no `groups`. Clients pass preset `params` through unchanged.
-c. A numeric time-series metric on an upload is the **mean** per period; `rows` is the row count per period.
+c. A numeric time-series metric on an upload is the **mean** per period; `rows` is the row count per period. A numeric
+   column that is itself named `rows` is listed as `rows:mean` (more `_` appended if that name is taken).
 d. Regression predictors list categorical columns with 2–50 values only; `small_n` is one check per column.
 e. The `id` role needs an id *name* (pin 1). An all-distinct integer measure (revenue in whole units) stays `numeric`,
    and a name merely ending in the letters "id" (`amount_paid`, `AmountPaid`, `PAID`) does not count. Text-only uploads:
