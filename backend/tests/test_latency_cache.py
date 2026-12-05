@@ -47,6 +47,9 @@ def test_the_same_series_is_computed_once(computations):
     assert [s.date for s in first] == [dt.date(2026, 5, 1)]
     assert second == first and second is not first
     assert len(computations) == 1
+    assert first[0].magnitude == pytest.approx(180.0, abs=5.0)
+    blindspots._shift_cache.clear()
+    assert blindspots.latency_shifts(latency_frame()) == second  # recomputed, same numbers
 
 
 def test_other_data_or_another_window_is_computed_again(computations):

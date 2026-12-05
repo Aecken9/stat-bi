@@ -229,7 +229,7 @@ def _model_fit(result, y: np.ndarray, family: Family) -> RegressionFit:
 def _effect_text(coef: Coef, family: Family, unit: Unit | None = None) -> str:
     if family == "ols" and unit == "usd":
         sign, size = "+" if coef.estimate >= 0 else "-", abs(coef.estimate)
-        return f"{sign}${size:,.2f}" if size >= 0.1 or size == 0 else f"{sign}${size:.2g}"
+        return f"{sign}${size:,.2f}" if round(size, 2) >= 0.1 or size == 0 else f"{sign}${size:.2g}"
     if family == "ols":
         return f"{coef.estimate:+.3g}"
     return f"an odds ratio of {format_number(math.exp(min(coef.estimate, 700)))}"
@@ -239,6 +239,11 @@ def _prose_term(term: str, names: Mapping[str, str]) -> str:
     """A model term as prose says it: the column's name if one is given, plus any `[level]`."""
     column, bracket, level = term.partition("[")
     return names.get(column, column) + bracket + level
+
+
+def _listed(words: Sequence[str]) -> str:
+    """`a`, `a and b`, `a, b and c`."""
+    return " and ".join(filter(None, [", ".join(words[:-1]), words[-1]])) if words else ""
 
 
 def _interpret_models(
@@ -263,7 +268,7 @@ def _interpret_models(
     significant = adjusted.p_value < alpha
     naive_significant = naive.p_value < alpha
     flipped = naive_significant and naive.estimate * adjusted.estimate < 0
-    held = ", ".join(names.get(c, c) for c in controls)
+    held = _listed([names.get(c, c) for c in controls])
     verb = "is" if len(controls) == 1 else "are"
     if not controls:
         headline = f"No usable controls: the {term} effect on {outcome} is unadjusted"
@@ -295,13 +300,15 @@ def _interpret_models(
         other = _prose_term(strongest.term, names)
         headline = f"{other} is associated with {outcome} after controls; {term} is not"
         action = "Look at each predictor term separately before acting."
+    if names:  # NovaCart's words may open a sentence; an upload's column names keep their case
+        headline = headline[:1].upper() + headline[1:]
     takeaway = (
         f"Unadjusted, {term} shows {_effect_text(naive, family, unit)} "
         f"({format_p(naive.p_value)}). "
     )
     if controls:
         takeaway += (
-            f"Holding {held} equal it shows {_effect_text(adjusted, family, unit)} "
+            f"Holding {held} equal, it shows {_effect_text(adjusted, family, unit)} "
             f"({format_p(adjusted.p_value)})."
         )
     else:
@@ -850,7 +857,8 @@ def eb_beta_binomial_shrink(
     headline = (
         "No group is distinguishable from the average after multiple-testing correction"
         if fdr.n_rejected == 0
-        else f"{fdr.n_rejected} of {k.size} groups differ from the average after correction"
+        else f"{fdr.n_rejected} of {k.size} groups "
+        f"{'differs' if fdr.n_rejected == 1 else 'differ'} from the average after correction"
     )
     capped = a + b >= 0.999 * PRIOR_STRENGTH_BOUNDS[1]
     strength_note = f"Prior strength is equivalent to {a + b:,.0f} trials" + (

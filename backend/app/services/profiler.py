@@ -903,7 +903,8 @@ def _multiple_comparison_checks(inputs: CheckInputs) -> list[OverviewCheck]:
         standout = min(names, key=lambda n: p_values[n])
         min_p, min_q = p_values[standout], min(q for q in adjusted.q_values if q is not None)
         if significant:
-            title = f"{significant} of {tested} {column.name} groups differ in {metric}"
+            verb = "differs" if significant == 1 else "differ"
+            title = f"{significant} of {tested} {column.name} groups {verb} in {metric}"
             outcome = f"{significant} remain significant (min q = {min_q:.2g})"
         else:
             scope = f"once {tested} are tested" if skipped else f"once all {tested} are tested"

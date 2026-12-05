@@ -4,7 +4,9 @@ import re
 
 import pytest
 
+from app.schemas import Coef
 from app.services.interpret import format_change, format_number
+from app.services.modeling import _effect_text, _listed
 
 NOVACART = {"dataset": "novacart"}
 
@@ -94,3 +96,27 @@ def test_regression_prose_names_novacart_columns_in_words(api_client):
     assert "_" not in executive["headline"] + executive["takeaway"]
     # The formula keeps the column names, so it can be matched to the SQL.
     assert interpretation["details"]["test"] == "OLS: net_margin ~ promo + tenure_days"
+
+
+@pytest.mark.parametrize(
+    "estimate, text",
+    [
+        (-41.4132, "-$41.41"),
+        (6.4657, "+$6.47"),
+        (1234.5, "+$1,234.50"),
+        (0.0999999, "+$0.10"),
+        (-0.0021, "-$0.0021"),
+        (0.0, "+$0.00"),
+    ],
+)
+def test_a_dollar_effect_keeps_its_sign_and_size(estimate, text):
+    coef = Coef(term="promo", estimate=estimate, ci_low=estimate, ci_high=estimate, p_value=0.5)
+    assert _effect_text(coef, "ols", "usd") == text
+
+
+@pytest.mark.parametrize(
+    "words, text",
+    [([], ""), (["a"], "a"), (["a", "b"], "a and b"), (["a", "b", "c"], "a, b and c")],
+)
+def test_controls_are_listed_in_words(words, text):
+    assert _listed(words) == text
