@@ -75,6 +75,24 @@ function defaultForm(options: StatLabOptionsResponse) {
   };
 }
 
+/** A coefficient too small for the table's decimals keeps two significant digits. */
+function formatCoef(value: number, decimals: number, signed = false): string {
+  if (value === 0 || !(Math.abs(value) < 0.5 * 10 ** -decimals)) {
+    return formatNum(value, decimals, signed);
+  }
+  return `${signed && value > 0 ? '+' : ''}${value.toPrecision(2)}`;
+}
+
+function residualCaption(family: string, breuschPaganP: number | null | undefined): string {
+  if (family === 'logit') {
+    return 'A logistic fit leaves one band of residuals per outcome value; the spread is not a variance check.';
+  }
+  if (!isFiniteNumber(breuschPaganP)) return 'Residuals of the adjusted model against its fitted values.';
+  return breuschPaganP < 0.05
+    ? 'Breusch–Pagan finds unequal variance; the notes name the error estimator used.'
+    : 'Breusch–Pagan finds no clear sign of unequal variance.';
+}
+
 export function RegressionModule({
   filters,
   options,
@@ -368,6 +386,8 @@ export function RegressionModule({
         ticktext: tickLabels,
         showgrid: true,
         griddash: 'dot',
+        // Row 0 is a term, not a zero: no solid axis line through its interval.
+        zeroline: false,
       },
       shapes: [
         {
@@ -384,6 +404,9 @@ export function RegressionModule({
     const heightPx = Math.max(240, Math.min(440, visibleRows.length * 46 + 90));
     return { data, layout, heightPx, count: visibleRows.length };
   }, [mergedTerms, includeIntercept, runFamily]);
+
+  // The tier chart explains the promo effect, so only a model of that effect shows it.
+  const showPromoShare = Boolean(response?.naive.some((c) => c.term === 'promo'));
 
   const residualPlot = useMemo(() => {
     const res = charts.residuals;
@@ -767,7 +790,7 @@ export function RegressionModule({
           {/* Residual Plot + optional Confounder Breakdown */}
           <div
             className={`grid grid-cols-1 gap-4 ${
-              promoSharePlot ? 'lg:grid-cols-2' : ''
+              showPromoShare ? 'lg:grid-cols-2' : ''
             }`}
           >
             <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
@@ -775,9 +798,10 @@ export function RegressionModule({
                 Residuals vs. Fitted Values
               </h4>
               <p className="mt-0.5 text-xs text-ink-muted">
-                {isNovaCart(dataset)
-                  ? 'Fan-shaped spread indicates heteroscedasticity (robust HC3 errors applied).'
-                  : 'Fan-shaped spread indicates heteroscedasticity; the notes name the error estimator used.'}
+                {residualCaption(
+                  runFamily,
+                  response.interpretation.details.statistics?.breusch_pagan_p,
+                )}
               </p>
               <div className="mt-2">
                 {residualPlot ? (
@@ -794,13 +818,13 @@ export function RegressionModule({
               </div>
             </div>
 
-            {promoSharePlot && (
+            {showPromoShare && promoSharePlot && (
               <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
                   Selection Bias Check · Promo Share by Tier
                 </h4>
                 <p className="mt-0.5 text-xs text-ink-muted">
-                  Unequal promo adoption across customer tiers drives the naive bias.
+                  How often each tier uses the code; unequal use is mixed into the raw comparison.
                 </p>
                 <div className="mt-2">
                   <ChartFrame
@@ -843,11 +867,11 @@ export function RegressionModule({
                         {row.naive ? (
                           <span>
                             <span className="font-medium text-ink">
-                              {formatNum(row.naive.estimate, 3, true)}
+                              {formatCoef(row.naive.estimate, 3, true)}
                             </span>{' '}
                             <span className="text-[11px] text-ink-muted">
                               {formatInterval(row.naive.ci_low, row.naive.ci_high, (v) =>
-                                v.toFixed(2),
+                                formatCoef(v, 2),
                               )}
                             </span>
                           </span>
@@ -859,13 +883,13 @@ export function RegressionModule({
                         {row.adjusted ? (
                           <span>
                             <span className="font-semibold text-ink">
-                              {formatNum(row.adjusted.estimate, 3, true)}
+                              {formatCoef(row.adjusted.estimate, 3, true)}
                             </span>{' '}
                             <span className="text-[11px] text-ink-muted">
                               {formatInterval(
                                 row.adjusted.ci_low,
                                 row.adjusted.ci_high,
-                                (v) => v.toFixed(2),
+                                (v) => formatCoef(v, 2),
                               )}
                             </span>
                           </span>

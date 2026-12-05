@@ -222,6 +222,20 @@ export function buildTrendLensChart(
       : '<b>%{x}</b><br>Conversion: %{y:.2f}%<br>Orders: %{customdata[0]}<br>Revenue: %{customdata[1]}<extra></extra>',
   });
 
+  // One period makes no ribbon: draw its interval on the point instead.
+  const only = points.length === 1 ? ciByPeriod.get(points[0].period) : undefined;
+  if (only) {
+    Object.assign(traces[traces.length - 1], {
+      error_y: {
+        type: 'data',
+        symmetric: false,
+        array: [Math.max(0, only.ci_high - conversion[0])],
+        arrayminus: [Math.max(0, conversion[0] - only.ci_low)],
+        color: theme.colors.chartPalette[0],
+      },
+    });
+  }
+
   const shapes: Partial<Shape>[] = [];
   const annotations: Partial<Annotation>[] = [];
 

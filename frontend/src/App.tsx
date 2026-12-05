@@ -103,6 +103,7 @@ export default function App() {
   const lens = useDashboardStore((s) => s.lens);
   const filters = useDashboardStore((s) => s.filters);
   const statLabPreset = useDashboardStore((s) => s.statLabPreset);
+  const statLabSession = useDashboardStore((s) => s.statLabSession);
   // What the dashboard shows: during a Stat Lab handoff, still the user's own filters.
   const dashboardFilters = useDashboardStore((s) => s.returnFilters ?? s.filters);
   const setActiveNav = useDashboardStore((s) => s.setActiveNav);
@@ -462,8 +463,12 @@ export default function App() {
         {/* Audit SQL quick action & Data source status */}
         <div className="space-y-2 border-t border-border p-2 xl:space-y-2.5 xl:p-4">
           {!isUploadDataset && audit.error ? (
-            <div className="rounded-md border border-warning/30 bg-warning-subtle px-3 py-2 text-[11px] font-medium text-warning">
-              Audit unavailable
+            <div
+              title="Audit unavailable"
+              className="rounded-md border border-warning/30 bg-warning-subtle px-1 py-2 text-center text-[10px] font-medium text-warning xl:px-3 xl:text-left xl:text-[11px]"
+            >
+              <span className="xl:hidden">No audit</span>
+              <span className="hidden xl:inline">Audit unavailable</span>
             </div>
           ) : (
             <button
@@ -578,6 +583,7 @@ export default function App() {
               className="mx-auto min-w-0 max-w-[1440px]"
             >
               <StatLabWorkbench
+                key={statLabSession}
                 preset={statLabPreset}
                 filters={filters}
                 datasetName={datasetLabel(filters.dataset, datasets)}

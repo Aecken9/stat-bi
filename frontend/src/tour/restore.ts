@@ -4,9 +4,9 @@ import { serializeStateToSearch, syncStateToUrl, useDashboardStore } from '../st
 type Store = ReturnType<typeof useDashboardStore.getState>;
 type View = Pick<Store, 'lens' | 'filters' | 'activeNav' | 'statLabPreset' | 'returnFilters'>;
 
-const SCROLL_WAIT_MS = 2000;
+const RENDER_WAIT_MS = 2000;
 
-let saved: { view: View; scrollY: number } | null = null;
+let saved: { view: View; scrollY: number; labTab: string | null } | null = null;
 let tourCohort: string | null = null;
 const undos: (() => void)[] = [];
 
@@ -22,6 +22,10 @@ export function saveUserView(): void {
   saved = {
     view: { lens, filters, activeNav, statLabPreset, returnFilters },
     scrollY: window.scrollY,
+    labTab:
+      document.querySelector('[data-testid^="statlab-tab-"][aria-selected="true"]')?.getAttribute(
+        'data-testid',
+      ) ?? null,
   };
 }
 
@@ -41,9 +45,20 @@ export function forgetUserView(): void {
   undos.length = 0;
 }
 
+/** Reopen the module the user had, once the Stat Lab has rendered. */
+function openWhenShown(testId: string): void {
+  const until = Date.now() + RENDER_WAIT_MS;
+  const attempt = () => {
+    const tab = document.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+    if (tab) tab.click();
+    else if (Date.now() < until) requestAnimationFrame(attempt);
+  };
+  requestAnimationFrame(attempt);
+}
+
 /** Scroll once the restored page is tall enough again, or give up and go as far as it can. */
 function scrollWhenTall(top: number): void {
-  const until = Date.now() + SCROLL_WAIT_MS;
+  const until = Date.now() + RENDER_WAIT_MS;
   const attempt = () => {
     const reachable = document.documentElement.scrollHeight - window.innerHeight >= top;
     if (reachable || Date.now() > until) window.scrollTo({ top, behavior: 'instant' });
@@ -63,7 +78,9 @@ export function restoreUserView({ scroll }: { scroll: boolean }): void {
   forgetUserView();
   if (!before || cohortKey(useDashboardStore.getState()) !== cohort) return;
   for (const undo of pending) undo();
-  useDashboardStore.setState(before.view);
+  // A fresh Stat Lab: the models the tour fitted are not of the user's cohort.
+  useDashboardStore.setState((s) => ({ ...before.view, statLabSession: s.statLabSession + 1 }));
   syncStateToUrl(useDashboardStore.getState(), 'replace');
+  if (before.view.activeNav === 'statlab' && before.labTab) openWhenShown(before.labTab);
   if (scroll) scrollWhenTall(before.scrollY);
 }

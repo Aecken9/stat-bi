@@ -25,6 +25,8 @@ export interface DashboardStoreState {
    * filter by hand makes the new filters the user's own.
    */
   returnFilters: Filters | null;
+  /** Bumped to start the Stat Lab afresh, dropping results that belong to another cohort. */
+  statLabSession: number;
 
   setLens: (lens: Lens) => void;
   toggleLens: () => void;
@@ -121,6 +123,7 @@ function editFilters(state: DashboardStoreState, next: Filters): Partial<SyncedS
 
 export const useDashboardStore = create<DashboardStoreState>((set) => ({
   ...getInitialState(),
+  statLabSession: 0,
 
   setLens: (lens) => set((state) => commit(state, { lens })),
 

@@ -470,6 +470,9 @@ export function DistributionModule({
       : null;
   const isHeavilySkewed =
     response !== null && Math.abs(response.summary.skew) > 2;
+  // The captions speak of a right tail, and of NovaCart's whales, only when the result has one.
+  const rightTailed = isHeavilySkewed && (response?.summary.skew ?? 0) > 0;
+  const whales = novaCart && rightTailed && runMetric !== 'checkout_latency_ms';
   const topOutliers = response ? response.outliers.slice(0, 10) : [];
 
   return (
@@ -628,7 +631,7 @@ export function DistributionModule({
                         : ''}
                     </td>
                     <td className="px-4 py-2.5 text-ink-secondary">
-                      {novaCart
+                      {whales
                         ? 'Sensitive to extreme right-tail whales'
                         : 'Sensitive to extreme values'}
                     </td>
@@ -662,7 +665,7 @@ export function DistributionModule({
                       Baseline
                     </td>
                     <td className="px-4 py-2.5 text-ink-secondary">
-                      {novaCart
+                      {whales
                         ? 'Typical observation unaffected by whales'
                         : 'Typical observation, unaffected by extremes'}
                     </td>
@@ -802,7 +805,7 @@ export function DistributionModule({
                 Normal Q-Q Diagnostic Plot
               </h4>
               <p className="mt-0.5 text-xs text-ink-muted">
-                {novaCart
+                {rightTailed
                   ? 'Upward bend above the dashed line reveals a heavy right tail.'
                   : 'Points bending away from the dashed line mark tails heavier or lighter than normal.'}
               </p>
@@ -829,7 +832,7 @@ export function DistributionModule({
                 Trim Sensitivity Curve (0% to 5% Each Tail)
               </h4>
               <p className="mt-0.5 text-xs text-ink-muted">
-                {novaCart
+                {whales
                   ? 'A steep drop between 0% and 1% trim confirms that a small cluster of whales inflates the headline mean.'
                   : 'A steep change between 0% and 1% trim means a few extreme values move the mean.'}
               </p>

@@ -873,9 +873,11 @@ export function DashboardGrid({
           onRetry={onRetry}
           title="Monthly Performance Trend"
           subtitle={
-            isStatistical && trendOverlay
-              ? 'Conversion rate (%) with 95% CI ribbon & structural changepoints'
-              : 'Conversion rate (%) overlaid on monthly session volume'
+            !isStatistical || !trendOverlay
+              ? 'Conversion rate (%) overlaid on monthly session volume'
+              : trendData.points.length < 2
+                ? 'Conversion rate (%) with its 95% CI; one period shows no trend or changepoint'
+                : 'Conversion rate (%) with 95% CI ribbon & structural changepoints'
           }
           lensBanner={<TrendLensBanner overlay={trendOverlay} />}
           hasLensOverlay={trendOverlay !== null}
