@@ -77,9 +77,17 @@ function Summary({ audit, onLeave }: { audit: TourAudit; onLeave: () => void }) 
     onLeave();
     useDashboardStore.getState().openStatLabWithPreset(presetFrom(audit, 'changepoint'));
   };
-  const openData = () => {
+  // The upload modal's state lives in App; the header button is its way in.
+  const openUpload = () => {
+    const upload = document.querySelector<HTMLButtonElement>('[data-testid="upload-csv-button"]');
     onLeave();
-    useDashboardStore.getState().setActiveNav('data');
+    if (!upload) {
+      useDashboardStore.getState().setActiveNav('data');
+      return;
+    }
+    // Focus first, so that closing the modal returns focus to the header button.
+    upload.focus({ preventScroll: true });
+    upload.click();
   };
 
   return (
@@ -101,16 +109,16 @@ function Summary({ audit, onLeave }: { audit: TourAudit; onLeave: () => void }) 
       <div className="flex flex-col items-start gap-1.5 rounded-md border border-border bg-surface-subtle p-2.5">
         <p className="text-xs leading-snug text-ink-secondary">
           <strong className="text-ink">Bring your own CSV. </strong>
-          Upload a file from the Data tab to have it profiled and checked with the same
-          statistical methods, then explore it in the Stat Lab.
+          Upload a file to have it profiled and checked with the same statistical methods,
+          then explore it in the Stat Lab.
         </p>
         <button
           type="button"
           data-testid="tour-summary-csv"
-          onClick={openData}
+          onClick={openUpload}
           className={`mt-auto ${LINK_BUTTON}`}
         >
-          Open the Data tab →
+          Upload a CSV →
         </button>
       </div>
     </div>
