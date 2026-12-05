@@ -207,7 +207,8 @@ export function HeaderBar({
     setDraftFrom(effectiveDateFrom);
     setDraftTo(effectiveDateTo);
     setDateRangeError(null);
-  }, [effectiveDateFrom, effectiveDateTo]);
+    // The dataset too: two uploads can both have empty effective dates.
+  }, [filters.dataset, effectiveDateFrom, effectiveDateTo]);
 
   const activeDataset = datasets.find((d) => d.id === filters.dataset);
   const isUploadDataset = filters.dataset !== DEFAULT_DATASET;
@@ -219,6 +220,7 @@ export function HeaderBar({
   const hasUnknownDataset =
     datasets.length > 0 && !activeDataset && filters.dataset.length > 0;
 
+  const hasOwnOptions = statLabOptions?.dataset === filters.dataset;
   const allowedFilters = useMemo<Set<AllowedFilter>>(() => {
     if (statLabOptions && statLabOptions.dataset === filters.dataset) {
       return new Set(statLabOptions.filters);
@@ -232,7 +234,8 @@ export function HeaderBar({
         'tiers',
       ]);
     }
-    return new Set<AllowedFilter>(['date']);
+    // Which filters fit an upload is unknown until its options arrive.
+    return new Set<AllowedFilter>();
   }, [statLabOptions, filters.dataset, isUploadDataset]);
 
   const activeFilterCount = useMemo(() => {
@@ -583,7 +586,7 @@ export function HeaderBar({
               />
             )}
 
-            {allowedFilters.size === 0 && (
+            {hasOwnOptions && allowedFilters.size === 0 && (
               <span className="text-xs text-ink-muted">
                 No global date or segment filters apply to this CSV
               </span>

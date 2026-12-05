@@ -564,4 +564,4 @@ Paused at the user's request: the Gemini quota is used up. Resume order is below
   - L-CSV-API: a text-only CSV gets `checks: []` although `small_n` should fire (the UI withholds its all-clear and keys the amber bars); on the orders export the `campaign_name` `small_n` preset picks `is_wholesale`, with 0 successes in all 18 campaigns; `missing` presets open analyses that do not address missingness; the `is_wholesale` skew check advises median or trimmed mean for a 0/1 column
   - L-POLISH: small amber and green text is under 4.5:1 contrast (`theme.ts`); the app shell is not responsive below about 768 px (as on `master`); cancelling an upload cannot undo an ingest the server already started
   - Re-run the live check once PR #15 merges (its pin 4e change was still due)
-
+- Fix pass (2026-12-05, Claude / Sonnet 5.5; Gemini review of PR #18: LGTM, 3 NIT, all fixed): date drafts reset on a dataset switch, the Stat Lab options error is keyed by dataset, and an upload shows no header filters until its options arrive. `npm run lint`, `npm run build` and the mock build pass; not re-checked in a browser; not rebased (waits for PR #15)

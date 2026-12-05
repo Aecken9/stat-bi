@@ -138,8 +138,10 @@ export default function App() {
 
   const [statLabOptionsData, setStatLabOptionsData] =
     useState<StatLabOptionsResponse | null>(null);
-  const [statLabOptionsError, setStatLabOptionsError] =
-    useState<ModuleErrorState | null>(null);
+  const [statLabOptionsFailure, setStatLabOptionsFailure] = useState<{
+    dataset: string;
+    error: ModuleErrorState;
+  } | null>(null);
   const [statLabOptionsRetrySeq, setStatLabOptionsRetrySeq] = useState<number>(0);
 
   const [uploadModalOpen, setUploadModalOpen] = useState<boolean>(false);
@@ -157,6 +159,10 @@ export default function App() {
   const filterOptions = isUploadDataset ? null : filterOptionsData;
   const statLabOptions =
     statLabOptionsData?.dataset === filters.dataset ? statLabOptionsData : null;
+  const statLabOptionsError =
+    statLabOptionsFailure?.dataset === filters.dataset
+      ? statLabOptionsFailure.error
+      : null;
   const overview =
     isUploadDataset && overviewData?.dataset_id === filters.dataset
       ? overviewData
@@ -260,7 +266,7 @@ export default function App() {
   // Fetch the Stat Lab vocabulary of the active dataset.
   useEffect(() => {
     const controller = new AbortController();
-    setStatLabOptionsError(null);
+    setStatLabOptionsFailure(null);
 
     get<StatLabOptionsResponse>(
       `/api/statlab/options/${encodeURIComponent(filters.dataset)}`,
@@ -272,7 +278,7 @@ export default function App() {
       .catch((err: unknown) => {
         if (isAbortError(err)) return;
         setStatLabOptionsData(null);
-        setStatLabOptionsError(toModuleError(err));
+        setStatLabOptionsFailure({ dataset: filters.dataset, error: toModuleError(err) });
       });
 
     return () => controller.abort();
