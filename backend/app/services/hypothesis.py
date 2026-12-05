@@ -598,6 +598,11 @@ def _assumptions(
     return checks
 
 
+def _group_words(name: str) -> str:
+    """A group called `none` reads as a missing word unless it is quoted as a group."""
+    return f'the "{name}" group' if name.lower() == "none" else name
+
+
 def _interpret_comparison(
     *,
     test: TestName,
@@ -617,7 +622,7 @@ def _interpret_comparison(
     assumptions: list[Assumption],
     unit: Unit | None,
 ) -> Interpretation:
-    a_name, b_name = names
+    a_name, b_name = (_group_words(name) for name in names)
     small = min(group.n for group in groups) < SMALL_N
     interval = ""
     if ci[0] != ci[1]:
@@ -671,8 +676,8 @@ def _interpret_comparison(
     if small:
         action += f" At least one group has fewer than {SMALL_N} observations: treat with caution."
     return build_interpretation(
-        headline=headline,
-        takeaway=takeaway,
+        headline=headline[:1].upper() + headline[1:] if headline.startswith("the ") else headline,
+        takeaway=takeaway[:1].upper() + takeaway[1:] if takeaway.startswith("the ") else takeaway,
         action=action,
         test=label,
         statistics=statistics,

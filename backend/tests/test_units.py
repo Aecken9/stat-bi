@@ -5,6 +5,8 @@ import re
 import pytest
 
 from app.schemas import Coef
+from app.services.distributions import describe
+from app.services.hypothesis import _group_words
 from app.services.interpret import format_change, format_number
 from app.services.modeling import _effect_text, _listed
 
@@ -120,3 +122,16 @@ def test_a_dollar_effect_keeps_its_sign_and_size(estimate, text):
 )
 def test_controls_are_listed_in_words(words, text):
     assert _listed(words) == text
+
+
+def test_a_flag_column_is_read_as_a_rate():
+    executive = describe([1.0] * 62 + [0.0] * 338, 0).interpretation.executive
+    assert executive.headline == "15.5% of values are 1 (62 of 400)"
+    assert "trimmed mean" not in executive.takeaway
+
+
+@pytest.mark.parametrize(
+    "name, words", [("none", 'the "none" group'), ("SAVE20", "SAVE20"), ("Nonesuch", "Nonesuch")]
+)
+def test_a_group_called_none_is_named_as_a_group(name, words):
+    assert _group_words(name) == words

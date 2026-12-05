@@ -318,7 +318,8 @@ def _interpret_models(
             f"{_prose_term(c.term, names)} {_effect_text(c, family, unit)} ({format_p(c.p_value)})"
             for c in others[:4]
         )
-        takeaway += f" Other predictor terms in the adjusted model: {listed}."
+        model = "adjusted model" if controls else "model"
+        takeaway += f" Other predictor terms in the {model}: {listed}."
     name = "OLS" if family == "ols" else "Logistic regression"
     return build_interpretation(
         headline=headline,
@@ -867,7 +868,7 @@ def eb_beta_binomial_shrink(
     interpretation = build_interpretation(
         headline=headline,
         takeaway=(
-            f"{top.label} tops the raw ranking at {top.raw_pct:.1f}% from {top.trials} trials. "
+            f"{top.label} tops the raw ranking at {top.raw_pct:.1f}% from {top.trials:,} trials. "
             f"After shrinkage it is {top.shrunk_pct:.1f}%, rank {top.shrunk_rank} of {k.size} "
             f"(pooled rate {100 * pooled:.1f}%)."
         ),

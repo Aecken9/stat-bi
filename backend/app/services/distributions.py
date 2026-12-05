@@ -111,9 +111,14 @@ def describe(x: Sequence[float], trim_pct: float = 5.0, *, unit: Unit | None = N
     q1, q3 = (float(v) for v in np.percentile(values, [25, 75]))
     sd = float(values.std(ddof=1))
     skewed = abs(summary.skew) > SKEWED
+    flag = not constant and bool(np.isin(values, (0.0, 1.0)).all())
     if constant:
         headline = "Every observation has the same value"
         action = "Check the metric and filters; there is no spread to analyse."
+    elif flag:
+        ones = int(values.sum())
+        headline = f"{100 * summary.mean:.1f}% of values are 1 ({ones:,} of {summary.n:,})"
+        action = "Report that rate with its counts; a median or trimmed mean says little about 0/1."
     elif skewed:
         if math.isclose(summary.mean, summary.median, rel_tol=1e-9, abs_tol=1e-9 * sd):
             headline = "The distribution is strongly skewed, though mean and median agree"
@@ -128,12 +133,16 @@ def describe(x: Sequence[float], trim_pct: float = 5.0, *, unit: Unit | None = N
         headline = "The mean is a fair summary of a typical value"
         action = "The mean can be reported as is."
     n_missing = len(x) - values.size
+    trimmed = (
+        f", {trim_pct:g}% trimmed mean {format_number(summary.trimmed_mean, unit)}"
+        if trim_pct > 0
+        else ""
+    )
     interpretation = build_interpretation(
         headline=headline,
         takeaway=(
             f"Mean {format_number(summary.mean, unit)}, "
-            f"median {format_number(summary.median, unit)}, "
-            f"{trim_pct:g}% trimmed mean {format_number(summary.trimmed_mean, unit)} over "
+            f"median {format_number(summary.median, unit)}{trimmed} over "
             f"{summary.n:,} observations."
         ),
         action=action,
