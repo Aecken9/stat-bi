@@ -1259,7 +1259,7 @@ export function buildAovLensChart(
         traces: [],
         layout: {},
         summaryNote: null,
-        subtitle: 'Mean customer lifetime value by promo segment',
+        subtitle: 'Bars: lifetime revenue per customer (LTV), by promo segment',
         hasDistributionOverlay: false,
         hasPromoOverlay: false,
       };
@@ -1388,7 +1388,8 @@ export function buildAovLensChart(
       layout: {
         xaxis: {
           title: { text: 'Promo Effect on Net Margin ($ / order)' },
-          tickprefix: '$',
+          // `tickformat`, not `tickprefix`: a negative tick reads −$40, not $−40.
+          tickformat: '$,.0f',
           range: [Math.floor(minX - 18), Math.ceil(maxX + 10)],
           showgrid: true,
           griddash: 'dot',
@@ -1404,7 +1405,7 @@ export function buildAovLensChart(
         annotations,
       },
       summaryNote: `Naive ${formatSignedUsd(naive.diff)} → Adjusted ${formatSignedUsd(adjusted.estimate)}`,
-      subtitle: 'Promo net-margin effect: naive difference vs. adjusted OLS',
+      subtitle: 'Promo effect on net margin per order: raw difference vs. adjusted (OLS)',
       hasDistributionOverlay: false,
       hasPromoOverlay: true,
     };
@@ -1525,34 +1526,7 @@ export function buildAovLensChart(
     }
   }
 
-  // Place Mean callout pills diagonally above each violin belly with staggered offsets
-  // so they never overlap the violin body or each other on narrow viewports.
-  const annotations: Partial<Annotation>[] = summaries.map((s, idx) => {
-    const placeLeft = summaries.length >= 2 && idx === summaries.length - 1;
-    return {
-      xref: 'x',
-      yref: 'y',
-      x: s.period,
-      y: useLogScale ? Math.log10(s.active.mean) : s.active.mean,
-      xanchor: placeLeft ? 'right' : 'left',
-      showarrow: true,
-      arrowhead: 0,
-      arrowwidth: 1,
-      arrowcolor: hexToRgba(theme.colors.accent, 0.55),
-      ax: placeLeft ? -14 : 14,
-      ay: placeLeft ? -26 : -50,
-      bgcolor: hexToRgba(theme.colors.surface, 0.96),
-      bordercolor: hexToRgba(theme.colors.accent, 0.4),
-      borderwidth: 1,
-      borderpad: 2,
-      font: {
-        family: theme.typography.fontSans,
-        size: 10,
-        color: theme.colors.accentText,
-      },
-      text: `Mean $${s.active.mean.toFixed(2)}`,
-    };
-  });
+  const annotations: Partial<Annotation>[] = [];
 
   if (useLogScale && wholesaleY.length > 0) {
     const maxW = arrayMax(wholesaleY, 0);
@@ -1577,7 +1551,10 @@ export function buildAovLensChart(
         size: 10,
         color: theme.colors.critical,
       },
-      text: `${wholesaleY.length} wholesale ($${(minW / 1000).toFixed(1)}k–$${(maxW / 1000).toFixed(1)}k)`,
+      text:
+        wholesaleY.length === 1
+          ? `1 wholesale order ($${(maxW / 1000).toFixed(1)}k)`
+          : `${wholesaleY.length} wholesale ($${(minW / 1000).toFixed(1)}k–$${(maxW / 1000).toFixed(1)}k)`,
     });
   }
 
@@ -1599,7 +1576,7 @@ export function buildAovLensChart(
     datarevision: excludeTop1Pct ? 'trim' : 'full',
     yaxis: useLogScale
       ? {
-          title: { text: 'Order Value ($, log scale)' },
+          title: { text: 'Order Value ($, log scale)', standoff: 12 },
           type: 'log',
           tickmode: 'array',
           tickvals: logTicks.tickvals,
@@ -1615,11 +1592,15 @@ export function buildAovLensChart(
           showgrid: true,
           griddash: 'dot',
         },
+    // Each quarter's mean sits under its violin: floating labels collided in small cohorts.
     xaxis: {
       showgrid: false,
+      tickmode: 'array',
+      tickvals: summaries.map((q) => q.period),
+      ticktext: summaries.map((q) => `${q.period}<br><b>Mean $${q.active.mean.toFixed(2)}</b>`),
     },
     violinmode: 'overlay',
-    margin: { l: 58, r: 24, t: 30, b: 36, pad: 4 },
+    margin: { l: 58, r: 24, t: 30, b: 52, pad: 4 },
     showlegend: true,
     annotations,
   };
@@ -1629,7 +1610,7 @@ export function buildAovLensChart(
     layout,
     summaryNote,
     subtitle: excludeTop1Pct
-      ? 'Order value distributions (top 1% outliers excluded client-side)'
+      ? 'Order value distributions with the top 1% of orders excluded'
       : 'Order value violin & box distributions with wholesale outliers marked',
     hasDistributionOverlay: true,
     hasPromoOverlay: false,

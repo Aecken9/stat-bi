@@ -124,17 +124,6 @@ function buildBootstrapHistogram(
     },
   ];
 
-  const annotations: NonNullable<Layout['annotations']> = [
-    {
-      x: 0,
-      y: 1.07,
-      yref: 'paper',
-      text: 'Null (0)',
-      showarrow: false,
-      font: { size: 10, color: theme.colors.textMuted },
-    },
-  ];
-
   if (isFiniteNumber(ciLow) && isFiniteNumber(ciHigh)) {
     shapes.push({
       type: 'rect',
@@ -180,17 +169,6 @@ function buildBootstrapHistogram(
       yref: 'paper',
       line: { color: theme.colors.accentHover, width: 2.25 },
     });
-    annotations.push({
-      x: observedDiff,
-      y: 0.94,
-      yref: 'paper',
-      text: `Observed (${observedDiff >= 0 ? '+' : ''}${observedDiff.toFixed(2)})`,
-      showarrow: false,
-      xanchor: observedDiff < 0 ? 'right' : 'left',
-      xshift: observedDiff < 0 ? -6 : 6,
-      font: { size: 10, color: theme.colors.accentText },
-      bgcolor: theme.colors.surface,
-    });
   }
 
   return {
@@ -198,13 +176,53 @@ function buildBootstrapHistogram(
     layout: {
       bargap: 0.04,
       showlegend: false,
-      margin: { l: 48, r: 16, t: 32, b: 44 },
+      margin: { l: 48, r: 16, t: 10, b: 44 },
       xaxis: { title: { text: xAxisTitle } },
       yaxis: { title: { text: 'Bootstrap count' }, rangemode: 'tozero' },
       shapes,
-      annotations,
     },
   };
+}
+
+/** Names the bootstrap chart's lines outside the plot, where no label can cover a bar. */
+function BootstrapLegend({
+  observed,
+  hasInterval,
+  ciLevel,
+}: {
+  observed: string | null;
+  hasInterval: boolean;
+  ciLevel: string;
+}) {
+  return (
+    <div
+      data-testid="bootstrap-legend"
+      className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] tabular-nums text-ink-secondary"
+    >
+      {observed !== null && (
+        <span className="inline-flex items-center gap-1.5 font-medium text-accent-ink">
+          <span aria-hidden="true" className="inline-block w-3.5 border-t-2 border-accent-hover" />
+          Observed {observed}
+        </span>
+      )}
+      <span className="inline-flex items-center gap-1.5">
+        <span
+          aria-hidden="true"
+          className="inline-block w-3.5 border-t-2 border-dashed border-ink-muted"
+        />
+        Null (0)
+      </span>
+      {hasInterval && (
+        <span className="inline-flex items-center gap-1.5">
+          <span
+            aria-hidden="true"
+            className="inline-block h-2.5 w-3.5 border-x border-dotted border-accent bg-accent-subtle"
+          />
+          {ciLevel} CI
+        </span>
+      )}
+    </div>
+  );
 }
 
 function BinaryResultView({
@@ -357,6 +375,11 @@ function BinaryResultView({
           <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
             Bootstrap Difference Distribution
           </h4>
+          <BootstrapLegend
+            observed={isFiniteNumber(result.diff_pp) ? formatPp(result.diff_pp) : null}
+            hasInterval={isFiniteNumber(result.ci_low) && isFiniteNumber(result.ci_high)}
+            ciLevel={ciLevel}
+          />
           <div className="mt-2">
             {bootstrapPlot ? (
               <ChartFrame
@@ -617,6 +640,13 @@ function ContinuousResultView({
           <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
             Bootstrap Difference Distribution
           </h4>
+          <BootstrapLegend
+            observed={
+              isFiniteNumber(result.diff) ? formatMetricValue(result.diff, unit, true) : null
+            }
+            hasInterval={isFiniteNumber(result.ci_low) && isFiniteNumber(result.ci_high)}
+            ciLevel={ciLevel}
+          />
           <div className="mt-2">
             {bootstrapPlot ? (
               <ChartFrame

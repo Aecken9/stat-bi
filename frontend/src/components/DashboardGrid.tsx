@@ -341,7 +341,7 @@ function buildTraditionalAovChart(
     );
     const summaryNote =
       marginRows.length > 0
-        ? `Margin: ${marginRows
+        ? `Net margin per order: ${marginRows
             .map((row) => `${row.group} $${row.mean_net_margin.toFixed(2)}`)
             .join(' vs. ')}`
         : null;
@@ -358,7 +358,7 @@ function buildTraditionalAovChart(
         showlegend: false,
       },
       summaryNote,
-      subtitle: 'Mean customer lifetime value by promo segment',
+      subtitle: 'Bars: lifetime revenue per customer (LTV), by promo segment',
     };
   }
 

@@ -59,10 +59,11 @@ export function AovLensBanner({
               Naive (group mean difference)
             </div>
             <div className="mt-0.5 tabular-nums text-xs font-semibold text-ink">
-              {formatSignedUsd(naive.diff)} / order margin
+              {formatSignedUsd(naive.diff)} net margin / order
             </div>
             <div className="tabular-nums text-[10px] text-ink-secondary">
-              Mean LTV ${naive.promoLtv.toFixed(0)} vs ${naive.baseLtv.toFixed(0)}
+              ${naive.promoMargin.toFixed(2)} with the code vs ${naive.baseMargin.toFixed(2)}{' '}
+              without
             </div>
           </div>
 
@@ -71,7 +72,7 @@ export function AovLensBanner({
               Adjusted (OLS)
             </div>
             <div className="mt-0.5 tabular-nums text-xs font-semibold text-critical">
-              {formatSignedUsd(adjusted.estimate)} / order margin
+              {formatSignedUsd(adjusted.estimate)} net margin / order
             </div>
             <div className="tabular-nums text-[10px] text-ink-secondary">
               95% CI [{formatSignedUsd(adjusted.ci_low)},{' '}
@@ -79,6 +80,12 @@ export function AovLensBanner({
             </div>
           </div>
         </div>
+
+        <p className="tabular-nums text-[10px] text-ink-secondary">
+          Both figures are per order. Lifetime value is a different measure, revenue per
+          customer: ${naive.promoLtv.toFixed(0)} with the code vs ${naive.baseLtv.toFixed(0)}{' '}
+          without.
+        </p>
       </div>
     );
   }
@@ -141,7 +148,7 @@ export function AovLensBanner({
         ) : matchedWholesale > 0 ? (
           <span className="inline-flex items-center gap-1 rounded-full border border-critical/25 bg-critical-subtle px-2 py-0.5 tabular-nums text-[10px] font-medium text-critical">
             <span aria-hidden="true">●</span>
-            {matchedWholesale} wholesale outliers marked
+            {matchedWholesale} wholesale {matchedWholesale === 1 ? 'outlier' : 'outliers'} marked
           </span>
         ) : null}
       </div>

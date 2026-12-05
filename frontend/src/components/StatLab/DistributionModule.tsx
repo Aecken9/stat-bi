@@ -320,8 +320,15 @@ export function DistributionModule({
 
     const layout: Partial<Layout> = {
       barmode: 'overlay',
-      margin: { l: 50, r: 54, t: 32, b: 44 },
-      xaxis: { title: { text: `${runMetric}${unitSuffix}` } },
+      showlegend: false, // the key above the plot names every trace
+      margin: { l: 50, r: 54, t: 10, b: 44 },
+      xaxis: {
+        title: {
+          text: isNovaCart(dataset)
+            ? distributionLabel(dataset, runMetric)
+            : `${runMetric}${unitSuffix}`,
+        },
+      },
       yaxis: { title: { text: 'Observations' }, rangemode: 'tozero' },
       yaxis2: {
         title: { text: 'KDE Density' },
@@ -333,8 +340,11 @@ export function DistributionModule({
       shapes,
     };
 
-    return { data: traces, layout, hasOverflow };
-  }, [response, histPayload, kdePayload, runMetric, unit, unitLabel, unitSuffix]);
+    const overflowFrom = hasOverflow
+      ? formatMetricValue(histPayload.bin_edges[countLen - 1], unit)
+      : null;
+    return { data: traces, layout, hasOverflow, overflowFrom };
+  }, [response, histPayload, kdePayload, dataset, runMetric, unit, unitLabel, unitSuffix]);
 
   const qqPlot = useMemo(() => {
     if (
@@ -746,6 +756,30 @@ export function DistributionModule({
                     className="inline-block w-3.5 border-t-2 border-dashed border-critical"
                   />
                   Mean {formatMetricValue(response.summary.mean, unit)}
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-ink-secondary">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block h-2.5 w-3.5 border border-accent bg-accent-subtle"
+                  />
+                  Histogram
+                </span>
+                {histKdePlot?.overflowFrom && (
+                  <span className="inline-flex items-center gap-1.5 tabular-nums text-ink-secondary">
+                    <span
+                      aria-hidden="true"
+                      className="inline-block h-2.5 w-3.5 border border-warning bg-warning-subtle"
+                    />
+                    Overflow ≥ {histKdePlot.overflowFrom}
+                  </span>
+                )}
+                <span className="inline-flex items-center gap-1.5 text-ink-secondary">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block w-3.5 border-t-2"
+                    style={{ borderColor: theme.colors.chartPalette[1] }}
+                  />
+                  KDE density
                 </span>
               </div>
               <div className="mt-2">
