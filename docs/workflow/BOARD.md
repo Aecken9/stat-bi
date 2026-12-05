@@ -9,6 +9,7 @@ the orchestrator may override it in the brief.
 Gemini models: from Wave 3 on (user, 2026-12-04), Gemini **lanes** run on **Hydrogen** (`gemini-4-hydrogen`,
 the "Flash" tier). **Neon** (`gemini-4-neon`, the "Pro" tier) stays for cross-provider reviews and for fix passes
 on the W2 lanes already running on it.
+From 2026-12-05 (user): lean on Gemini again (quota full): Gemini reviews and fix passes on **Neon**; new lanes default to Gemini where they fit; the statistics audit stays on Claude.
 
 ## Waves
 | Wave | Lanes running in parallel | Gate to the next wave |
@@ -40,7 +41,7 @@ on the W2 lanes already running on it.
 | L-TOUR | W3 | C / Sonnet (from G) | `frontend/src/components/GuidedTour.tsx`, `frontend/src/tour/**`, `frontend/src/main.tsx`, `docs/img/w3-tour-*.png` | L-FE-LENS, L-FE-LAB | `briefs/W3-L-TOUR.md` | done |
 | L-DOCS | W3 | G / Hydrogen | `README.md`, `docs/methodology.md`, `docs/architecture.md`, `docs/img/readme-*.png` | W2 done | `briefs/W3-L-DOCS.md` | done |
 | L-E2E | W3 | C / Sonnet | `frontend/e2e/**`, `frontend/playwright.config.ts`, `frontend/package*.json` (devDep + script), `frontend/tsconfig*.json`, `frontend/eslint.config.js`, `.github/workflows/ci.yml` (e2e job), `.gitignore` | L-CSV-API, L-CSV-UI, L-TOUR | `briefs/W3-L-E2E.md` | done |
-| L-POLISH | W4 | C / Sonnet | `frontend/src/**` (types.ts by regeneration only), `backend/app/**` (`schemas.py` only for API.md Wave 4 pins), `backend/tests/**`, `frontend/e2e/**` (keep green), `README.md`, `docs/architecture.md`, `docs/img/**` | W3 done | `briefs/W4-L-POLISH.md` | review |
+| L-POLISH | W4 | C / Sonnet | `frontend/src/**` (types.ts by regeneration only), `backend/app/**` (`schemas.py` only for API.md Wave 4 pins), `backend/tests/**`, `frontend/e2e/**` (keep green), `README.md`, `docs/architecture.md`, `docs/img/**` | W3 done | `briefs/W4-L-POLISH.md` | done |
 
 ## Contract Change Requests
 | # | Lane | File | Change | Why | Decision |
@@ -434,6 +435,11 @@ Paused at the user's request: the Gemini quota is used up. Resume order is below
 - Verified on `master`: seed ok · ruff clean · `pytest -q`: 630 passed · `npm ci`, lint, build ok · `npm run test:e2e`: 13 passed (56 s) · CI `e2e` job green on the PR
 - W4 setup: API.md "Wave 4 pins" 1–3 (nullable KPI `delta_pct`, grouping `values` in options, optional `investigate`); brief `W4-L-POLISH.md`. Dispatched L-POLISH (Claude). The statistics audit follows once the user has explored the finished dashboard
 - L-E2E Gemini NITs for later: tour step 1 copy depends on the audit answering within 10 s; `expectModuleResult` is only safe on a module's first run
+
+### W4 polish merged — 2026-12-05 — orchestrator
+- PR #20 L-POLISH merged (Gemini Neon LGTM: 3 SHOULD fixed by the orchestrator in 1a6fa32, 1 NIT fixed). CCR #15 accepted: `lane-ownership` lets `lane/L-POLISH*` edit `schemas.py` (8775a6f)
+- Next: the user explores the finished dashboard; their notes form the next polish round; then L-STATS-AUDIT
+- Open NITs from the review: the "link dates were reversed" note survives a dataset switch; one Retry refetches every card; the tour's scroll-settle timeout isn't cancelled on exit
 
 ### L-POLISH backlog (collected through W3)
 - Dashboard: Stat Lab presets with a short date range (Oct–Nov, Jul–Sep) leave the channel and AOV cards on 422 `insufficient_data` when the user returns; show a friendly "needs two full quarters in the date range" state instead of an error, and avoid the background refetch
