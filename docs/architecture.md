@@ -49,10 +49,12 @@ flowchart LR
   - `vw_dataset_row_counts` — view exposing base table counts through the semantic layer
 - **Connection management (`backend/app/db/database.py`):**
   - `db_session()` opens **one read-only connection per HTTP request** (`read_only=True`) with `config={"enable_external_access": False}`, blocking DuckDB file I/O (`read_csv_auto`, `COPY TO`) from user-facing queries.
-  - `load_csv()` is the CSV loader only: it validates UTF-8, rejects empty/binary/header-only inputs, copies CSVs to server-generated temp paths (preventing DuckDB glob expansion), and writes atomically via `os.replace` into `backend/data/uploads/<dataset>.duckdb`. No API route calls it yet; wiring it to the upload route is part of the CSV upload work in progress.
+  - `load_csv()` validates UTF-8, rejects empty/binary/header-only inputs, copies CSVs to server-generated temp paths (preventing DuckDB glob expansion), and writes atomically via `os.replace` into `backend/data/uploads/<dataset>.duckdb`.
+- **Uploads (`backend/app/routers/registry.py`, `limits.py`):** the upload route caps files at 50 MB while they arrive and at 500 columns, derives the dataset id from the file's content (no randomness), and stores a JSON sidecar with the name and column profile. A rejected file leaves nothing behind.
 
 ### B. Parameterized BI Query Layer (`backend/app/services/bi_queries.py`, `sql/03_audit_queries.sql`)
-- Every SQL query reads exclusively from `vw_*` semantic views.
+- Every NovaCart SQL query reads exclusively from `vw_*` semantic views.
+- Uploaded tables have their own query module (`services/upload_queries.py`): identifiers come only from the stored column profile and are always quoted, and every value is bound through `?`.
 - Every identifier (`metric`, `group_by`, `outcome`, `predictors`, `controls`, audit query name) is validated against module-level whitelists.
 - Every user-supplied filter value (`date_from`, `date_to`, `channels`, `regions`, `devices`, `tiers`, `groups`) is bound via DuckDB `?` placeholders inside `build_filter_clause()`—never interpolated with f-strings.
 - Audit queries in `sql/03_audit_queries.sql` are loaded by Python (compatible with `enable_external_access=False`).
@@ -64,6 +66,7 @@ Pure functions accepting `pandas.DataFrame` or array-like inputs and returning t
 - `modeling.py` — naive vs. adjusted OLS/Logit with Breusch-Pagan + HC3 robust SEs and VIF, Kitagawa rate-mix decomposition, Beta-Binomial Empirical Bayes shrinkage
 - `timeseries.py` — non-robust additive STL, recursive CUSUM changepoints with block-permutation p-values, AICc-selected ETS forecast with 80%/95% PIs
 - `distributions.py` — skewness/excess kurtosis, 0–5% trim sensitivity, p99-overflow histograms, Silverman KDE, normal Q-Q, Tukey IQR fences
+- `profiler.py` — column roles for an upload, its overview cards, the skew / small-group / missing-value / multiple-comparison checks and the Stat Lab vocabulary each file supports
 - `blindspots.py` — automated 7-rule auditor (`detect_blindspots`) plus shared lens-overlay analyses so dashboard overlays and blindspot cards always report identical numbers
 
 ### D. FastAPI Routers & Contract (`backend/app/main.py`, `backend/app/schemas.py`, `backend/app/routers/`)
@@ -79,7 +82,7 @@ Pure functions accepting `pandas.DataFrame` or array-like inputs and returning t
   - `GET /api/dashboard/filter-options`
   - `POST /api/dashboard/kpis`, `POST /api/dashboard/chart/{chart_id}` (`trend`, `channel`, `campaigns`, `aov`), `POST /api/dashboard/blindspots`
   - `POST /api/statlab/{hypothesis,regression,timeseries,distribution}`
-  - *Upcoming (CSV upload work in progress):* `POST /api/datasets/upload`, `POST /api/datasets/{dataset_id}/overview` and `GET /api/statlab/options/{dataset}` are stubs in `routers/datasets.py` that answer with contract fixtures.
+  - `POST /api/datasets/upload`, `POST /api/datasets/{dataset_id}/overview`, `GET /api/statlab/options/{dataset}`; the Stat Lab routes accept an upload's dataset id with its own columns
 
 ### E. React Frontend (`frontend/src/`)
 - **State & URL synchronization (`frontend/src/state/`):** Zustand store (`useDashboardStore`) syncs `lens`, global `filters`, `activeNav` (`dashboard` / `statlab` / `data`), and `statLabPreset` bidirectionally with URL query parameters and browser `pushState` / `popstate` history.
@@ -87,6 +90,8 @@ Pure functions accepting `pandas.DataFrame` or array-like inputs and returning t
   - Renders 5 KPI cards and 4 lazy-loaded Plotly charts (`PlotlyChart.tsx`).
   - Switching `Traditional BI ↔ Statistical Lens` upgrades cards in place using `kpi.lens` and `chart.lens_overlay` while preserving Traditional BI data if an overlay is omitted on a sparse cohort.
   - Clicking **Investigate in Stat Lab →** on any `BlindspotPanel` card navigates to Stat Lab with the pre-populated cohort filters and module parameters.
+- **Uploaded datasets (`CsvUploadModal.tsx`, `components/DatasetOverview/`):** choosing an upload replaces the dashboard with one card per column; in the Statistical Lens each check can hand a preset to the Stat Lab.
+- **Guided tour (`components/GuidedTour.tsx`, `tour/`):** five steps and a summary mirrored in `?tour=1&tour_step=…`. Steps set the lens, filters and card controls, follow their target above the tour bar, and put the user's own view back on close.
 - **Integrated Stat Lab (`components/StatLab/`):** 4 independent studio tabs (`HypothesisModule`, `RegressionModule`, `TimeSeriesModule`, `DistributionModule`) sharing `InterpretationCard` (`Executive Summary` and `Statistical Details` tabs) and `ModuleErrorBanner`.
 - **Single-source theme (`frontend/src/theme.ts`):** emits CSS RGB channel tokens consumed by Tailwind and Plotly (`charts/layout.ts`, `charts/lensBuilders.ts`).
 
