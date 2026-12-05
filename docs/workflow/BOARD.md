@@ -39,8 +39,8 @@ on the W2 lanes already running on it.
 | L-STATS-CP | W3 | C / Sonnet | `backend/app/services/{timeseries,blindspots}.py`, `backend/tests/test_stats_timeseries*.py`, `backend/tests/test_api_story.py` | L-API | `briefs/W3-L-STATS-CP.md` | done |
 | L-TOUR | W3 | C / Sonnet (from G) | `frontend/src/components/GuidedTour.tsx`, `frontend/src/tour/**`, `frontend/src/main.tsx`, `docs/img/w3-tour-*.png` | L-FE-LENS, L-FE-LAB | `briefs/W3-L-TOUR.md` | done |
 | L-DOCS | W3 | G / Hydrogen | `README.md`, `docs/methodology.md`, `docs/architecture.md`, `docs/img/readme-*.png` | W2 done | `briefs/W3-L-DOCS.md` | done |
-| L-E2E | W3 | C / Sonnet | `e2e/**`, `playwright.config.ts` | L-CSV-API, L-CSV-UI, L-TOUR | `briefs/W3-L-E2E.md` | review |
-| L-POLISH | W4 | G / Hydrogen | assigned per finding | W3 done | write at W3 gate | todo |
+| L-E2E | W3 | C / Sonnet | `frontend/e2e/**`, `frontend/playwright.config.ts`, `frontend/package*.json` (devDep + script), `frontend/tsconfig*.json`, `frontend/eslint.config.js`, `.github/workflows/ci.yml` (e2e job), `.gitignore` | L-CSV-API, L-CSV-UI, L-TOUR | `briefs/W3-L-E2E.md` | done |
+| L-POLISH | W4 | C / Sonnet | `frontend/src/**` (types.ts by regeneration only), `backend/app/**` (`schemas.py` only for API.md Wave 4 pins), `backend/tests/**`, `frontend/e2e/**` (keep green), `README.md`, `docs/architecture.md`, `docs/img/**` | W3 done | `briefs/W4-L-POLISH.md` | doing |
 
 ## Contract Change Requests
 | # | Lane | File | Change | Why | Decision |
@@ -427,6 +427,12 @@ Paused at the user's request: the Gemini quota is used up. Resume order is below
 - Contract: pin 4e also counts `CustomerID`-style names as ids (450eabf); pin 4c `rows:mean` alias (e0d18a0). CCR #11 accepted, #12 and #13 deferred to W4 polish, #14 to the W4 statistics audit
 - Plan: DESIGN.md §6 adds the SQL Workbench and the statistics audit; W4 finishes the dashboard first, then the audit (user)
 - In progress: L-E2E (the W3 gate)
+
+### W3 gate — 2026-12-05 — orchestrator: PASSED
+- Merged: PR #19 L-E2E (Gemini LGTM, 2 NITs left as is); `master` at 3da8c3b
+- Verified on `master`: seed ok · ruff clean · `pytest -q`: 630 passed · `npm ci`, lint, build ok · `npm run test:e2e`: 13 passed (56 s) · CI `e2e` job green on the PR
+- W4 setup: API.md "Wave 4 pins" 1–3 (nullable KPI `delta_pct`, grouping `values` in options, optional `investigate`); brief `W4-L-POLISH.md`. Dispatched L-POLISH (Claude). The statistics audit follows once the user has explored the finished dashboard
+- L-E2E Gemini NITs for later: tour step 1 copy depends on the audit answering within 10 s; `expectModuleResult` is only safe on a module's first run
 
 ### L-POLISH backlog (collected through W3)
 - Dashboard: Stat Lab presets with a short date range (Oct–Nov, Jul–Sep) leave the channel and AOV cards on 422 `insufficient_data` when the user returns; show a friendly "needs two full quarters in the date range" state instead of an error, and avoid the background refetch
