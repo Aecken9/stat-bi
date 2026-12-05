@@ -63,7 +63,7 @@ test('Investigate runs the skew check in the Stat Lab on the upload', async ({ p
   await page.getByTestId('lens-toggle-statistical').click();
   await page.getByTestId('overview-investigate-skew-deal_value').click();
 
-  await expect(page.getByTestId('statlab-preset-banner')).toContainText('metric: deal_value');
+  await expect(page.getByTestId('statlab-preset-banner')).toContainText('Metric: deal_value');
   await expect(page.getByTestId('statlab-tab-distribution')).toHaveAttribute(
     'aria-selected',
     'true',
@@ -76,7 +76,7 @@ test('Investigate runs the skew check in the Stat Lab on the upload', async ({ p
 test('all four Stat Lab modules give a result on the upload', async ({ page }) => {
   await uploadLeads(page);
   await page.getByRole('button', { name: /^Stat Lab/ }).click();
-  await expect(page.getByTestId('statlab-workbench')).toContainText('upload_');
+  await expect(page.getByTestId('statlab-workbench')).toContainText('leads');
 
   await test.step('hypothesis: conversion by plan', async () => {
     await page.getByTestId('hypothesis-metric').selectOption('converted');

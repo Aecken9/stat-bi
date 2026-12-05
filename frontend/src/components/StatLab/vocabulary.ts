@@ -160,6 +160,56 @@ export function unitText(unit: MetricUnit): string {
   }
 }
 
+const PRESET_METRIC_LABELS: Record<string, string> = {
+  ...TIMESERIES_LABELS,
+  ...DISTRIBUTION_LABELS,
+  ...OUTCOME_LABELS,
+  converted: 'Conversion rate',
+  gross_revenue: 'Order value (USD)',
+};
+
+const PRESET_PARAM_LABELS: Record<string, string> = {
+  metric: 'Metric',
+  group_by: 'Group by',
+  groups: 'Groups',
+  alpha: 'α',
+  outcome: 'Outcome',
+  predictors: 'Predictor',
+  controls: 'Controls',
+  family: 'Model',
+  trim_pct: 'Trim',
+  freq: 'Frequency',
+  horizon: 'Forecast horizon',
+};
+
+const PRESET_VALUE_LABELS: Record<string, Record<string, string>> = {
+  family: { ols: 'linear (OLS)', logit: 'logistic' },
+  freq: { D: 'daily', W: 'weekly', M: 'monthly' },
+};
+
+/** A preset's parameters in words; an upload's column names stay as they are. */
+export function describePreset(preset: StatLabPreset): string {
+  const dataset = preset.filters.dataset;
+  const name = (key: string, value: unknown): string => {
+    const text = String(value);
+    if (key === 'metric') return novaCartLabel(dataset, PRESET_METRIC_LABELS, text);
+    if (key === 'outcome') return outcomeLabel(dataset, text);
+    if (key === 'predictors' || key === 'controls') return predictorLabel(dataset, text);
+    if (key === 'group_by') return groupByLabel(dataset, text);
+    if (key === 'trim_pct') return `${text}%`;
+    if (key === 'horizon') return `${text} periods`;
+    return PRESET_VALUE_LABELS[key]?.[text] ?? text;
+  };
+  return Object.entries(preset.params)
+    .filter(([, value]) => value !== null && value !== undefined)
+    .map(([key, value]) => {
+      const values: unknown[] = Array.isArray(value) ? value : [value];
+      const shown = values.map((v) => name(key, v)).join(', ');
+      return `${PRESET_PARAM_LABELS[key] ?? key}: ${shown || 'none'}`;
+    })
+    .join(' · ');
+}
+
 /* -------------------------------------------------------------------------- */
 /* Group values for the two-group hypothesis form                             */
 /* -------------------------------------------------------------------------- */

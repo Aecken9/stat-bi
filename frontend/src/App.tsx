@@ -19,6 +19,7 @@ import type { ModuleErrorState } from './components/StatLab/types';
 import { dashboardCoverage } from './state/coverage';
 import { useDashboardStore, type NavSection } from './state/lens';
 import { usePanel } from './state/usePanel';
+import { datasetLabel } from './state/datasetLabel';
 import { DEFAULT_DATASET } from './state/urlSync';
 
 type HealthResponse = components['schemas']['HealthResponse'];
@@ -403,13 +404,14 @@ export default function App() {
       {/* Left Navigation Rail */}
       <aside
         aria-label="Primary navigation"
-        className="flex w-sidebar shrink-0 flex-col border-r border-border bg-surface"
+        // A narrow rail below xl, so the header controls and charts keep their width.
+        className="sticky top-0 flex h-screen w-[88px] shrink-0 flex-col self-start overflow-y-auto border-r border-border bg-surface xl:w-sidebar"
       >
-        <div className="flex h-header items-center gap-3 border-b border-border px-5">
+        <div className="flex h-header shrink-0 items-center justify-center gap-3 border-b border-border px-2 xl:justify-start xl:px-5">
           <div className="flex h-8 w-8 items-center justify-center rounded-md bg-accent text-sm font-semibold text-surface shadow-card">
             SL
           </div>
-          <div className="min-w-0">
+          <div className="sr-only min-w-0 xl:not-sr-only">
             <div className="truncate text-sm font-semibold tracking-tight text-ink">
               StatLens BI
             </div>
@@ -419,7 +421,7 @@ export default function App() {
           </div>
         </div>
 
-        <nav className="flex-1 space-y-1 p-3">
+        <nav className="flex-1 space-y-1 p-2 xl:p-3">
           {NAV_ITEMS.map((item) => {
             const isActive = activeNav === item.id;
             return (
@@ -428,27 +430,27 @@ export default function App() {
                 type="button"
                 onClick={() => setActiveNav(item.id)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                className={`relative flex w-full flex-col items-center gap-1 rounded-md px-1 py-2 text-center transition-colors xl:flex-row xl:gap-3 xl:px-3 xl:py-2.5 xl:text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                   isActive
                     ? 'bg-accent-subtle text-accent-ink'
                     : 'text-ink-secondary hover:bg-surface-muted hover:text-ink'
                 }`}
               >
                 <NavIcon id={item.id} />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-medium leading-tight">
+                <div className="min-w-0 xl:flex-1">
+                  <div className="flex items-center justify-center gap-2 xl:justify-between">
+                    <span className="text-[11px] font-medium leading-tight xl:text-sm">
                       {item.label}
                     </span>
                     {item.id === 'dashboard' &&
                       lens === 'statistical' &&
                       navBadgeCount > 0 && (
-                        <span className="tabular-nums rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-semibold leading-none text-surface">
+                        <span className="tabular-nums absolute right-1.5 top-1 rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-semibold leading-none text-surface xl:static">
                           {navBadgeCount}
                         </span>
                       )}
                   </div>
-                  <div className="truncate text-xs text-ink-muted">
+                  <div className="hidden truncate text-xs text-ink-muted xl:block">
                     {item.description}
                   </div>
                 </div>
@@ -458,7 +460,7 @@ export default function App() {
         </nav>
 
         {/* Audit SQL quick action & Data source status */}
-        <div className="space-y-2.5 border-t border-border p-4">
+        <div className="space-y-2 border-t border-border p-2 xl:space-y-2.5 xl:p-4">
           {!isUploadDataset && audit.error ? (
             <div className="rounded-md border border-warning/30 bg-warning-subtle px-3 py-2 text-[11px] font-medium text-warning">
               Audit unavailable
@@ -475,9 +477,12 @@ export default function App() {
                     )
                   : handleInspectSql('Blindspot Auditor', audit.data?.sql ?? [])
               }
-              className="flex w-full items-center justify-between rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
+              aria-label={isUploadDataset ? 'Inspect Overview SQL' : 'Inspect Audit SQL'}
+              title={isUploadDataset ? 'Inspect Overview SQL' : 'Inspect Audit SQL'}
+              className="flex w-full flex-col items-center justify-between gap-1 rounded-md border border-border bg-surface-subtle px-1 py-2 text-[11px] font-medium xl:flex-row xl:px-3 xl:text-xs text-ink-secondary transition-colors hover:border-border-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <span>
+              <span className="xl:hidden">SQL</span>
+              <span className="hidden xl:inline">
                 {isUploadDataset ? 'Inspect Overview SQL' : 'Inspect Audit SQL'}
               </span>
               <span className="tabular-nums rounded-sm bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
@@ -488,17 +493,23 @@ export default function App() {
             </button>
           )}
 
-          <div className="rounded-md border border-border bg-surface-subtle p-3">
-            <div className="flex items-center justify-between text-xs font-medium text-ink-secondary">
-              <span>Data Source</span>
+          <div
+            title={healthLabel}
+            className="rounded-md border border-border bg-surface-subtle p-2 text-center xl:p-3 xl:text-left"
+          >
+            <div className="flex items-center justify-center text-xs font-medium text-ink-secondary xl:justify-between">
+              <span className="hidden xl:inline">Data Source</span>
               <span className="rounded-sm bg-accent-subtle px-1.5 py-0.5 font-mono text-[11px] text-accent-ink">
                 {mocksEnabled ? 'MOCK' : 'API'}
               </span>
             </div>
-            <p className="mt-1 truncate font-mono text-[11px] text-ink-secondary">
+            <p className="mt-1 truncate font-mono text-[11px] text-ink-secondary xl:hidden">
+              {healthLabel.split(' · ')[0]}
+            </p>
+            <p className="mt-1 hidden truncate font-mono text-[11px] text-ink-secondary xl:block">
               {healthLabel}
             </p>
-            <p className="mt-0.5 text-[11px] text-ink-muted">
+            <p className="mt-0.5 hidden text-[11px] text-ink-muted xl:block">
               DuckDB semantic layer
             </p>
           </div>
@@ -519,7 +530,7 @@ export default function App() {
         {/* Guided Tour Banner Slot (L-TOUR) */}
         <div data-slot="guided-tour" />
 
-        <main className="flex-1 p-6">
+        <main className="flex-1 p-4 xl:p-6">
           {activeNav === 'dashboard' && (
             <div className="mx-auto max-w-[1440px] space-y-6">
               {isUploadDataset ? (
@@ -569,6 +580,7 @@ export default function App() {
               <StatLabWorkbench
                 preset={statLabPreset}
                 filters={filters}
+                datasetName={datasetLabel(filters.dataset, datasets)}
                 filterOptions={filterOptions}
                 options={statLabOptions}
                 optionsError={statLabOptionsError}
