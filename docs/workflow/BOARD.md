@@ -39,7 +39,7 @@ on the W2 lanes already running on it.
 | L-STATS-CP | W3 | C / Sonnet | `backend/app/services/{timeseries,blindspots}.py`, `backend/tests/test_stats_timeseries*.py`, `backend/tests/test_api_story.py` | L-API | `briefs/W3-L-STATS-CP.md` | done |
 | L-TOUR | W3 | C / Sonnet (from G) | `frontend/src/components/GuidedTour.tsx`, `frontend/src/tour/**`, `frontend/src/main.tsx`, `docs/img/w3-tour-*.png` | L-FE-LENS, L-FE-LAB | `briefs/W3-L-TOUR.md` | done |
 | L-DOCS | W3 | G / Hydrogen | `README.md`, `docs/methodology.md`, `docs/architecture.md`, `docs/img/readme-*.png` | W2 done | `briefs/W3-L-DOCS.md` | done |
-| L-E2E | W3 | C / Sonnet | `e2e/**`, `playwright.config.ts` | L-CSV-API, L-CSV-UI, L-TOUR | write when those merge | todo |
+| L-E2E | W3 | C / Sonnet | `e2e/**`, `playwright.config.ts` | L-CSV-API, L-CSV-UI, L-TOUR | `briefs/W3-L-E2E.md` | review |
 | L-POLISH | W4 | G / Hydrogen | assigned per finding | W3 done | write at W3 gate | todo |
 
 ## Contract Change Requests
@@ -613,3 +613,34 @@ Paused at the user's request: the Gemini quota is used up. Resume order is below
   - The forest plot is found by `[data-testid="regression-forest-plot"]` (CCR #11, added by L-CSV-UI in PR #18), with the heading lookup as fallback until that merges
   - Verified: `npm run lint`, `npm run build`, `VITE_USE_MOCKS=1 npm run build` green. Live steps 4-5 and summary on this branch, plus the hung-audit case (step 5 "slow" by 13 s; latency link opens at once and nothing fires 12 s later). A scratch merge with `origin/lane/L-CSV-UI-overview` linted, built and passed the same steps 4-5 and summary using the new test id, with the backend of this branch; only `BOARD.md` conflicts in that merge
 - Rebase (2026-12-05, onto 2a5c863 with PRs #15 and #18 merged): the summary's CSV offer now opens the real upload modal through the header's `upload-csv-button` (a new selector dependency; this settles the merge-order note), step 5 finds `regression-forest-plot`; whole tour live on `master`'s backend at 1440 and 1024 px with no header collisions, a CSV uploaded from the summary; `npm run lint`, `npm run build` and the mock build pass; summary screenshot retaken (the other seven predate the new header).
+
+### L-E2E — 2026-12-05 — Claude / Sonnet 5.5
+- Delivered:
+  - `frontend/playwright.config.ts`: Chromium at 1440×900, one worker; `webServer` seeds NovaCart into a fresh `statlens-e2e-*` temp folder (`STATLENS_DATA_DIR`) and starts uvicorn :8000 and Vite :5173; trace and screenshot on failure; `retries` 0 locally, 1 in CI. `e2e/global-teardown.ts` deletes the folder
+  - `frontend/e2e/{dashboard,tour,csv}.spec.ts` (5 + 3 + 5 tests) and `e2e/test.ts` (shared helpers; every test also fails on an uncaught page error or a 5xx)
+  - `frontend/e2e/fixtures/leads.csv` (600 rows) with its generator `make_leads_csv.py` (`SEED = 20261203`)
+  - `npm run test:e2e`; `tsconfig.e2e.json` so `npm run build` type-checks the specs; lint ignores the Playwright output folders
+  - `.github/workflows/ci.yml`: new `e2e` job (existing jobs unchanged); uploads `playwright-report` and `test-results` on failure
+- Verified (Windows, on `master` 9388a61 with PR #17 merged):
+  - `npm run test:e2e`: 13 passed, 3 runs in a row, no retries; 52–54 s each, 53–55 s wall including the NovaCart seed. A run with `CI=1` and an empty Vite cache (before the tour-summary test and review fixes): 12 passed, 56 s
+  - `npm run lint`, `npm run build`, `VITE_USE_MOCKS=1 npm run build`: green · `uv run pytest -q`: 630 passed · `ruff check` (backend and the generator): clean
+  - After the runs: nothing listening on :8000 / :5173, no `statlens-e2e-*` temp folder, nothing in `backend/data/uploads/`
+  - CI `e2e` job: see the PR checks
+  - `cross-reviewer`: no blockers, 2 SHOULD, 4 NIT. Fixed: Vite's `VITE_API_BASE_URL` pinned empty, an inherited data-dir variable replaced, teardown cannot fail a run, two stronger assertions, a CI `globalTimeout`
+- Measured (asserted by the suite): T1 conversion 12.28% vs 12.99%, −5.47%, p 0.308, badge noise; all 7 blindspots · T2 Paid Social share 11.8% → 25.6%, rate +0.59 pp, mix −0.98 pp · T3 Alumni Pilot n 18, shrunk 14.2% (rank 7), 0/18 · T4 mean +17.6%, median −4.0%, 6 wholesale; 32 top-1% orders excluded, mean then −3.3% · T5 +6.466 → −41.413 USD · T6 2026-08-12, +170 ms · upload: 600 rows, 5 Lens checks, `deal_value` skew 5.34 (mean 827.91, median 443.35), Trade Show n 12, 36 `response_hours` missing, 180 daily periods
+- Selectors the suite depends on:
+  - Test ids: `lens-toggle-{traditional,statistical}`, `dataset-select`, `upload-csv-button`, `csv-upload-modal`, `csv-file-input`, `csv-upload-error`, `dataset-overview`, `overview-card-<column>`, `overview-check-count`, `overview-check-{skew-deal_value,small_n-channel,missing-response_hours}`, `overview-investigate-skew-deal_value`, `statlab-workbench`, `statlab-preset-banner`, `statlab-tab-{hypothesis,regression,timeseries,distribution}`, `statlab-error-banner`, `interpretation-card`, `hypothesis-{metric,group-by,mode-two,group-a,group-b,run}`, `regression-{outcome,predictor-plan,run,forest-plot}`, `timeseries-{metric,run}`, `distribution-{metric,run}`, `guided-tour-bar` (`data-tour-step`), `tour-{launcher,progress,status,spotlight,next,back,exit,finish,summary-timeseries,summary-csv}` (`tour-status` has `data-status`)
+  - Data attributes: `[data-kpi-id]`, `[data-blindspot-id]`, `[data-chart-card]`, `[data-lens-banner="simpson"|"campaigns"|"aov-quarters"]`
+  - Roles and names: region "KPI summary strip"; buttons "View SQL", "Close SQL Inspector", "Investigate in Stat Lab", "Dashboard…", "Stat Lab…", "Inspect Audit SQL…", "Funnel Plot"; dialog "SQL Inspector · KPI Summary"; switch "Exclude Top 1% Outliers"; `tabpanel`; table rows starting `Basic`, `Pro`, `plan`, `promo`, containing "Arithmetic Mean"; the forest plot's heading
+  - DOM: `pre` in the SQL Inspector, `.js-plotly-plot` in the forest plot; the text "Updating…" as the Stat Lab's refetch marker; the visible copy and numbers the specs assert
+- Deviations from brief / new deps:
+  - New devDependency: `@playwright/test` ^1.65.2 (run `npx playwright install chromium` once)
+  - `reuseExistingServer` is off locally too: a developer's own API would receive the uploads. Free :8000 and :5173 before a run
+  - `.gitignore` unchanged: `playwright-report/` and `test-results/` were already listed
+  - One test beyond the brief: the tour summary's "Upload a CSV" opens the modal and leaves the tour
+  - The board row's Brief cell was filled in as the orchestrator asked
+- Open questions / follow-ups:
+  - No app bugs blocked a journey; no `test.fixme`; no new change request
+  - Risk, not observed: the tour's numbers come from an audit that aborts after 10 s (`tour/audit.ts`), so a very slow runner could fail the number on step 1
+  - The L-E2E row's owned paths are narrower than the brief (`package*.json`, `tsconfig*.json`, `eslint.config.js`, `ci.yml` are allowed there)
+  - Cross-review by the Google provider is still due
