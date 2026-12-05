@@ -322,11 +322,13 @@ def statlab_timeseries(body: TimeseriesRequest, db: Db) -> Any:
     with MODEL_LOCK:
         analysis = analyze_timeseries(series, body.freq, body.horizon)
     interpretation = analysis.interpretation
-    if queries.upload is not None and body.metric != profiler.ROWS_METRIC:
-        interpretation = with_note(
-            interpretation, f"Each period is the mean of {body.metric} over its rows."
-        )
-    elif queries.upload is None and body.metric == LATENCY_METRIC:
+    if queries.upload is not None:
+        column = profiler.timeseries_metric(queries.upload, body.metric)
+        if column is not None:
+            interpretation = with_note(
+                interpretation, f"Each period is the mean of {column.name} over its rows."
+            )
+    elif body.metric == LATENCY_METRIC:
         interpretation = with_statistics(
             interpretation, shift_ms=interpretation.details.statistics.get("shift")
         )

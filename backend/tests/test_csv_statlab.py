@@ -577,3 +577,27 @@ def test_separation_is_refused_even_when_its_warning_is_lost(csv_api, monkeypatc
     columns = {"won": [0] * 100 + [1] * 100, "x": x}
     body = regress(csv_api, columns, status=422, outcome="won", predictors=["x"], family="logit")
     assert "separates" in body["error"]["message"]
+
+
+# --- A column that is itself called `rows` --------------------------------------------------
+
+
+def test_a_numeric_column_called_rows_can_still_be_charted(csv_api):
+    days = [START + dt.timedelta(days=i // 2) for i in range(120)]
+    values = [10.0 * (i // 2 % 7) + i % 2 for i in range(120)]  # two rows a day
+    dataset = csv_api.upload(to_csv({"day": days, "rows": values}))["dataset_id"]
+    options = csv_api.client.get(f"/api/statlab/options/{dataset}").json()
+    assert options["timeseries"]["metrics"] == ["rows", "rows:mean"]
+    assert options["distribution"]["metrics"] == ["rows"]
+
+    def series(metric: str) -> dict:
+        body = {"filters": {"dataset": dataset}, "metric": metric, "freq": "D"}
+        response = csv_api.client.post("/api/statlab/timeseries", json=body)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    counted, averaged = series("rows"), series("rows:mean")
+    assert [p["observed"] for p in counted["stl"]] == [2.0] * 60
+    assert [p["observed"] for p in averaged["stl"]] == [10.0 * (d % 7) + 0.5 for d in range(60)]
+    assert "mean of rows over" in averaged["interpretation"]["details"]["notes"]
+    assert "mean of" not in counted["interpretation"]["details"]["notes"]

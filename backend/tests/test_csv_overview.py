@@ -524,6 +524,20 @@ def test_a_small_n_preset_picks_a_metric_that_varies_among_the_groups(csv_api):
     run_preset(csv_api, preset)
 
 
+def test_a_missing_preset_also_picks_a_metric_that_varies_among_the_groups(csv_api):
+    n = 200
+    plan = [None] * 20 + [f"p{i % 3}" for i in range(n - 20)]
+    columns = {
+        "unassigned": [int(p is None) for p in plan],  # the first numeric column, 0 in every plan
+        "renewed": [int(i % 4 == 0) for i in range(n)],
+        "plan": plan,
+    }
+    dataset = csv_api.upload(to_csv(columns))["dataset_id"]
+    preset = of_kind(overview(csv_api, dataset), "missing")["plan"]["investigate"]
+    assert preset["params"] == {"metric": "renewed", "group_by": "plan"}
+    run_preset(csv_api, preset)
+
+
 def test_a_small_n_preset_falls_back_to_a_continuous_metric(csv_api):
     n = 200
     campaign = [None] * 20 + [f"c{i % 4}" for i in range(n - 25)] + ["rare"] * 5

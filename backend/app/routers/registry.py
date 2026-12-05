@@ -4,6 +4,7 @@ Uploaded tables are never written to after loading, so the profile saved at uplo
 A database without a readable sidecar is not a dataset.
 """
 
+import csv
 import hashlib
 import json
 import os
@@ -120,15 +121,23 @@ def _load(path: Path, table: str, seed: str) -> str:
 
 
 def _unsplit(names: list[str], source: Path) -> bool:
-    """One column holding an unquoted header with delimiters: the loader gave up on splitting.
+    """One column whose header line holds several fields: the loader gave up on splitting.
 
-    This is what a file with ragged rows turns into.
+    This is what a file with ragged rows turns into. A header that is a single quoted field, such
+    as `"price, usd"`, belongs to a real one-column file.
     """
-    if len(names) != 1 or not any(d in names[0] for d in ",;\t|"):
+    if len(names) != 1:
         return False
-    with source.open(encoding="utf-8-sig") as handle:
-        first = next((line for line in handle if line.strip()), "")
-    return not first.lstrip().startswith('"')
+    for delimiter in (d for d in ",;\t|" if d in names[0]):
+        with source.open(encoding="utf-8-sig", newline="") as handle:
+            rows = csv.reader(handle, delimiter=delimiter, skipinitialspace=True)
+            try:
+                header = next((row for row in rows if any(cell.strip() for cell in row)), [])
+            except csv.Error:  # a field too long to be a column name
+                return True
+        if len(header) > 1:
+            return True
+    return False
 
 
 def _profile(dataset: str, table: str, source: Path) -> TableProfile:

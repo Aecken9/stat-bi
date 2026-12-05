@@ -146,13 +146,16 @@ class TableProfile:
 
 
 def is_id_name(name: str) -> bool:
-    """`id`, or ending in `_id`, `-id`, ` id` (in any case) or in camel-case `Id` (`orderId`).
+    """`id`, or ending in `_id`, `-id`, ` id` (in any case), or in `Id` or `ID` right after a
+    lower-case letter (`orderId`, `CustomerID`).
 
-    Letters alone do not count: `amount_paid` and `UUID` are not id names.
+    Letters alone do not count: `amount_paid`, `AmountPaid`, `PAID` and `UUID` are not id names.
     """
     text = name.strip()
     lowered = text.lower()
-    return lowered == "id" or lowered.endswith(("_id", "-id", " id")) or text.endswith("Id")
+    if lowered == "id" or lowered.endswith(("_id", "-id", " id")):
+        return True
+    return len(text) > 2 and text[-2:] in ("Id", "ID") and text[-3].islower()
 
 
 def profile_columns(frame: pd.DataFrame, dtypes: Mapping[str, str]) -> list[ColumnProfile]:
@@ -259,11 +262,31 @@ def regression_terms(
     return target, [allowed[name] for name in names]
 
 
+def timeseries_metrics(profile: TableProfile) -> dict[str, ColumnProfile | None]:
+    """Each time-series metric and the column it averages; `rows`, the row count, has none.
+
+    A numeric column that is itself called `rows` is listed as `rows:mean`.
+    """
+    if profile.date_column is None:
+        return {}
+    taken = {c.name for c in profile.columns}
+    metrics: dict[str, ColumnProfile | None] = {ROWS_METRIC: None}
+    for column in profile.numeric:
+        name = column.name
+        if name == ROWS_METRIC:
+            name = f"{ROWS_METRIC}:mean"
+            while name in taken:
+                name += "_"
+        metrics[name] = column
+    return metrics
+
+
 def timeseries_metric(profile: TableProfile, name: str) -> ColumnProfile | None:
     """The numeric column behind a time-series metric, or None for the row count."""
     if profile.date_column is None:
         raise ValueError("this dataset has no date column, so it has no time series")
-    return None if name == ROWS_METRIC else numeric_metric(profile, name)
+    metrics = timeseries_metrics(profile)
+    return metrics[name] if name in metrics else numeric_metric(profile, name)
 
 
 def statlab_options(dataset_id: str, profile: TableProfile) -> StatLabOptionsResponse:
@@ -273,9 +296,6 @@ def statlab_options(dataset_id: str, profile: TableProfile) -> StatLabOptionsRes
     groups = [c.name for c in profile.groupable]
     if date is not None:
         groups += [n for part in DATE_PARTS if (n := f"{date.name}:{part}") not in groups]
-    series = []
-    if date is not None:
-        series = [ROWS_METRIC, *(c.name for c in numeric if c.name != ROWS_METRIC)]
     return StatLabOptionsResponse.model_validate(
         {
             "dataset": dataset_id,
@@ -301,7 +321,7 @@ def statlab_options(dataset_id: str, profile: TableProfile) -> StatLabOptionsRes
                     {"name": c.name, "grains": ["row"]} for c in [*profile.groupable, *numeric]
                 ],
             },
-            "timeseries": {"metrics": series},
+            "timeseries": {"metrics": list(timeseries_metrics(profile))},
             "distribution": {"metrics": [c.name for c in numeric]},
         }
     )
@@ -678,6 +698,16 @@ def _comparison_preset(
     return _preset(inputs, "hypothesis", params | {"groups": [first, second]})
 
 
+def _first_comparison(inputs: CheckInputs, group: str) -> StatLabPreset | None:
+    """A comparison of the column's groups on a 0/1 metric that varies among them, else on the
+    first numeric column.
+    """
+    metrics = check_metrics(inputs.profile)
+    order = sorted(range(len(metrics)), key=lambda i: not metrics[i].binary)
+    candidates = (_comparison_preset(inputs, group, i) for i in order)
+    return next(filter(None, candidates), None)
+
+
 def _describable(summary: NumericSummary) -> bool:
     """Whether the distribution module accepts the column."""
     return summary.n >= MIN_VALUES and not below_precision(summary.min, summary.max)
@@ -749,14 +779,8 @@ def _skew_checks(inputs: CheckInputs) -> list[OverviewCheck]:
 
 
 def _small_n_checks(inputs: CheckInputs) -> list[OverviewCheck]:
-    """One check per categorical column that has a value with fewer than 30 rows.
-
-    Its preset compares the column's groups on a 0/1 metric that varies among them, else on the
-    first numeric column, else it falls back.
-    """
+    """One check per categorical column that has a value with fewer than 30 rows."""
     found = []
-    metrics = check_metrics(inputs.profile)
-    order = sorted(range(len(metrics)), key=lambda i: not metrics[i].binary)
     for column in inputs.profile.columns:
         if column.role != "categorical" or column.n_unique > GROUP_VALUES[1]:
             continue
@@ -767,8 +791,7 @@ def _small_n_checks(inputs: CheckInputs) -> list[OverviewCheck]:
         smallest = small.sort_values(["count", "value"]).iloc[0]
         value, n, others = str(smallest["value"]), int(smallest["count"]), len(small) - 1
         more = f" {others} more of its values also have fewer than {SMALL_N}." if others else ""
-        candidates = (_comparison_preset(inputs, column.name, i) for i in order)
-        preset = next(filter(None, candidates), None) or _fallback_preset(inputs)
+        preset = _first_comparison(inputs, column.name) or _fallback_preset(inputs)
         stuck = "" if preset else NOTHING_TO_RUN
         found += _check(
             preset or _stand_in_preset(inputs, column.name),
@@ -797,7 +820,7 @@ def _missing_checks(inputs: CheckInputs) -> list[OverviewCheck]:
         if column.role == "numeric" and _describable(inputs.summaries[name]):
             preset = _preset(inputs, "distribution", {"metric": name, "trim_pct": 0})
         elif column.role == "categorical":
-            preset = _comparison_preset(inputs, name, 0)
+            preset = _first_comparison(inputs, name)
         preset = preset or _fallback_preset(inputs)
         stuck = "" if preset else NOTHING_TO_RUN
         found += _check(

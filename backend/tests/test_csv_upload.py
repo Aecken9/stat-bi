@@ -58,14 +58,30 @@ def test_upload_profiles_each_column(csv_api):
 
 
 @pytest.mark.parametrize(
-    "name", ["id", "ID", "order_id", "ORDER_ID", "order-id", "Order ID", "orderId", "SkuId"]
+    "name",
+    ["id", "ID", "order_id", "ORDER_ID", "order-Id", "Order ID", "orderId", "SkuId", "CustomerID"],
 )
 def test_id_names(name):
     assert is_id_name(name)
 
 
 @pytest.mark.parametrize(
-    "name", ["amount_paid", "paid", "Paid", "UUID", "ORDERID", "orderid", "id_code", "revenue", ""]
+    "name",
+    [
+        "amount_paid",
+        "AmountPaid",
+        "PAID",
+        "paid",
+        "Paid",
+        "UUID",
+        "SKUID",
+        "ORDERID",
+        "orderid",
+        "line2ID",
+        "id_code",
+        "revenue",
+        "",
+    ],
 )
 def test_not_id_names(name):
     assert not is_id_name(name)
@@ -96,6 +112,12 @@ def test_only_a_distinct_column_with_an_id_name_is_an_id(csv_api):
         "amount_paid",
         "shop_id",
     ]
+
+
+def test_camel_case_id_suffixes_need_a_lower_case_letter_before_them(csv_api):
+    rows = "".join(f"{i},{100 + i},{200 + i}\n" for i in range(40))
+    body = csv_api.upload("CustomerID,AmountPaid,PAID\n" + rows)
+    assert [c["role"] for c in body["columns"]] == ["id", "numeric", "numeric"]
 
 
 def test_missing_values_are_counted(csv_api):
@@ -191,7 +213,13 @@ def test_headerless_detection(names, headerless):
 
 @pytest.mark.parametrize(
     "content",
-    ["a,b,c\n1,2,3\n4,5\n6,7,8\n", "a,b\n" + "1,2\n" * 5 + "3,4,5\n" + "6,7\n" * 5],
+    [
+        "a,b,c\n1,2,3\n4,5\n6,7,8\n",
+        "a,b\n" + "1,2\n" * 5 + "3,4,5\n" + "6,7\n" * 5,
+        '"a",b,c\n1,2\n3,4,5\n',  # the first header cell is quoted
+        '"a","b","c"\n1,2\n3,4,5\n',
+        '"a";b;c\n1;2\n3;4;5\n',
+    ],
 )
 def test_ragged_rows_are_not_swallowed_into_one_column(csv_api, content):
     message = error(csv_api.send(content), 400, "upload_invalid")
@@ -199,9 +227,10 @@ def test_ragged_rows_are_not_swallowed_into_one_column(csv_api, content):
     assert datasets_left(csv_api.data_dir) == []
 
 
-def test_a_single_quoted_header_may_hold_a_comma(csv_api):
-    body = csv_api.upload('"price, usd"\n1.5\n2.5\n')
-    assert [c["name"] for c in body["columns"]] == ["price, usd"]
+@pytest.mark.parametrize("header", ['"price, usd"', '"price; usd, net"'])
+def test_a_single_quoted_header_may_hold_a_delimiter(csv_api, header):
+    body = csv_api.upload(header + "\n1.5\n2.5\n")
+    assert [c["name"] for c in body["columns"]] == [header.strip('"')]
 
 
 def test_too_many_columns_are_refused(csv_api, monkeypatch):
