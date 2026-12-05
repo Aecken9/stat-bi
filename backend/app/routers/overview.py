@@ -22,7 +22,8 @@ def build_overview(queries: Queries, dataset_id: str, lens: Lens) -> dict[str, A
             daily = queries.run(upload_queries.get_daily_counts, profile, column)
             card = profiler.date_card(column.name, daily)
             if column == profile.date_column and card.min is not None:
-                date_span = (card.max - card.min).days + 1
+                if card.max.year <= profiler.LAST_SERIES_YEAR:  # else no series can run
+                    date_span = (card.max - card.min).days + 1
         else:
             # One more than the most a small-values check reads, and enough for the top list.
             limit = profiler.GROUP_VALUES[1] + 1

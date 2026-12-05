@@ -193,6 +193,7 @@ def statlab_hypothesis(body: HypothesisRequest, db: Db) -> Any:
 @router.post("/api/statlab/regression", **_route_options(RegressionResponse))
 def statlab_regression(body: RegressionRequest, db: Db) -> Any:
     queries = open_lab(db, body)
+    origins: dict[str, float] = {}
     if queries.upload is None:
         frame = queries.run(
             bi_queries.get_regression_frame,
@@ -213,10 +214,17 @@ def statlab_regression(body: RegressionRequest, db: Db) -> Any:
             columns=[outcome, *inputs],
         )
         profiler.check_regression_frame(frame, [outcome, *inputs])
+        frame, origins = profiler.condition_inputs(frame, [outcome, *inputs])
     # The lock guards the logit fit's warning capture; a large upload's OLS must not hold it.
     unguarded = queries.upload is not None and body.family == "ols"
     with nullcontext() if unguarded else MODEL_LOCK:
         models = naive_vs_adjusted(frame, body.outcome, body.predictors, body.controls, body.family)
+    # The engine learns of separation from a warning, which a concurrent request can swallow.
+    if body.family == "logit":
+        if max(models.naive_fit.auc, models.fit.auc) >= profiler.SEPARATED_AUC:
+            raise InsufficientDataError(
+                "the logistic model did not converge; a predictor probably separates the outcome"
+            )
     promo_share = {}  # a NovaCart chart; uploads have no promo or tier
     if queries.upload is None:
         shares = queries.run(bi_queries.get_promo_share_by_tier, body.filters)
@@ -224,13 +232,16 @@ def statlab_regression(body: RegressionRequest, db: Db) -> Any:
     term = models.primary_term
     naive = next(c for c in models.naive if c.term == term)
     adjusted = next(c for c in models.adjusted if c.term == term)
+    interpretation = models.interpretation
+    if origins:
+        interpretation = with_note(interpretation, profiler.origin_note(origins))
     return {
         "naive": models.naive,
         "adjusted": models.adjusted,
         "fit": models.fit,
         "vif": models.vif,
         "interpretation": with_statistics(
-            models.interpretation,
+            interpretation,
             **{f"naive_{term}": naive.estimate, f"adjusted_{term}": adjusted.estimate},
         ),
         "charts": {

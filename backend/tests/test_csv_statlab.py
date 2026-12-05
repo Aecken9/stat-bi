@@ -5,6 +5,7 @@ import json
 
 import numpy as np
 import pytest
+import statsmodels.api as sm
 from scipy import stats
 from test_api_endpoints import assert_shape
 
@@ -489,3 +490,90 @@ def test_lab_responses_carry_the_fixture_keys(lab):
     }
     for name, body in responses.items():
         assert set(fixture(name)) <= set(body), name
+
+
+# --- Regression inputs far from zero --------------------------------------------------------
+
+
+def regress(api, columns: dict, status: int = 200, **params) -> dict:
+    dataset = api.upload(to_csv(columns))["dataset_id"]
+    body = {"filters": {"dataset": dataset}, "controls": [], "family": "ols"} | params
+    response = api.client.post("/api/statlab/regression", json=body)
+    assert response.status_code == status, response.text
+    return response.json()
+
+
+def terms(body: dict, which: str = "adjusted") -> dict[str, dict]:
+    return {c["term"]: c for c in body[which]}
+
+
+def test_a_millisecond_timestamp_control_is_not_silently_dropped(csv_api):
+    rng = np.random.default_rng(SEED)
+    n = 500
+    elapsed = rng.random(n)  # the share of one week
+    stamp = 1_764_000_000_000 + (elapsed * 7 * 86_400_000).astype(np.int64)
+    promo = (rng.random(n) < elapsed).astype(int)  # later orders carry the promo more often
+    margin = np.round(100 * elapsed - 10 * promo + rng.normal(0, 5, n), 4)
+    columns = {"margin": margin.tolist(), "promo": promo.tolist(), "ts_ms": stamp.tolist()}
+    body = regress(csv_api, columns, outcome="margin", predictors=["promo"], controls=["ts_ms"])
+    days = (stamp - stamp.mean()) / 86_400_000
+    design = np.column_stack([np.ones(n), promo, days])
+    reference, residual = np.linalg.lstsq(design, margin, rcond=None)[:2]
+    assert terms(body, "naive")["promo"]["estimate"] > 15 and reference[1] < -8
+    assert terms(body)["promo"]["estimate"] == pytest.approx(reference[1], rel=1e-6)
+    assert terms(body)["ts_ms"]["estimate"] == pytest.approx(reference[2] / 86_400_000, rel=1e-6)
+    r2 = 1 - residual[0] / ((margin - margin.mean()) ** 2).sum()
+    assert body["fit"]["r2"] == pytest.approx(r2, rel=1e-9)
+    assert "ts_ms from 1,764," in body["interpretation"]["details"]["notes"]
+
+
+def test_a_long_serial_predictor_keeps_its_slope(csv_api):
+    k = np.arange(300)
+    y = np.round(0.02 * k + np.random.default_rng(SEED).normal(0, 1, k.size), 4)
+    columns = {"y": y.tolist(), "serial": (5_000_000_000 + k).tolist()}
+    body = regress(csv_api, columns, outcome="y", predictors=["serial"])
+    slope, at_middle = np.polyfit(k - 150, y, 1)
+    assert terms(body)["serial"]["estimate"] == pytest.approx(slope, rel=1e-6)
+    assert body["fit"]["r2"] > 0.7
+    assert "serial from 5,000,000,150" in body["interpretation"]["details"]["notes"]
+    assert terms(body)["Intercept"]["estimate"] == pytest.approx(at_middle, rel=1e-6)
+
+
+def test_a_logit_predictor_far_from_zero_is_fitted(csv_api):
+    rng = np.random.default_rng(SEED)
+    z = rng.standard_normal(400)
+    won = (rng.random(400) < 1 / (1 + np.exp(-z))).astype(int)
+    columns = {"won": won.tolist(), "x": np.round(1_000_000 + z, 6).tolist()}
+    body = regress(csv_api, columns, outcome="won", predictors=["x"], family="logit")
+    reference = sm.Logit(won, sm.add_constant(np.round(1_000_000 + z, 6) - 1_000_000)).fit(disp=0)
+    assert terms(body)["x"]["estimate"] == pytest.approx(reference.params[1], rel=1e-6)
+    assert terms(body)["x"]["p_value"] == pytest.approx(reference.pvalues[1], rel=1e-5)
+
+
+def test_an_ordinary_year_column_is_left_as_it_is(csv_api):
+    years = [2000 + i % 27 for i in range(100)]
+    columns = {"y": [i % 13 + 0.5 for i in range(100)], "year": years}
+    body = regress(csv_api, columns, outcome="y", predictors=["year"])
+    assert "origin" not in body["interpretation"]["details"]["notes"]
+
+
+@pytest.mark.parametrize("scale", [1e15, 1e-15])
+def test_a_predictor_on_an_extreme_scale_is_refused(csv_api, scale):
+    columns = {
+        "y": [i % 13 + 0.5 for i in range(100)],
+        "x": [scale * (i % 7 - 3.2) for i in range(100)],
+    }
+    body = regress(csv_api, columns, status=400, outcome="y", predictors=["x"])
+    assert "scale" in body["error"]["message"]
+
+
+def test_separation_is_refused_even_when_its_warning_is_lost(csv_api, monkeypatch):
+    class NeverRaised(Warning):
+        pass
+
+    # what a concurrent request that swaps the warning filters does to the engine's detection
+    monkeypatch.setattr("app.services.modeling.PerfectSeparationWarning", NeverRaised)
+    x = [-1e7] * 100 + [1.01e7] * 100
+    columns = {"won": [0] * 100 + [1] * 100, "x": x}
+    body = regress(csv_api, columns, status=422, outcome="won", predictors=["x"], family="logit")
+    assert "separates" in body["error"]["message"]

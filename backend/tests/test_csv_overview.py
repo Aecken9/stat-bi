@@ -269,7 +269,10 @@ def test_extreme_magnitudes_never_break_a_preset(csv_api, values):
     text = to_csv({"v": values, "h": [["a", "b", "c"][i % 3] for i in range(80)]})
     dataset = csv_api.upload(text)["dataset_id"]
     for check in overview(csv_api, dataset)["checks"]:
-        run_preset(csv_api, check["investigate"])
+        if "No Stat Lab module" in check["message"]:
+            assert_stands_in(csv_api, check)
+        else:
+            run_preset(csv_api, check["investigate"])
     body = {"filters": {"dataset": dataset}, "metric": "v", "trim_pct": 0}
     response = csv_api.client.post("/api/statlab/distribution", json=body)
     assert response.status_code in (200, 422), response.text
@@ -357,12 +360,6 @@ def test_without_numbers_the_presets_fall_back_to_the_row_count(csv_api):
     for check in body["checks"]:
         assert check["investigate"]["params"] == {"metric": "rows", "freq": "D"}
         run_preset(csv_api, check["investigate"])
-
-
-def test_a_check_that_nothing_can_investigate_is_left_out(csv_api):
-    dataset = csv_api.upload("tag,name\nx,anne\ny,bo\nx,cy\n")["dataset_id"]
-    body = overview(csv_api, dataset)
-    assert body["checks"] == [] and body["date_column"] is None
 
 
 def test_many_values_show_the_top_ten_and_skip_small_n(csv_api):
@@ -507,3 +504,100 @@ def test_leads_overview_numbers(shared_csv_api, leads):
     months = Counter(r[1][:7] for r in rows)
     assert [p["count"] for p in created["series"]] == [months[m] for m in sorted(months)]
     assert {"source", "region"} == set(of_kind(body, "multiple_comparisons"))
+
+
+# --- Presets that lead somewhere ------------------------------------------------------------
+
+
+def test_a_small_n_preset_picks_a_metric_that_varies_among_the_groups(csv_api):
+    n = 200
+    campaign = [None] * 20 + [f"c{i % 4}" for i in range(n - 25)] + ["rare"] * 5
+    columns = {
+        "amount": [i % 17 + 0.5 for i in range(n)],
+        "is_wholesale": [int(c is None) for c in campaign],  # no success in any campaign
+        "is_repeat": [i % 3 == 0 and 1 or 0 for i in range(n)],
+        "campaign": campaign,
+    }
+    dataset = csv_api.upload(to_csv(columns))["dataset_id"]
+    preset = of_kind(overview(csv_api, dataset), "small_n")["campaign"]["investigate"]
+    assert preset["params"] == {"metric": "is_repeat", "group_by": "campaign"}
+    run_preset(csv_api, preset)
+
+
+def test_a_small_n_preset_falls_back_to_a_continuous_metric(csv_api):
+    n = 200
+    campaign = [None] * 20 + [f"c{i % 4}" for i in range(n - 25)] + ["rare"] * 5
+    columns = {
+        "amount": [i % 17 + 0.5 for i in range(n)],
+        "is_wholesale": [int(c is None) for c in campaign],
+        "campaign": campaign,
+    }
+    dataset = csv_api.upload(to_csv(columns))["dataset_id"]
+    preset = of_kind(overview(csv_api, dataset), "small_n")["campaign"]["investigate"]
+    assert preset["params"]["metric"] == "amount" and len(preset["params"]["groups"]) == 2
+    run_preset(csv_api, preset)
+
+
+def test_a_comparison_preset_avoids_two_constant_groups(csv_api):
+    groups = ["a"] * 80 + ["b"] * 70 + ["c"] * 60 + ["d"] * 5
+    values = [1.5] * 80 + [1.5] * 70 + [i % 9 + 0.5 for i in range(65)]
+    dataset = csv_api.upload(to_csv({"v": values, "g": groups}))["dataset_id"]
+    preset = of_kind(overview(csv_api, dataset), "small_n")["g"]["investigate"]
+    assert "c" in preset["params"]["groups"]
+    run_preset(csv_api, preset)
+
+
+@pytest.mark.parametrize("span, freq", [(60, "D"), (7000, "W")])
+def test_small_n_fires_on_a_table_without_numbers(csv_api, span, freq):
+    days = [(START + dt.timedelta(days=i * (span - 1) // 99)).isoformat() for i in range(100)]
+    columns = {"day": days, "team": ["red"] * 90 + ["blue"] * 10}
+    dataset = csv_api.upload(to_csv(columns))["dataset_id"]
+    check = of_kind(overview(csv_api, dataset), "small_n")["team"]
+    assert check["investigate"]["params"] == {"metric": "rows", "freq": freq}
+    run_preset(csv_api, check["investigate"])
+
+
+def assert_stands_in(api, check: dict) -> None:
+    """The check says nothing can run, and its preset is refused cleanly."""
+    assert "No Stat Lab module can take this further" in check["message"]
+    preset = check["investigate"]
+    assert preset["module"] == "distribution"
+    body = preset["params"] | {"filters": preset["filters"]}
+    response = api.client.post("/api/statlab/distribution", json=body)
+    assert response.status_code == 400, response.text
+    assert "numeric column" in response.json()["error"]["message"]
+
+
+def test_small_n_and_missing_fire_on_a_text_only_table(csv_api):
+    columns = {
+        "team": ["red"] * 90 + ["blue"] * 10,
+        "note": [None] * 20 + [f"n{i % 2}" for i in range(80)],
+    }
+    dataset = csv_api.upload(to_csv(columns))["dataset_id"]
+    checks = overview(csv_api, dataset)["checks"]
+    assert [(c["kind"], c["column"]) for c in checks] == [("small_n", "team"), ("missing", "note")]
+    assert checks[0]["evidence"] == {"value": "blue", "n": 10, "n_small_values": 1}
+    assert checks[1]["evidence"] == {"n_missing": 20, "pct_missing": 20.0}
+    for check in checks:
+        assert_stands_in(csv_api, check)
+
+
+def test_no_preset_points_past_the_last_forecastable_year(csv_api):
+    days = [f"9999-{1 + i % 3:02d}-{1 + i % 28:02d}" for i in range(60)]
+    columns = {"day": days, "team": ["red"] * 50 + ["blue"] * 10}
+    dataset = csv_api.upload(to_csv(columns))["dataset_id"]
+    check = of_kind(overview(csv_api, dataset), "small_n")["team"]
+    assert_stands_in(csv_api, check)
+
+
+def test_a_significant_comparison_on_a_skewed_metric_carries_a_caution(csv_api):
+    groups = ["a", "b", "c"] * 100
+    values = [  # every tenth value is large, and group b sits higher
+        100.0 if i % 10 == 0 else 1.0 + i % 7 + (25 if g == "b" else 0)
+        for i, g in enumerate(groups)
+    ]
+    dataset = csv_api.upload(to_csv({"v": values, "g": groups}))["dataset_id"]
+    body = overview(csv_api, dataset)
+    assert next(c for c in body["cards"] if c["column"] == "v")["summary"]["skew"] > 1
+    check = of_kind(body, "multiple_comparisons")["g"]
+    assert check["severity"] == "warn" and "p-values can be too small" in check["message"]

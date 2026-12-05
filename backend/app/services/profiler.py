@@ -44,6 +44,15 @@ SMALL_N = 30
 MIN_EACH = 5  # 0/1 metrics: ones and zeros each side needs for the Welch approximation
 RELATIVE_SPREAD = 1e-12  # a smaller range, relative to the values, is below double precision
 DESIGN_BUDGET = 2e10  # rows x terms^3, the cost of a regression with its VIFs
+# Regression inputs: beyond these a fit in doubles loses digits (measured on the engine).
+OFFSET_CONDITION = 1e7  # (mean^2 + sd^2) / sd of a column far from zero: move its origin
+MAX_SCALE_RATIO = 1e12  # between the typical sizes of the numeric inputs and the intercept's 1
+SEPARATED_AUC = 1 - 1e-13  # a logit that orders every pair correctly has no finite estimate
+PRESET_BINARIES = 5  # 0/1 columns a check's preset may choose from
+NOTHING_TO_RUN = (
+    " No Stat Lab module can take this further: that needs a numeric column with some spread, "
+    "or a date column covering two weeks or more."
+)
 MAX_SAFE_INTEGER = 2**53  # the largest integer a browser holds exactly
 SKEW_WARN, SKEW_CRITICAL = 1.0, 3.0
 MISSING_FLAG_PCT, MISSING_WARN_PCT = 1.0, 10.0
@@ -377,6 +386,55 @@ def check_regression_frame(frame: pd.DataFrame, columns: Sequence[ColumnProfile]
         )
 
 
+def condition_inputs(
+    frame: pd.DataFrame, columns: Sequence[ColumnProfile]
+) -> tuple[pd.DataFrame, dict[str, float]]:
+    """Make the numeric inputs of a regression safe to fit, or refuse.
+
+    `columns` is the outcome followed by the inputs. A column far from zero for its spread, such
+    as a timestamp in milliseconds or a long serial number, is measured from a round number near
+    its mean: left alone, the least-squares solver silently drops it. Only the intercept changes
+    meaning. Returns the frame and the origin of every column that moved. Inputs whose sizes are
+    too far from 1 or from each other raise ValueError.
+    """
+    complete = frame[[c.name for c in columns]].dropna()
+    shifted, origins, sizes = frame.copy(), {}, {}
+    for column in columns[1:]:
+        if column.role != "numeric" or len(complete) < 2:
+            continue
+        values = complete[column.name].to_numpy(dtype=float)
+        mean, sd = float(values.mean()), float(values.std())
+        if np.ptp(values) == 0 or sd == 0:
+            continue
+        origin = 0.0
+        if abs(mean) > sd and (mean * mean + sd * sd) / sd > OFFSET_CONDITION:
+            unit = 10.0 ** math.floor(math.log10(sd))
+            origin = round(mean / unit) * unit
+            shifted[column.name] = frame[column.name] - origin
+            origins[column.name] = origin
+        sizes[column.name] = math.sqrt(float(np.mean((values - origin) ** 2)))
+    if sizes and max(1.0, *sizes.values()) / min(1.0, *sizes.values()) > MAX_SCALE_RATIO:
+        worst = max(sizes, key=lambda name: abs(math.log10(sizes[name])))
+        raise ValueError(
+            f"column {worst!r} is on a scale too far from the other terms for a reliable fit; "
+            "express it in larger or smaller units"
+        )
+    return shifted, origins
+
+
+def origin_note(origins: Mapping[str, float]) -> str:
+    """What `condition_inputs` moved, in words."""
+
+    def shown(value: float) -> str:
+        return f"{int(value):,}" if value.is_integer() else f"{value:.12g}"
+
+    moved = ", ".join(f"{name} from {shown(origin)}" for name, origin in origins.items())
+    return (
+        f"To keep the fit accurate, these columns are measured from a nearby origin: {moved}. "
+        "Their coefficients are unchanged; the intercept is the value at that origin."
+    )
+
+
 def safe_ids(ids: pd.Series) -> np.ndarray:
     """Row ids as they can be sent: integers a browser would round become text."""
     if (
@@ -549,13 +607,10 @@ def date_card(column: str, daily: pd.DataFrame) -> DateCard:
 
 
 def check_metrics(profile: TableProfile) -> list[ColumnProfile]:
-    """The metrics the checks' presets use: the first numeric column and the first binary one."""
-    numeric = profile.numeric
-    first_binary = next((c for c in numeric if c.binary), None)
-    picked = numeric[:1]
-    if first_binary is not None and first_binary not in picked:
-        picked.append(first_binary)
-    return picked
+    """The metrics the checks read: the first numeric column, then up to five 0/1 columns."""
+    picked = profile.numeric[:1]
+    binaries = [c for c in profile.numeric if c.binary and c not in picked]
+    return picked + binaries[:PRESET_BINARIES]
 
 
 @dataclass(frozen=True)
@@ -580,28 +635,46 @@ def _preset(inputs: CheckInputs, module: str, params: dict[str, Any]) -> StatLab
     return StatLabPreset(module=module, params=params, filters={"dataset": inputs.dataset_id})
 
 
+def _varies(values: pd.Series) -> bool:
+    if values.empty:
+        return False
+    low, high = float(values.min()), float(values.max())
+    return high > low and not below_precision(low, high)
+
+
 def _comparison_preset(
     inputs: CheckInputs, group: str, metric_index: int, standout: str | None = None
 ) -> StatLabPreset | None:
-    """A hypothesis preset that the API accepts for this data, or None.
+    """A hypothesis preset that the API accepts and that has something to compare, or None.
 
-    A binary metric runs every group against the pooled rate. A continuous one needs two named
-    groups of at least 30 values: `standout` (or the largest) against the largest other.
+    The metric must vary over the rows that have a group (a rate that is zero everywhere says
+    nothing). A binary metric runs every group against the pooled rate. A continuous one needs
+    two named groups of at least 30 values: `standout` (or the largest group that varies, else
+    the largest) against the largest other, at least one of the two varying.
     """
     frame = inputs.pairs.get(group)
     metrics = check_metrics(inputs.profile)
     if frame is None or metric_index >= len(metrics):
         return None
     metric = metrics[metric_index]
-    sizes = frame.dropna(subset=["group", f"m{metric_index}"])["group"].value_counts()
+    value = f"m{metric_index}"
+    rows = frame.dropna(subset=["group", value])
+    if not _varies(rows[value]):
+        return None
+    labels = rows["group"].astype(str)
+    sizes = labels.value_counts()
     params: dict[str, Any] = {"metric": metric.name, "group_by": group}
     if metric.binary:
         return _preset(inputs, "hypothesis", params) if len(sizes) >= 2 else None
-    large = sorted((str(g) for g, n in sizes.items() if n >= SMALL_N), key=lambda g: (-sizes[g], g))
+    large = [str(g) for g, n in sizes.items() if n >= SMALL_N]
     if len(large) < 2:
         return None
+    varying = {g for g in large if _varies(rows[value][labels == g])}
+    large.sort(key=lambda g: (g not in varying, -sizes[g], g))
     second = standout if standout in large else large[1]
     first = next(g for g in large if g != second)
+    if not varying & {first, second}:
+        return None
     return _preset(inputs, "hypothesis", params | {"groups": [first, second]})
 
 
@@ -615,9 +688,19 @@ def _fallback_preset(inputs: CheckInputs) -> StatLabPreset | None:
     for column in inputs.profile.numeric:
         if _describable(inputs.summaries[column.name]):
             return _preset(inputs, "distribution", {"metric": column.name, "trim_pct": 0})
-    if MIN_SERIES_DAYS <= inputs.date_span <= MAX_PERIODS:
-        return _preset(inputs, "timeseries", {"metric": ROWS_METRIC, "freq": "D"})
+    if MIN_SERIES_DAYS <= inputs.date_span <= MAX_PERIODS * 7:
+        freq = "D" if inputs.date_span <= MAX_PERIODS else "W"
+        return _preset(inputs, "timeseries", {"metric": ROWS_METRIC, "freq": freq})
     return None
+
+
+def _stand_in_preset(inputs: CheckInputs, column: str) -> StatLabPreset:
+    """For a table no module can run on: the API refuses it with a plain `bad_filter` or 422.
+
+    `OverviewCheck.investigate` is required by the contract, and a column's small or missing
+    values are worth reporting anyway (BOARD change request 13 asks to make it optional).
+    """
+    return _preset(inputs, "distribution", {"metric": column, "trim_pct": 0})
 
 
 def _check(preset: StatLabPreset | None, **fields: Any) -> list[OverviewCheck]:
@@ -666,9 +749,14 @@ def _skew_checks(inputs: CheckInputs) -> list[OverviewCheck]:
 
 
 def _small_n_checks(inputs: CheckInputs) -> list[OverviewCheck]:
-    """One check per categorical column that has a value with fewer than 30 rows."""
+    """One check per categorical column that has a value with fewer than 30 rows.
+
+    Its preset compares the column's groups on a 0/1 metric that varies among them, else on the
+    first numeric column, else it falls back.
+    """
     found = []
-    binary_index = next((i for i, c in enumerate(check_metrics(inputs.profile)) if c.binary), 0)
+    metrics = check_metrics(inputs.profile)
+    order = sorted(range(len(metrics)), key=lambda i: not metrics[i].binary)
     for column in inputs.profile.columns:
         if column.role != "categorical" or column.n_unique > GROUP_VALUES[1]:
             continue
@@ -679,16 +767,18 @@ def _small_n_checks(inputs: CheckInputs) -> list[OverviewCheck]:
         smallest = small.sort_values(["count", "value"]).iloc[0]
         value, n, others = str(smallest["value"]), int(smallest["count"]), len(small) - 1
         more = f" {others} more of its values also have fewer than {SMALL_N}." if others else ""
-        preset = _comparison_preset(inputs, column.name, binary_index) or _fallback_preset(inputs)
+        candidates = (_comparison_preset(inputs, column.name, i) for i in order)
+        preset = next(filter(None, candidates), None) or _fallback_preset(inputs)
+        stuck = "" if preset else NOTHING_TO_RUN
         found += _check(
-            preset,
+            preset or _stand_in_preset(inputs, column.name),
             kind="small_n",
             severity="warn",
             column=column.name,
             title=f"{column.name} has values with too few rows to compare",
             message=(
                 f"{column.name} = {value} has only {n} rows; any rate or average for it is very "
-                f"noisy.{more}"
+                f"noisy.{more}{stuck}"
             ),
             evidence={"value": value, "n": n, "n_small_values": len(small)},
         )
@@ -708,15 +798,17 @@ def _missing_checks(inputs: CheckInputs) -> list[OverviewCheck]:
             preset = _preset(inputs, "distribution", {"metric": name, "trim_pct": 0})
         elif column.role == "categorical":
             preset = _comparison_preset(inputs, name, 0)
+        preset = preset or _fallback_preset(inputs)
+        stuck = "" if preset else NOTHING_TO_RUN
         found += _check(
-            preset or _fallback_preset(inputs),
+            preset or _stand_in_preset(inputs, name),
             kind="missing",
             severity="warn" if pct > MISSING_WARN_PCT else "info",
             column=name,
             title=f"Some {name} values are missing",
             message=(
                 f"{column.n_missing:,} of {n_rows:,} rows ({pct:.1f}%) have no {name}; they are "
-                "left out of any statistic that uses it."
+                f"left out of any statistic that uses it.{stuck}"
             ),
             evidence={"n_missing": column.n_missing, "pct_missing": round(pct, 2)},
         )
@@ -728,7 +820,9 @@ def welch_against_rest(frame: pd.DataFrame, metric: str) -> dict[str, float]:
 
     `frame` has `group` and `metric` columns. A comparison is left out when the group or the rest
     has under 30 values or does not vary, or, for a 0/1 metric, holds under 5 ones or 5 zeros:
-    there the t approximation can report near-certainty from noise.
+    there the t approximation can report near-certainty from noise. These guards do not make
+    Welch exact: on skewed, zero-heavy or rare-event metrics with many groups its p-values can
+    still be too small.
     """
     rows = frame.dropna(subset=["group", metric])
     groups = rows["group"].astype(str).to_numpy()
@@ -754,6 +848,8 @@ def _multiple_comparison_checks(inputs: CheckInputs) -> list[OverviewCheck]:
     if not metrics:
         return []
     metric = metrics[0].name
+    skew = inputs.summaries[metric].skew
+    skewed = skew is not None and abs(skew) > SKEW_WARN
     low, high = COMPARISON_GROUPS
     found = []
     for column in inputs.profile.groupable:
@@ -776,6 +872,12 @@ def _multiple_comparison_checks(inputs: CheckInputs) -> list[OverviewCheck]:
             title = f"No {column.name} group stands out {scope}"
             outcome = f"none is significant (min q = {min_q:.2g})"
         preset = _comparison_preset(inputs, column.name, 0, standout) or _fallback_preset(inputs)
+        caution = ""
+        if significant and skewed:
+            caution = (
+                f" {metric} is strongly skewed, so these p-values can be too small; confirm "
+                "the difference in the Stat Lab before acting."
+            )
         untested = ""
         if skipped:
             untested = f" Not tested, having too few or unvarying values: {skipped} of the groups."
@@ -788,7 +890,7 @@ def _multiple_comparison_checks(inputs: CheckInputs) -> list[OverviewCheck]:
             message=(
                 f"Comparing {metric} in each of {tested} {column.name} groups with the rest: the "
                 f"smallest raw {format_p(min_p)} ({standout}), and after Benjamini-Hochberg "
-                f"correction {outcome}.{untested}"
+                f"correction {outcome}.{untested}{caution}"
             ),
             evidence={
                 "groups_tested": tested,
@@ -804,8 +906,8 @@ def _multiple_comparison_checks(inputs: CheckInputs) -> list[OverviewCheck]:
 def overview_checks(inputs: CheckInputs) -> list[OverviewCheck]:
     """All Statistical Lens checks of Wave 3 pin 2, grouped by kind, columns in file order.
 
-    A check whose data supports no Stat Lab module at all (no numeric column and no usable date
-    column) is left out, since every check must carry a runnable preset.
+    On a table no Stat Lab module can run on (no numeric column and no usable date column), the
+    `small_n` and `missing` checks still fire; their message says so (see `_stand_in_preset`).
     """
     return [
         *_skew_checks(inputs),
