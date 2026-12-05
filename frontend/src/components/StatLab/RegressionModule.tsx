@@ -83,6 +83,11 @@ function formatCoef(value: number, decimals: number, signed = false): string {
   return `${signed && value > 0 ? '+' : ''}${value.toPrecision(2)}`;
 }
 
+/** What a fit was asked for, whatever order its terms were ticked in. */
+function modelKey(outcome: string, predictors: string[], controls: string[]): string {
+  return JSON.stringify([outcome, [...predictors].sort(), [...controls].sort()]);
+}
+
 function residualCaption(family: string, breuschPaganP: number | null | undefined): string {
   if (family === 'logit') {
     return 'A logistic fit leaves one band of residuals per outcome value; the spread is not a variance check.';
@@ -108,6 +113,7 @@ export function RegressionModule({
 
   const [response, setResponse] = useState<RegressionResponse | null>(null);
   const [runFamily, setRunFamily] = useState<'ols' | 'logit'>('ols');
+  const [runModel, setRunModel] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<ModuleErrorState | null>(null);
 
@@ -139,6 +145,7 @@ export function RegressionModule({
         if (controller.signal.aborted) return;
         setResponse(res);
         setRunFamily(payload.family);
+        setRunModel(modelKey(payload.outcome, payload.predictors, payload.controls ?? []));
         setLoading(false);
       })
       .catch((err: unknown) => {
@@ -634,6 +641,16 @@ export function RegressionModule({
       </form>
 
       {error && <ModuleErrorBanner error={error} onRetry={handleSubmit} />}
+
+      {response && !loading && runModel !== modelKey(outcome, predictors, controls) && (
+        <p
+          role="status"
+          data-testid="regression-stale"
+          className="rounded-md border border-warning/30 bg-warning-subtle px-3 py-2 text-xs font-medium text-warning"
+        >
+          The results below are from the previous settings. Click Fit Models to update them.
+        </p>
+      )}
 
       {loading && !response && (
         <div className="rounded-lg border border-border bg-surface p-8 text-center text-xs text-ink-muted shadow-card">

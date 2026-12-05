@@ -83,7 +83,7 @@ function badgeMeta(badge: KpiLens['badge']): {
       };
     case 'warning':
       return {
-        label: 'Warning',
+        label: 'Too few to test',
         symbol: '▲',
         classes: 'bg-warning-subtle text-warning border-warning/25',
       };
@@ -308,7 +308,7 @@ export function KpiStrip({
                             {badge.symbol}
                           </span>
                           <span>{badge.label}</span>
-                          {Number.isFinite(lensInfo.p_value) && (
+                          {lensInfo.badge !== 'warning' && Number.isFinite(lensInfo.p_value) && (
                             <>
                               <span className="opacity-70">·</span>
                               <span>{formatPValue(lensInfo.p_value)}</span>

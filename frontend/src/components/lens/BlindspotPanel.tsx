@@ -58,6 +58,8 @@ const EVIDENCE_LABELS: Record<string, string> = {
   shrunk_pct: 'adjusted rate',
   shrunk_rank: 'adjusted rank',
   mean_change_pct: 'mean change',
+  mean_change_excl_top1pct: 'mean change without top 1%',
+  mean_change_excl_wholesale_pct: 'mean change without wholesale',
   median_change_pct: 'median change',
   skew: 'skew',
   wholesale_orders: 'wholesale orders',
@@ -97,7 +99,7 @@ function formatEvidenceValue(key: string, value: number | string): string {
     const sign = value > 0 ? '+' : value < 0 ? '−' : '';
     return `${sign}${Math.abs(value).toFixed(2)} pp`;
   }
-  if (/_pct$/i.test(key)) {
+  if (/_pct$|_excl_top1pct$/i.test(key)) {
     const sign = /change|delta|lift/i.test(key) && value > 0 ? '+' : '';
     return `${sign}${value.toFixed(1)}%`;
   }

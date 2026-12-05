@@ -203,6 +203,10 @@ export function toModuleError(err: unknown): ModuleErrorState {
   if (err instanceof ApiError) {
     return { code: err.code, message: err.message };
   }
+  if (err instanceof TypeError) {
+    // fetch rejects with a TypeError when the server cannot be reached.
+    return { code: 'request_failed', message: 'The API could not be reached.' };
+  }
   if (err instanceof Error) {
     return { code: 'request_failed', message: err.message };
   }

@@ -784,6 +784,29 @@ function MultiGroupResultView({
       hoverinfo: 'skip',
     });
 
+    if (showShrunkOnFunnel) {
+      const withShrunk = groups.filter((g) => isFiniteNumber(g.shrunk_pct));
+      if (withShrunk.length > 0) {
+        traces.push({
+          type: 'scatter',
+          mode: 'markers',
+          name: 'EB Shrunk',
+          x: withShrunk.map((g) => g.n),
+          y: withShrunk.map((g) => g.shrunk_pct as number),
+          text: withShrunk.map((g) => g.name),
+          marker: {
+            // Wider than the status markers drawn over it, so neither hides the other.
+            size: 14,
+            color: theme.colors.accent,
+            symbol: 'x-thin',
+            line: { color: theme.colors.accent, width: 1.5 },
+          },
+          hovertemplate:
+            '<b>%{text}</b> (EB shrunk)<br>n = %{x:,}<br>Shrunk rate: %{y:.2f}%<extra></extra>',
+        });
+      }
+    }
+
     const sigGroups = groups.filter((g) => g.significant);
     const nonSigGroups = groups.filter((g) => !g.significant);
 
@@ -832,27 +855,6 @@ function MultiGroupResultView({
         hovertemplate:
           '<b>%{text}</b><br>n = %{x:,}<br>Raw rate: %{y:.2f}%<br>EB shrunk: %{customdata[0]}<br>p = %{customdata[1]} · q = %{customdata[2]}<extra></extra>',
       });
-    }
-
-    if (showShrunkOnFunnel) {
-      const withShrunk = groups.filter((g) => isFiniteNumber(g.shrunk_pct));
-      if (withShrunk.length > 0) {
-        traces.push({
-          type: 'scatter',
-          mode: 'markers',
-          name: 'EB Shrunk',
-          x: withShrunk.map((g) => g.n),
-          y: withShrunk.map((g) => g.shrunk_pct as number),
-          text: withShrunk.map((g) => g.name),
-          marker: {
-            size: 6,
-            color: theme.colors.accent,
-            symbol: 'x',
-          },
-          hovertemplate:
-            '<b>%{text}</b> (EB shrunk)<br>n = %{x:,}<br>Shrunk rate: %{y:.2f}%<extra></extra>',
-        });
-      }
     }
 
     const layout: Partial<Layout> = {

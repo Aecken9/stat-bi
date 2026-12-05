@@ -15,8 +15,9 @@ import { ErrorPanel } from './components/PanelMessage';
 import { SqlDrawer } from './components/SqlDrawer';
 import { StatLabWorkbench } from './components/StatLab';
 import { toModuleError } from './components/StatLab/format';
-import type { ModuleErrorState } from './components/StatLab/types';
+import type { ModuleErrorState, StatLabPreset } from './components/StatLab/types';
 import { dashboardCoverage } from './state/coverage';
+import { focusWhenShown, statLabTab } from './state/focus';
 import { useDashboardStore, type NavSection } from './state/lens';
 import { usePanel } from './state/usePanel';
 import { datasetLabel } from './state/datasetLabel';
@@ -109,6 +110,10 @@ export default function App() {
   const setActiveNav = useDashboardStore((s) => s.setActiveNav);
   const setDataset = useDashboardStore((s) => s.setDataset);
   const openStatLabWithPreset = useDashboardStore((s) => s.openStatLabWithPreset);
+  const investigate = (preset: StatLabPreset) => {
+    openStatLabWithPreset(preset);
+    focusWhenShown(statLabTab(preset.module));
+  };
   const clearStatLabPreset = useDashboardStore((s) => s.clearStatLabPreset);
   const hydrateFromUrl = useDashboardStore((s) => s.hydrateFromUrl);
 
@@ -547,7 +552,7 @@ export default function App() {
                   onRetry={retry}
                   onLeave={() => setDataset(DEFAULT_DATASET)}
                   onInspectSql={handleInspectSql}
-                  onInvestigate={openStatLabWithPreset}
+                  onInvestigate={investigate}
                 />
               ) : (
                 <>
@@ -562,7 +567,7 @@ export default function App() {
                     notice={kpis.notice}
                     onRetry={retry}
                     onInspectSql={handleInspectSql}
-                    onInvestigate={openStatLabWithPreset}
+                    onInvestigate={investigate}
                   />
 
                   <DashboardGrid
@@ -570,7 +575,7 @@ export default function App() {
                     blindspots={allBlindspots}
                     onRetry={retry}
                     onInspectSql={handleInspectSql}
-                    onInvestigate={openStatLabWithPreset}
+                    onInvestigate={investigate}
                   />
                 </>
               )}
@@ -634,7 +639,7 @@ export default function App() {
                         <div>
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-sm font-medium text-ink">
-                              {ds.name}
+                              {ds.source === 'builtin' ? ds.name : datasetLabel(ds.id, datasets)}
                             </span>
                             <span
                               className={`rounded-sm px-2 py-0.5 text-[11px] font-medium ${

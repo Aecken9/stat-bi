@@ -336,11 +336,12 @@ function UploadForm({
           <div
             role="alert"
             data-testid="csv-upload-error"
+            data-error-code={error.code}
             className="rounded-md border border-critical/30 bg-critical-subtle px-4 py-3 text-xs"
           >
             <div className="flex items-center gap-2">
-              <span className="rounded-sm border border-critical/30 bg-surface px-1.5 py-0.5 font-mono text-[10px] font-semibold text-critical">
-                {error.code}
+              <span aria-hidden="true" className="text-[10px] text-critical">
+                ▲
               </span>
               <span className="font-semibold text-critical">Upload failed</span>
             </div>

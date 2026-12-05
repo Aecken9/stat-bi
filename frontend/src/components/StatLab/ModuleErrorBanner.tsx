@@ -22,10 +22,15 @@ function errorMeta(code: string): { label: string; hint: string } {
         label: 'Dataset Not Found',
         hint: 'Switch back to an available dataset in the top header bar.',
       };
+    case 'request_failed':
+      return {
+        label: 'Connection Problem',
+        hint: 'Check that the API is running, then retry.',
+      };
     default:
       return {
         label: 'Analysis Error',
-        hint: 'Verify the API server is running or switch to mock mode, then retry.',
+        hint: 'Retry; if it fails again, check that the API is running.',
       };
   }
 }
@@ -37,6 +42,7 @@ export function ModuleErrorBanner({ error, onRetry }: ModuleErrorBannerProps) {
     <div
       role="alert"
       data-testid="statlab-error-banner"
+      data-error-code={error.code}
       className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-critical/30 bg-critical-subtle px-4 py-3.5 text-xs"
     >
       <div className="min-w-0 flex-1 space-y-1">
@@ -44,9 +50,6 @@ export function ModuleErrorBanner({ error, onRetry }: ModuleErrorBannerProps) {
           <span className="inline-flex items-center gap-1 rounded-sm border border-critical/30 bg-surface px-1.5 py-0.5 font-mono text-[11px] font-semibold text-critical">
             <span aria-hidden="true">▲</span>
             {meta.label}
-          </span>
-          <span className="font-mono text-[11px] text-critical/80">
-            {error.code}
           </span>
         </div>
         <p className="text-sm font-medium text-ink">{error.message}</p>

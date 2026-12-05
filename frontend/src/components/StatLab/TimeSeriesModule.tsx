@@ -307,6 +307,7 @@ export function TimeSeriesModule({
           margin: sharedMargin,
           xaxis: { range: xRange, showticklabels: false },
           yaxis: { title: { text: 'Seasonal' }, zeroline: true },
+          shapes: cpShapes,
         } as Partial<Layout>,
       },
       resid: {
@@ -520,7 +521,14 @@ export function TimeSeriesModule({
                   className={`mt-1.5 w-full rounded-md border bg-surface-subtle px-3 py-2 tabular-nums text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                     horizonValid ? 'border-border' : 'border-critical'
                   }`}
+                  aria-invalid={!horizonValid}
+                  aria-describedby={horizonValid ? undefined : 'timeseries-horizon-error'}
                 />
+                {!horizonValid && (
+                  <p id="timeseries-horizon-error" className="mt-1 text-[11px] text-critical">
+                    Enter a whole number, 1–365.
+                  </p>
+                )}
               </div>
 
               {supportsDeviceFilter && (
@@ -693,7 +701,8 @@ export function TimeSeriesModule({
                     Short-Term Forecast with 80% &amp; 95% Prediction Intervals
                   </h4>
                   <p className="mt-0.5 text-xs text-ink-muted">
-                    Trailing 60 observed periods followed by {response.forecast.length}-step ETS forecast.
+                    Trailing {Math.min(60, response.stl.length)} observed periods followed by{' '}
+                    {response.forecast.length}-step ETS forecast.
                   </p>
                 </div>
 

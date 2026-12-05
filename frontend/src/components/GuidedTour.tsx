@@ -50,10 +50,13 @@ export function GuidedTour() {
   }, [exit]);
 
   // A summary link goes somewhere new, from the user's own filters.
-  const leaveForLink = useCallback(() => {
-    exit();
-    restoreUserView({ scroll: false });
-  }, [exit]);
+  const leaveForLink = useCallback(
+    (options: { scroll: boolean }) => {
+      exit();
+      restoreUserView(options);
+    },
+    [exit],
+  );
 
   const onDemoData = useDashboardStore((s) => s.filters.dataset === TOUR_DATASET);
 

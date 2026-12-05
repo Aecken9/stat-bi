@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useRef } from 'react';
 import { useDashboardStore } from '../state';
+import { focusWhenShown, statLabTab } from '../state/focus';
 import { presetFrom, type TourAudit } from './audit';
 import { changepointSummary } from './copy';
 import { DOCK_OFFSET_PX } from './layout';
@@ -15,7 +16,8 @@ export interface TourDockProps {
   /** Close the tour and return focus to the launcher. */
   onExit: () => void;
   /** Close the tour because the user is following a link out of it. */
-  onLeave: () => void;
+  /** Close the tour for a summary link; `scroll` returns the page to where the user was. */
+  onLeave: (options: { scroll: boolean }) => void;
 }
 
 const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent';
@@ -71,31 +73,20 @@ function StatusLine({
   );
 }
 
-const FOCUS_WAIT_MS = 3000;
 
-/** Move focus to a link's destination once it has rendered. */
-function focusWhenShown(selector: string): void {
-  const until = Date.now() + FOCUS_WAIT_MS;
-  const attempt = () => {
-    const destination = document.querySelector<HTMLElement>(selector);
-    if (destination) destination.focus({ preventScroll: true });
-    else if (Date.now() < until) requestAnimationFrame(attempt);
-  };
-  requestAnimationFrame(attempt);
-}
-
-function Summary({ audit, onLeave }: { audit: TourAudit; onLeave: () => void }) {
+function Summary({ audit, onLeave }: { audit: TourAudit; onLeave: TourDockProps['onLeave'] }) {
   // No waiting on the audit here: a late navigation would pull the user back.
   const openLatency = () => {
-    onLeave();
+    onLeave({ scroll: false });
     useDashboardStore.getState().openStatLabWithPreset(presetFrom(audit, 'changepoint'));
     window.scrollTo({ top: 0, behavior: 'instant' });
-    focusWhenShown('[data-testid="statlab-tab-timeseries"][aria-selected="true"]');
+    focusWhenShown(statLabTab('timeseries'));
   };
   // The upload modal's state lives in App; the header button is its way in.
   const openUpload = () => {
     const upload = document.querySelector<HTMLButtonElement>('[data-testid="upload-csv-button"]');
-    onLeave();
+    // The upload opens over the user's own page, where closing it leaves them.
+    onLeave({ scroll: Boolean(upload) });
     if (!upload) {
       useDashboardStore.getState().setActiveNav('data');
       return;
