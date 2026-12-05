@@ -221,3 +221,19 @@ d. Regression predictors list categorical columns with 2–50 values only; `smal
 e. The `id` role needs an id *name* (pin 1). An all-distinct integer measure (revenue in whole units) stays `numeric`,
    and a name merely ending in the letters "id" (`amount_paid`, `AmountPaid`, `PAID`) does not count. Text-only uploads:
    see CCR #13 (W4).
+
+
+## Wave 4 pins (orchestrator, 2026-12-05): polish contract changes
+L-POLISH applies these in `schemas.py`, regenerates `frontend/src/api/types.ts`, updates the mocks and both sides in one PR.
+
+1. **KPI `delta_pct` is nullable (CCR #6c).** `Kpi.delta_pct: number | null`; `null` when `previous` is 0 (today it is sent
+   as 0, which reads as "no change"). The KPI card shows "new" (or an em dash) instead of a percentage, and no up/down colour.
+2. **Grouping values in the Stat Lab options (CCR #12).** `GroupOption` gains `values: string[] | null`. For every
+   `hypothesis.group_by` entry, `values` lists what that grouping can take on the whole dataset (filters ignored):
+   categorical columns by row count, largest first (at most 50, the pin 3 limit); date parts (`<date>:month`,
+   `<date>:quarter`) in chronological order over the data's range, formatted exactly as the hypothesis endpoint names
+   its groups; NovaCart groupings likewise (channels, regions, devices, tiers, campaigns, months, quarters).
+   `regression.predictors` entries send `null`. The two-group form offers exactly these values.
+3. **Optional Investigate on overview checks (CCR #13).** `OverviewCheck.investigate: StatLabPreset | null`; `null`
+   when no Stat Lab module can run on the table (for example, a text-only upload without a usable date column). The
+   check's message says why, and the UI hides its Investigate button.
