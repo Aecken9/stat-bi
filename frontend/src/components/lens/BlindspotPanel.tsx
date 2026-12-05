@@ -43,7 +43,40 @@ function severityMeta(severity: Blindspot['severity']): {
   }
 }
 
+const EVIDENCE_LABELS: Record<string, string> = {
+  p_value: 'p',
+  z: 'z',
+  delta_pct: 'change',
+  rate_effect_pp: 'rate effect',
+  mix_effect_pp: 'mix effect',
+  paid_social_share_change_pp: 'Paid Social share',
+  shifted_channel: 'largest shift',
+  shifted_channel_share_change_pp: 'its share',
+  campaign: 'campaign',
+  n_sessions: 'sessions',
+  raw_pct: 'raw rate',
+  shrunk_pct: 'adjusted rate',
+  shrunk_rank: 'adjusted rank',
+  mean_change_pct: 'mean change',
+  median_change_pct: 'median change',
+  skew: 'skew',
+  wholesale_orders: 'wholesale orders',
+  naive_effect_usd: 'raw effect',
+  adjusted_effect_usd: 'adjusted effect',
+  naive_p_value: 'raw p',
+  adjusted_p_value: 'adjusted p',
+  date: 'date',
+  shift_ms: 'shift',
+  shift_pct: 'relative shift',
+  device: 'device',
+  campaigns_tested: 'campaigns tested',
+  significant_after_bh: 'significant after BH',
+  min_q_value: 'smallest q',
+};
+
 function formatEvidenceKey(key: string): string {
+  const known = EVIDENCE_LABELS[key];
+  if (known) return known;
   return key
     .replace(/_pp$/i, '')
     .replace(/_pct$/i, '')

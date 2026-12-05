@@ -231,6 +231,7 @@ def statlab_regression(body: RegressionRequest, db: Db) -> Any:
             body.controls,
             body.family,
             unit=_unit(queries, body.outcome),
+            names=None if queries.upload is not None else bi_queries.PROSE_NAMES,
         )
     # The engine learns of separation from a warning, which a concurrent request can swallow.
     if body.family == "logit":

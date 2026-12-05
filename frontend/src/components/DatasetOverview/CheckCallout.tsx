@@ -40,6 +40,13 @@ function severityMeta(severity: OverviewCheck['severity']): {
   }
 }
 
+const KIND_LABELS: Record<CheckCalloutProps['check']['kind'], string> = {
+  skew: 'skew',
+  small_n: 'small groups',
+  missing: 'missing values',
+  multiple_comparisons: 'multiple comparisons',
+};
+
 const EVIDENCE_LABELS: Record<string, string> = {
   skew: 'skew',
   mean: 'mean',
@@ -94,7 +101,7 @@ export function CheckCallout({ check, onInvestigate }: CheckCalloutProps) {
               {meta.label}
             </span>
             <span className="rounded-sm bg-surface/80 px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
-              {check.kind.replace(/_/g, ' ')}
+              {KIND_LABELS[check.kind]}
             </span>
           </div>
           <p className="font-semibold text-ink">{check.title}</p>

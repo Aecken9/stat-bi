@@ -2,7 +2,7 @@
 
 import math
 import warnings
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -235,6 +235,12 @@ def _effect_text(coef: Coef, family: Family, unit: Unit | None = None) -> str:
     return f"an odds ratio of {format_number(math.exp(min(coef.estimate, 700)))}"
 
 
+def _prose_term(term: str, names: Mapping[str, str]) -> str:
+    """A model term as prose says it: the column's name if one is given, plus any `[level]`."""
+    column, bracket, level = term.partition("[")
+    return names.get(column, column) + bracket + level
+
+
 def _interpret_models(
     *,
     family: Family,
@@ -250,26 +256,30 @@ def _interpret_models(
     assumptions: list[Assumption],
     formula: str,
     unit: Unit | None,
+    names: Mapping[str, str],
 ) -> Interpretation:
-    term = adjusted.term
+    term = _prose_term(adjusted.term, names)
+    outcome = names.get(outcome, outcome)
     significant = adjusted.p_value < alpha
     naive_significant = naive.p_value < alpha
     flipped = naive_significant and naive.estimate * adjusted.estimate < 0
-    held = ", ".join(controls)
+    held = ", ".join(names.get(c, c) for c in controls)
+    verb = "is" if len(controls) == 1 else "are"
     if not controls:
         headline = f"No usable controls: the {term} effect on {outcome} is unadjusted"
         action = "Add controls for likely confounders before acting."
     elif significant and flipped:
         side = "lower" if adjusted.estimate < 0 else "higher"
         headline = (
-            f"The {term} effect reverses: it goes with {side} {outcome} once {held} are held equal"
+            f"The {term} effect reverses: it goes with {side} {outcome} "
+            f"once {held} {verb} held equal"
         )
         action = (
             "Do not decide from the raw comparison. Use the adjusted estimate, and confirm it "
             "with a randomized test before a large change."
         )
     elif significant and not naive_significant:
-        headline = f"A {term} association with {outcome} appears once {held} are held equal"
+        headline = f"A {term} association with {outcome} appears once {held} {verb} held equal"
         action = "The raw comparison hides this driver; confirm it before acting."
     elif significant:
         headline = f"{term} remains associated with {outcome} after controlling for {held}"
@@ -282,7 +292,8 @@ def _interpret_models(
         action = "Do not act on this driver without more evidence."
     if controls and not significant and any(c.p_value < alpha for c in others):
         strongest = min(others, key=lambda c: c.p_value)
-        headline = f"{strongest.term} is associated with {outcome} after controls; {term} is not"
+        other = _prose_term(strongest.term, names)
+        headline = f"{other} is associated with {outcome} after controls; {term} is not"
         action = "Look at each predictor term separately before acting."
     takeaway = (
         f"Unadjusted, {term} shows {_effect_text(naive, family, unit)} "
@@ -297,7 +308,8 @@ def _interpret_models(
         takeaway += "No controls were applied."
     if others:
         listed = "; ".join(
-            f"{c.term} {_effect_text(c, family, unit)} ({format_p(c.p_value)})" for c in others[:4]
+            f"{_prose_term(c.term, names)} {_effect_text(c, family, unit)} ({format_p(c.p_value)})"
+            for c in others[:4]
         )
         takeaway += f" Other predictor terms in the adjusted model: {listed}."
     name = "OLS" if family == "ols" else "Logistic regression"
@@ -310,7 +322,7 @@ def _interpret_models(
         assumptions=assumptions,
         notes=(
             f"Observational estimate: it adjusts only for the listed controls, not every driver "
-            f"of {', '.join(predictors)}."
+            f"of {', '.join(names.get(p, p) for p in predictors)}."
             + (" Coefficients are log-odds." if family == "logit" else "")
             + (
                 f" Intervals and p-values use {covariance} robust standard errors."
@@ -347,6 +359,7 @@ def naive_vs_adjusted(
     alpha: float = 0.05,
     seed: int = SEED,
     unit: Unit | None = None,
+    names: Mapping[str, str] | None = None,
 ) -> ModelComparison:
     """Fit `outcome ~ treatment` and `outcome ~ treatment + controls` on complete rows.
 
@@ -530,6 +543,7 @@ def naive_vs_adjusted(
         sample = np.sort(np.random.default_rng(seed).choice(sample, RESIDUAL_SAMPLE, replace=False))
     interpretation = _interpret_models(
         unit=unit,
+        names=names or {},
         family=family,
         outcome=outcome,
         predictors=predictors,

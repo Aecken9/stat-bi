@@ -184,7 +184,7 @@ export function InterpretationCard({
                     key={key}
                     className="rounded-md border border-border bg-surface-subtle px-3 py-2"
                   >
-                    <dt className="truncate text-[11px] text-ink-muted">
+                    <dt className="text-[11px] leading-snug text-ink-muted">
                       {formatStatKey(key)}
                     </dt>
                     <dd className="mt-0.5 tabular-nums font-mono text-xs font-semibold text-ink">

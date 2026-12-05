@@ -77,3 +77,20 @@ def test_comparison_and_regression_takeaways_are_in_dollars(api_client):
     )
     assert re.match(r"Unadjusted, promo shows \+\$\d", model), model
     assert re.search(r"it shows -\$\d", model), model
+
+
+def test_regression_prose_names_novacart_columns_in_words(api_client):
+    body = {
+        "filters": {"dataset": "novacart"},
+        "outcome": "net_margin",
+        "predictors": ["promo"],
+        "controls": ["tenure_days"],
+        "family": "ols",
+    }
+    interpretation = api_client.post("/api/statlab/regression", json=body).json()["interpretation"]
+    executive = interpretation["executive"]
+    assert "lower net margin once customer tenure is held equal" in executive["headline"]
+    assert "Holding customer tenure equal" in executive["takeaway"]
+    assert "_" not in executive["headline"] + executive["takeaway"]
+    # The formula keeps the column names, so it can be matched to the SQL.
+    assert interpretation["details"]["test"] == "OLS: net_margin ~ promo + tenure_days"

@@ -447,6 +447,17 @@ METRIC_UNITS: dict[str, str] = {
 }
 
 
+# How prose names a NovaCart column whose own name is not a phrase; uploads keep their names.
+PROSE_NAMES: dict[str, str] = {
+    "net_margin": "net margin",
+    "gross_revenue": "order value",
+    "converted": "conversion",
+    "tenure_days": "customer tenure",
+    "tier": "customer tier",
+    "is_wholesale": "wholesale status",
+}
+
+
 def get_dataset_row_counts(conn: duckdb.DuckDBPyConnection) -> QueryResult:
     """Return row counts per NovaCart base table via ``vw_dataset_row_counts``.
 
