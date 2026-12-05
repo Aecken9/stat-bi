@@ -593,4 +593,9 @@ Paused at the user's request: the Gemini quota is used up. Resume order is below
 - Open questions / follow-ups:
   - Merge order (orchestrator): the summary offers CSV upload, as the brief asks, but on today's `master` the Data tab is still a placeholder and the upload route a stub. Merge after L-CSV-API and L-CSV-UI, or accept that until they land
   - CCR #11. Re-walk the tour after L-CSV-UI merges (it rewrites `App.tsx`, `state/lens.ts` and `StatLab/**`)
-  - Not fixed (NIT): following a summary link leaves focus on the page body, and if the audit must be refetched the move can lag up to 10 s
+  - Not fixed (NIT): following a summary link leaves focus on the page body
+- Fix pass (2026-12-05; Gemini cross-review of `f997324`: LGTM, 1 SHOULD, 4 NIT, all fixed):
+  - SHOULD: the summary's latency link builds its preset from the audit already in hand (built-in copy if there is none), so no late navigation is left pending
+  - NITs: "Return to step n" moves focus to Next; the "Still loading" notice also counts the wait for step 5's preset; Tab inside the tour bar keeps auto-follow; step 5 reads as loading only while the Run button says "Fitting"
+  - The forest plot is found by `[data-testid="regression-forest-plot"]` (CCR #11, added by L-CSV-UI in PR #18), with the heading lookup as fallback until that merges
+  - Verified: `npm run lint`, `npm run build`, `VITE_USE_MOCKS=1 npm run build` green. Live steps 4-5 and summary on this branch, plus the hung-audit case (step 5 "slow" by 13 s; latency link opens at once and nothing fires 12 s later). A scratch merge with `origin/lane/L-CSV-UI-overview` linted, built and passed the same steps 4-5 and summary using the new test id, with the backend of this branch; only `BOARD.md` conflicts in that merge
