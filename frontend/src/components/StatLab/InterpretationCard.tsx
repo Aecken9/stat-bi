@@ -1,6 +1,68 @@
 import { useId, useRef, useState, type KeyboardEvent } from 'react';
+import type { TermId } from '../../explain/glossary';
+import { Term } from '../explain';
 import { formatStatKey, formatStatValue } from './format';
 import type { Interpretation, SqlTraceEntry } from './types';
+
+const STAT_KEY_TERMS: Partial<Record<string, TermId>> = {
+  p_value: 'p_value',
+  naive_p_value: 'p_value',
+  adjusted_p_value: 'p_value',
+  classical_p_value: 'p_value',
+  hc3_p_value: 'breusch_pagan',
+  homogeneity_p_value: 'p_value',
+  seasonal_p_value: 'stl',
+  shift_p_value: 'changepoint',
+  q_value: 'bh_fdr',
+  min_q_value: 'bh_fdr',
+  fdr_q: 'bh_fdr',
+  diff_pp: 'pp_vs_pct',
+  ci_low: 'confidence_interval',
+  ci_high: 'confidence_interval',
+  cohens_h: 'effect_size',
+  cohens_d: 'effect_size',
+  rank_biserial: 'effect_size',
+  power: 'power',
+  mde: 'mde',
+  mde_pp: 'mde',
+  prior_alpha: 'eb_shrinkage',
+  prior_beta: 'eb_shrinkage',
+  naive_estimate: 'adjusted_association',
+  adjusted_estimate: 'adjusted_association',
+  max_vif: 'vif',
+  r2: 'r_squared',
+  naive_r2: 'r_squared',
+  mcfadden_r2: 'r_squared',
+  auc: 'r_squared',
+  naive_auc: 'r_squared',
+  breusch_pagan_p: 'breusch_pagan',
+  seasonal_strength: 'stl',
+  trend_strength: 'stl',
+  resid_sd: 'stl',
+  n_changepoints: 'changepoint',
+  shift: 'changepoint',
+  shift_ms: 'changepoint',
+  shift_pct: 'changepoint',
+  mean_forecast: 'forecast_interval',
+  aicc: 'ets',
+  forecast_resid_sd: 'forecast_interval',
+  mean: 'median_vs_mean',
+  median: 'median_vs_mean',
+  trimmed_mean: 'trimmed_mean',
+  skew: 'skewness',
+  kurtosis: 'kurtosis',
+  iqr_fence: 'outlier_fences',
+};
+
+function renderStatTermLabel(key: string) {
+  const label = formatStatKey(key);
+  const direct = STAT_KEY_TERMS[key];
+  if (direct) return <Term id={direct}>{label}</Term>;
+  if (/^(naive|adjusted)_/.test(key)) {
+    return <Term id="adjusted_association">{label}</Term>;
+  }
+  return label;
+}
 
 export interface InterpretationCardProps {
   interpretation: Interpretation;
@@ -184,7 +246,7 @@ export function InterpretationCard({
                     className="rounded-md border border-border bg-surface-subtle px-3 py-2"
                   >
                     <dt className="text-[11px] leading-snug text-ink-muted">
-                      {formatStatKey(key)}
+                      {renderStatTermLabel(key)}
                     </dt>
                     <dd className="mt-0.5 tabular-nums font-mono text-xs font-semibold text-ink">
                       {formatStatValue(key, value)}

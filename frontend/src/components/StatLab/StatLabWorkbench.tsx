@@ -1,4 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import type { ConceptId } from '../../explain/concepts';
+import { ConceptButton } from '../explain';
 import { DistributionModule } from './DistributionModule';
 import { HypothesisModule } from './HypothesisModule';
 import { ModuleErrorBanner } from './ModuleErrorBanner';
@@ -37,26 +39,31 @@ const MODULE_TABS: readonly {
   id: StatLabModuleId;
   label: string;
   shortDescription: string;
+  conceptId: ConceptId;
 }[] = [
   {
     id: 'hypothesis',
     label: 'Hypothesis & A/B',
     shortDescription: 'Auto-selected tests, bootstrap CIs, power & BH-FDR',
+    conceptId: 'hypothesis_test',
   },
   {
     id: 'regression',
     label: 'Driver & Confounding',
     shortDescription: 'Naive vs. adjusted OLS/logit forest plots, VIF & residuals',
+    conceptId: 'driver_vs_confounder',
   },
   {
     id: 'timeseries',
     label: 'Time Series',
     shortDescription: 'STL decomposition, CUSUM changepoints & 80/95% forecast',
+    conceptId: 'changepoint',
   },
   {
     id: 'distribution',
     label: 'Distribution',
     shortDescription: 'Histogram + KDE, Q-Q diagnostics & live trim sensitivity',
+    conceptId: 'mean_vs_median',
   },
 ];
 
@@ -144,10 +151,21 @@ export function StatLabWorkbench({
       <div className="min-w-0 rounded-lg border border-border bg-surface shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-4">
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-base font-semibold tracking-tight text-ink">
                 Stat Lab
               </h2>
+              <span className="text-xs text-ink-muted" aria-hidden="true">
+                ·
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-ink">
+                {activeMeta.label}
+                <ConceptButton
+                  id={activeMeta.conceptId}
+                  label={`Explain ${activeMeta.label}`}
+                  size="md"
+                />
+              </span>
               <span
                 title={filters.dataset}
                 className="max-w-[220px] truncate rounded-sm bg-accent-subtle px-2 py-0.5 text-[11px] font-medium text-accent-ink"

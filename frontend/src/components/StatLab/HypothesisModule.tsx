@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Data, Layout, Shape } from 'plotly.js';
 import { post } from '../../api/client';
 import { theme } from '../../theme';
+import { ConceptButton, Term } from '../explain';
 import { ChannelBreakdown } from './ChannelBreakdown';
 import { ChartFrame } from './ChartFrame';
 import {
@@ -308,17 +309,18 @@ function BinaryResultView({
             {formatPp(result.diff_pp)}
           </div>
           <div className="mt-1 tabular-nums text-xs text-ink-secondary">
-            {ciLevel} CI:{' '}
+            <Term id="confidence_interval">{ciLevel} CI</Term>:{' '}
             {formatInterval(result.ci_low, result.ci_high, (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)} pp`)}
           </div>
           <div className="mt-0.5 tabular-nums text-[11px] text-ink-muted">
-            Relative lift: {formatPercent(result.relative_lift_pct, 1, true)}
+            Relative lift: {formatPercent(result.relative_lift_pct, 1, true)} (
+            <Term id="pp_vs_pct">pp vs. %</Term>)
           </div>
         </div>
 
         <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
           <div className="text-[11px] font-medium text-ink-muted">
-            Test Statistic &amp; p-Value
+            Test Statistic &amp; <Term id="p_value">p-Value</Term>
           </div>
           <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
             p = {formatPValue(result.p_value)}
@@ -327,13 +329,13 @@ function BinaryResultView({
             z = {formatNum(result.z, 3)}
           </div>
           <div className="mt-0.5 tabular-nums text-[11px] text-ink-muted">
-            Threshold α = {result.alpha}
+            Threshold <Term id="alpha">α</Term> = {result.alpha}
           </div>
         </div>
 
         <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
           <div className="text-[11px] font-medium text-ink-muted">
-            Effect Size
+            <Term id="effect_size">Effect Size</Term>
           </div>
           <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
             {formatNum(result.cohens_h, 3)}
@@ -346,13 +348,13 @@ function BinaryResultView({
 
         <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
           <div className="text-[11px] font-medium text-ink-muted">
-            Power &amp; MDE (80% Power)
+            <Term id="power">Power</Term> &amp; <Term id="mde">MDE</Term> (80% Power)
           </div>
           <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
             {formatPower(result.power)}
           </div>
           <div className="mt-1 tabular-nums text-xs text-ink-secondary">
-            MDE: {formatPp(result.mde_pp, 2, false)}
+            <Term id="mde">MDE</Term>: {formatPp(result.mde_pp, 2, false)}
           </div>
           <div className="mt-0.5 text-[11px] text-ink-muted">
             Achieved power at observed lift
@@ -363,7 +365,8 @@ function BinaryResultView({
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-            Group Rates with {ciLevel} Wilson CIs
+            Group Rates with {ciLevel}{' '}
+            <Term id="wilson_interval">Wilson CIs</Term>
           </h4>
           <div className="mt-2">
             <ChartFrame
@@ -376,7 +379,7 @@ function BinaryResultView({
 
         <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-            Bootstrap Difference Distribution
+            <Term id="bootstrap">Bootstrap</Term> Difference Distribution
           </h4>
           <BootstrapLegend
             observed={isFiniteNumber(result.diff_pp) ? formatPp(result.diff_pp) : null}
@@ -407,7 +410,9 @@ function BinaryResultView({
               <th className="px-4 py-2.5 text-right">{countLabel}</th>
               <th className="px-4 py-2.5 text-right">Successes</th>
               <th className="px-4 py-2.5 text-right">Rate</th>
-              <th className="px-4 py-2.5 text-right">{ciLevel} Wilson CI</th>
+              <th className="px-4 py-2.5 text-right">
+                {ciLevel} <Term id="wilson_interval">Wilson CI</Term>
+              </th>
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
@@ -562,7 +567,7 @@ function ContinuousResultView({
             {formatMetricValue(result.diff, unit, true)}
           </div>
           <div className="mt-1 tabular-nums text-xs text-ink-secondary">
-            {ciLevel} CI:{' '}
+            <Term id="confidence_interval">{ciLevel} CI</Term>:{' '}
             {formatInterval(result.ci_low, result.ci_high, (v) =>
               formatMetricValue(v, unit, true),
             )}
@@ -574,7 +579,7 @@ function ContinuousResultView({
 
         <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
           <div className="text-[11px] font-medium text-ink-muted">
-            Test Statistic &amp; p-Value
+            Test Statistic &amp; <Term id="p_value">p-Value</Term>
           </div>
           <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
             p = {formatPValue(result.p_value)}
@@ -584,13 +589,13 @@ function ContinuousResultView({
             {isFiniteNumber(result.df) ? ` · df = ${result.df.toFixed(1)}` : ''}
           </div>
           <div className="mt-0.5 tabular-nums text-[11px] text-ink-muted">
-            Threshold α = {result.alpha}
+            Threshold <Term id="alpha">α</Term> = {result.alpha}
           </div>
         </div>
 
         <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
           <div className="text-[11px] font-medium text-ink-muted">
-            Effect Size
+            <Term id="effect_size">Effect Size</Term>
           </div>
           <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
             {formatNum(effectValue, 3)}
@@ -603,13 +608,13 @@ function ContinuousResultView({
 
         <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
           <div className="text-[11px] font-medium text-ink-muted">
-            Power &amp; MDE (80% Power)
+            <Term id="power">Power</Term> &amp; <Term id="mde">MDE</Term> (80% Power)
           </div>
           <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
             {formatPower(result.power)}
           </div>
           <div className="mt-1 tabular-nums text-xs text-ink-secondary">
-            MDE: {formatMde()}
+            <Term id="mde">MDE</Term>: {formatMde()}
           </div>
           <div className="mt-0.5 text-[11px] text-ink-muted">
             {isFiniteNumber(result.power)
@@ -622,7 +627,8 @@ function ContinuousResultView({
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-            Group {isRankTest ? 'Medians' : 'Means'} &amp; {ciLevel} CIs
+            Group {isRankTest ? 'Medians' : 'Means'} &amp;{' '}
+            <Term id="confidence_interval">{ciLevel} CIs</Term>
           </h4>
           <div className="mt-2">
             {groupPlot ? (
@@ -641,7 +647,7 @@ function ContinuousResultView({
 
         <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-            Bootstrap Difference Distribution
+            <Term id="bootstrap">Bootstrap</Term> Difference Distribution
           </h4>
           <BootstrapLegend
             observed={
@@ -791,7 +797,7 @@ function MultiGroupResultView({
         traces.push({
           type: 'scatter',
           mode: 'markers',
-          name: 'EB Shrunk',
+          name: 'Small-sample adjusted',
           x: withShrunk.map((g) => g.n),
           y: withShrunk.map((g) => g.shrunk_pct as number),
           text: withShrunk.map((g) => g.name),
@@ -803,7 +809,7 @@ function MultiGroupResultView({
             line: { color: theme.colors.accent, width: 1.5 },
           },
           hovertemplate:
-            '<b>%{text}</b> (EB shrunk)<br>n = %{x:,}<br>Shrunk rate: %{y:.2f}%<extra></extra>',
+            '<b>%{text}</b> (small-sample adjusted)<br>n = %{x:,}<br>Adjusted rate: %{y:.2f}%<extra></extra>',
         });
       }
     }
@@ -830,7 +836,7 @@ function MultiGroupResultView({
           line: { color: theme.colors.surface, width: 1 },
         },
         hovertemplate:
-          '<b>%{text}</b><br>n = %{x:,}<br>Raw rate: %{y:.2f}%<br>EB shrunk: %{customdata[0]}<br>p = %{customdata[1]} · q = %{customdata[2]}<extra></extra>',
+          '<b>%{text}</b><br>n = %{x:,}<br>Raw rate: %{y:.2f}%<br>Small-sample adjusted: %{customdata[0]}<br>p = %{customdata[1]} · q = %{customdata[2]}<extra></extra>',
       });
     }
 
@@ -854,7 +860,7 @@ function MultiGroupResultView({
           line: { color: theme.colors.surface, width: 1 },
         },
         hovertemplate:
-          '<b>%{text}</b><br>n = %{x:,}<br>Raw rate: %{y:.2f}%<br>EB shrunk: %{customdata[0]}<br>p = %{customdata[1]} · q = %{customdata[2]}<extra></extra>',
+          '<b>%{text}</b><br>n = %{x:,}<br>Raw rate: %{y:.2f}%<br>Small-sample adjusted: %{customdata[0]}<br>p = %{customdata[1]} · q = %{customdata[2]}<extra></extra>',
       });
     }
 
@@ -881,7 +887,7 @@ function MultiGroupResultView({
 
         <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
           <div className="text-[11px] font-medium text-ink-muted">
-            Surviving BH-FDR
+            Surviving <Term id="bh_fdr">BH-FDR</Term>
           </div>
           <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
             {result.n_significant} / {groups.length}
@@ -893,25 +899,25 @@ function MultiGroupResultView({
 
         <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
           <div className="text-[11px] font-medium text-ink-muted">
-            Minimum q-Value
+            Minimum <Term id="bh_fdr">q-Value</Term>
           </div>
           <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
             {formatPValue(minQ)}
           </div>
           <div className="mt-1 text-xs text-ink-secondary">
-            Smallest BH-adjusted p-value
+            Smallest adjusted p-value
           </div>
         </div>
 
         <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
           <div className="text-[11px] font-medium text-ink-muted">
-            Shrinkage Method
+            Rate Adjustment
           </div>
           <div className="mt-1 text-sm font-semibold text-ink">
-            Beta-Binomial EB
+            <Term id="eb_shrinkage">Small-sample adjusted</Term>
           </div>
           <div className="mt-1 text-xs text-ink-secondary">
-            Pulls noisy small-n groups toward prior
+            Pulls noisy small-n groups toward typical rate
           </div>
         </div>
       </div>
@@ -919,7 +925,7 @@ function MultiGroupResultView({
       <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-            Funnel Plot (Rate vs. Sample Size)
+            <Term id="funnel_plot">Funnel Plot</Term> (Rate vs. Sample Size)
           </h4>
           <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink-secondary">
             <input
@@ -928,7 +934,7 @@ function MultiGroupResultView({
               onChange={(e) => setShowShrunkOnFunnel(e.target.checked)}
               className="rounded border-border-strong text-accent focus:ring-accent"
             />
-            Show EB shrunk markers
+            Show small-sample adjusted markers
           </label>
         </div>
         <div className="mt-2">
@@ -948,10 +954,18 @@ function MultiGroupResultView({
               <th className="px-4 py-2.5 text-right">n</th>
               <th className="px-4 py-2.5 text-right">Successes</th>
               <th className="px-4 py-2.5 text-right">Raw Rate</th>
-              <th className="px-4 py-2.5 text-right">{ciLevel} CI</th>
-              <th className="px-4 py-2.5 text-right">EB Shrunk</th>
-              <th className="px-4 py-2.5 text-right">p-Value</th>
-              <th className="px-4 py-2.5 text-right">BH q-Value</th>
+              <th className="px-4 py-2.5 text-right">
+                <Term id="confidence_interval">{ciLevel} CI</Term>
+              </th>
+              <th className="px-4 py-2.5 text-right">
+                <Term id="eb_shrinkage">Adjusted Rate</Term>
+              </th>
+              <th className="px-4 py-2.5 text-right">
+                <Term id="p_value">p-Value</Term>
+              </th>
+              <th className="px-4 py-2.5 text-right">
+                <Term id="bh_fdr">BH q-Value</Term>
+              </th>
               <th className="px-4 py-2.5 text-right">Status</th>
             </tr>
           </thead>
@@ -1218,12 +1232,18 @@ export function HypothesisModule({
           <div className="flex flex-wrap items-end gap-4">
             <div className="min-w-[210px] flex-1">
               <div className="flex items-center justify-between gap-2">
-                <label
-                  htmlFor="hypothesis-metric"
-                  className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-                >
-                  Metric
-                </label>
+                <span className="inline-flex items-center gap-1.5">
+                  <label
+                    htmlFor="hypothesis-metric"
+                    className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                  >
+                    Metric
+                  </label>
+                  <ConceptButton
+                    id="input_hypothesis_metric"
+                    label="Explain Metric input"
+                  />
+                </span>
                 {activeMetricHint && (
                   <span className="text-[10px] text-ink-muted">
                     {activeMetricHint}
@@ -1246,12 +1266,18 @@ export function HypothesisModule({
             </div>
 
             <div className="min-w-[165px] flex-1">
-              <label
-                htmlFor="hypothesis-group-by"
-                className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-              >
-                Group By
-              </label>
+              <div className="flex items-center gap-1.5">
+                <label
+                  htmlFor="hypothesis-group-by"
+                  className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                >
+                  Group By
+                </label>
+                <ConceptButton
+                  id="input_hypothesis_group_by"
+                  label="Explain Group By input"
+                />
+              </div>
               <select
                 id="hypothesis-group-by"
                 data-testid="hypothesis-group-by"
@@ -1276,9 +1302,15 @@ export function HypothesisModule({
             </div>
 
             <div>
-              <span className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-                Comparison Scope
-              </span>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                  Comparison Scope
+                </span>
+                <ConceptButton
+                  id="input_comparison_scope"
+                  label="Explain Comparison Scope"
+                />
+              </div>
               <div className="mt-1.5 inline-flex rounded-md border border-border bg-surface-subtle p-0.5">
                 <button
                   type="button"
@@ -1318,12 +1350,18 @@ export function HypothesisModule({
             {mode === 'two' && (
               <>
                 <div className="min-w-[140px]">
-                  <label
-                    htmlFor="hypothesis-group-a"
-                    className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-                  >
-                    Group A (Baseline)
-                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <label
+                      htmlFor="hypothesis-group-a"
+                      className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                    >
+                      Group A (Baseline)
+                    </label>
+                    <ConceptButton
+                      id="before_after_vs_ab"
+                      label="Explain Baseline vs Variant"
+                    />
+                  </div>
                   <select
                     id="hypothesis-group-a"
                     data-testid="hypothesis-group-a"
@@ -1343,12 +1381,18 @@ export function HypothesisModule({
                 </div>
 
                 <div className="min-w-[140px]">
-                  <label
-                    htmlFor="hypothesis-group-b"
-                    className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-                  >
-                    Group B (Variant)
-                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <label
+                      htmlFor="hypothesis-group-b"
+                      className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                    >
+                      Group B (Variant)
+                    </label>
+                    <ConceptButton
+                      id="before_after_vs_ab"
+                      label="Explain before/after vs A/B test"
+                    />
+                  </div>
                   <select
                     id="hypothesis-group-b"
                     data-testid="hypothesis-group-b"
@@ -1370,12 +1414,15 @@ export function HypothesisModule({
             )}
 
             <div className="w-[125px]">
-              <label
-                htmlFor="hypothesis-alpha"
-                className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-              >
-                Alpha <span className="normal-case">(α)</span>
-              </label>
+              <div className="flex items-center gap-1.5">
+                <label
+                  htmlFor="hypothesis-alpha"
+                  className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                >
+                  Alpha <span className="normal-case">(α)</span>
+                </label>
+                <ConceptButton id="input_alpha" label="Explain Alpha (α)" />
+              </div>
               <select
                 id="hypothesis-alpha"
                 data-testid="hypothesis-alpha"
