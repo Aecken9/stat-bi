@@ -195,9 +195,9 @@ Shared files in W5b (`routers/statlab.py`, `services/interpret.py`, `App.tsx`) t
 lane's own functions. The orchestrator resolves rebase conflicts. The default-filter story numbers in DATA_SPEC (the
 traps) must not change unless a CCR is approved.
 
-## 9. Decisions for the user
-1. **Default view.** Audit 1 suggests keeping Traditional only as a teaching toggle ("what a normal dashboard would
-   tell you") and opening in the Statistical Lens. Today Traditional is the default.
-2. **Threshold defaults** (D1): conversion 0.5 pp, per-day flows 5%, AOV $5. These are adjustable in the UI.
-3. **Data generator.** If L-LAB-DRIVER finds that the −$41 promo estimate comes from the generator, changing the data
-   needs a CCR and the user's approval, because the planted-trap numbers would move.
+## 9. Decisions (user, 2026-12-07)
+1. **Default view:** keep **Traditional** as the default for now. The Lens toggle stays as it is.
+2. **Threshold defaults** (D1): approved. Conversion 0.5 pp, per-day flows 5%, AOV $5; adjustable in the UI.
+3. **Data generator:** keep the planted-trap numbers. If L-LAB-DRIVER traces the −$41 promo estimate to the generator,
+   it reports the finding and handles it in the model and its wording (wholesale refit, influence check, plausibility
+   warning), not by changing the data.
