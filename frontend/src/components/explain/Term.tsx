@@ -73,7 +73,7 @@ export function Term({ id, children, className = '' }: TermProps) {
               boxShadow: theme.shadows.elevated,
               visibility: position ? 'visible' : 'hidden',
             }}
-            className="z-50 overflow-y-auto rounded-lg border p-3.5 text-left text-xs leading-relaxed text-ink"
+            className="z-50 overflow-y-auto rounded-lg border p-3.5 text-left text-xs leading-relaxed text-ink focus:outline-none"
           >
             <div className="flex items-start justify-between gap-2">
               <div

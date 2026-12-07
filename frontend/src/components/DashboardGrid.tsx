@@ -967,8 +967,8 @@ export function DashboardGrid({
             campaignsLensActive ? (
               effectiveCampaignMode === 'funnel' ? (
                 <>
-                  <Term id="funnel_plot">Funnel plot</Term> vs. sample size with 95%
-                  &amp; 99.8% control limits
+                  Funnel plot vs. sample size with{' '}
+                  <Term id="funnel_plot">95% &amp; 99.8% control limits</Term>
                 </>
               ) : (
                 <>

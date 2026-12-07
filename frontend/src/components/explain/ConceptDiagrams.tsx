@@ -51,17 +51,17 @@ export function ConceptDiagram({ id }: { id: ConceptDiagramId }) {
             Clear change
           </text>
           <line
-            x1="205"
+            x1="196"
             y1="30"
-            x2="310"
+            x2="294"
             y2="30"
             stroke={s.up.fg}
             strokeWidth="3"
             strokeLinecap="round"
           />
-          <circle cx="258" cy="30" r="5" fill={s.up.fg} />
+          <circle cx="245" cy="30" r="5" fill={s.up.fg} />
           <text
-            x="318"
+            x="302"
             y="34"
             fontSize="9"
             fill={c.textSecondary}

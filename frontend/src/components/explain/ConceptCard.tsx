@@ -26,7 +26,7 @@ export function ConceptCard({ id, onClose, className = '' }: ConceptCardProps) {
   return (
     <div
       data-concept-card={id}
-      className={`space-y-3 text-left text-xs leading-relaxed text-ink ${className}`}
+      className={`space-y-2.5 text-left text-xs leading-snug text-ink ${className}`}
     >
       <div className="flex items-start justify-between gap-3">
         <h4 className="text-sm font-semibold leading-snug text-ink">
@@ -50,7 +50,7 @@ export function ConceptCard({ id, onClose, className = '' }: ConceptCardProps) {
 
       {entry.diagram && <ConceptDiagram id={entry.diagram} />}
 
-      <ul className="space-y-1.5 pl-4 text-[11px] leading-relaxed text-ink-secondary list-disc">
+      <ul className="space-y-1 pl-4 text-[11px] leading-snug text-ink-secondary list-disc">
         {entry.keyPoints.map((point) => (
           <li key={point}>{point}</li>
         ))}
@@ -171,7 +171,7 @@ export interface ConceptButtonProps {
   className?: string;
 }
 
-const CARD_WIDTH_PX = 408;
+const CARD_WIDTH_PX = 436;
 
 /**
  * Compact ⓘ trigger button that opens a non-clipping floating `<ConceptCard>` popover.
@@ -259,7 +259,7 @@ export function ConceptButton({
               boxShadow: theme.shadows.elevated,
               visibility: position ? 'visible' : 'hidden',
             }}
-            className="z-50 overflow-y-auto rounded-lg border p-4"
+            className="z-50 overflow-y-auto rounded-lg border p-3.5 focus:outline-none"
           >
             <ConceptCard id={id} onClose={() => closePopover(true)} />
           </div>,
