@@ -20,7 +20,7 @@
     "unit": "pp",
     "threshold": 0.5,
     "p_value": 0.3098,
-    "tost_p": 0.6121,
+    "tost_p": 0.6123,
     "method": "Newcombe score CI, clustered by customer",
     "basis": "rate",
     "relative_pct": -5.636

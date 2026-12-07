@@ -151,7 +151,7 @@
     "unit": "pp",
     "threshold": 0.5,
     "p_value": 0.421,
-    "tost_p": 0.6633,
+    "tost_p": 0.3387,
     "method": "Newcombe score CI on the overall rate",
     "basis": "rate"
   },

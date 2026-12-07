@@ -255,7 +255,8 @@ These pin every shape the W5b lanes need for `docs/stats-audit.md` (§3 D1–D16
 - **Examples:** `frontend/src/mocks/w5/<fixture>.json` is a merge patch on `frontend/src/mocks/<fixture>.json` (RFC 7386:
   objects merge and any other value replaces, so arrays are replaced whole. One exception: a `null` removes a key only
   where the fixture has that key; anywhere else it is a null value). `w5/dashboard-chart-revenue_bridge.json` is a whole
-  response, and `w5/requests.json` holds one request body per changed request. `test_schemas.py` validates each patched
+  response, and `w5/requests.json` holds one request body per changed request (independent of the response
+  examples, e.g. its hypothesis request is a continuous metric). `test_schemas.py` validates each patched
   example strictly against its model, and asserts the numbers that follow from the v1 fixtures (per-day values, the
   bridge sums, the channel changes and sign test, the Q3 concentration, Lorenz and tail figures, and the three-state rule
   for every verdict). Every other number in them is illustrative, like the SQL traces.
@@ -281,7 +282,11 @@ One model for every "did it change?" answer, always about the **change**, never 
 | `p_value`, `tost_p` | The test of no change; the TOST p against ±`threshold` (`null` without a threshold) |
 | `method` | Short text for Statistical Details, e.g. "Newcombe score CI, clustered by customer" |
 | `basis` | `per_day` · `total` · `rate` · `mean` · `median` |
-A 0 that sits exactly on a CI bound counts as "spans 0". The verdict logic lives in `services/inference.py` (L-STATS-CORE).
+**The state reads the reported interval** (`ci_level`, 95% by default), so equivalence is a TOST at (1 − `ci_level`) / 2
+per side: `no_meaningful_change` exactly when `tost_p` < (1 − `ci_level`) / 2 (0.025 at 95%), and `tost_p` ≥ 0.5 whenever
+|`estimate`| ≥ `threshold`. A pill never shows "Inconclusive" beside a TOST p that would call it equivalent. When the CI
+both excludes 0 and lies inside ±`threshold`, **`clear_change` wins** (a small but certain change). A 0 that sits
+exactly on a CI bound counts as "spans 0". The verdict logic lives in `services/inference.py` (L-STATS-CORE).
 
 ### 2. KPI strip (D1–D3, D7, D8; L-KPI)
 - **Request:** `thresholds?: KpiThresholds` with an optional value per KPI id, in that KPI's verdict unit, > 0. Defaults
@@ -302,19 +307,28 @@ A 0 that sits exactly on a CI bound counts as "spans 0". The verdict logic lives
 
 ### 3. Revenue bridge (D5; L-KPI)
 `POST /api/dashboard/chart/revenue_bridge` (new `ChartId`), same request as the other charts. `options.target`:
-`"revenue"` (default) or `"net_profit"`, which appends a `margin_pct` step. Same window as the KPIs.
-- `data: RevenueBridgeData` = `{ target, comparison_window, previous_total, current_total, total_usd, total_pct,
-  total_log_change, steps: RevenueBridgeStep[] }`, both lenses.
+`"revenue"` (default) or `"net_profit"`, which appends a `margin_pct` step. Same window as the KPIs; the window
+itself is `ChartResponse.comparison_window` (pin 5).
+- `data: RevenueBridgeData` = `{ target, previous_total, current_total, total_usd, total_pct, total_log_change,
+  steps: RevenueBridgeStep[] }`, both lenses. **All orders, wholesale included:** the bridge's AOV is total revenue /
+  total orders, so that days × sessions per day × conversion × AOV equals revenue exactly. It can differ from the retail
+  AOV tile (pin 2); the card says so when it does.
 - `RevenueBridgeStep` = `{ id: "calendar_days" | "traffic_per_day" | "conversion" | "aov" | "margin_pct", label, previous,
   current, unit, log_change, effect_pct, effect_usd }`. `previous`/`current` are the factor (days, sessions per day,
   conversion %, AOV USD, margin %). `log_change` = ln(current / previous), and the steps' `log_change` sum exactly to
   `total_log_change` = ln(current_total / previous_total). `effect_pct` = 100 × (exp(log_change) − 1). `effect_usd` =
-  `total_usd` × `log_change` / `total_log_change` (log-mean / LMDI allocation), so the steps sum to `total_usd`.
+  L(current_total, previous_total) × `log_change`, with the log mean L(a, b) = (a − b) / (ln a − ln b) and L(a, a) = a
+  (LMDI), so the steps sum to `total_usd` and an unchanged total still splits. A factor of 0 in either window cannot
+  be logged: the route answers 422 `insufficient_data`.
 - `lens_overlay: RevenueBridgeOverlay` (statistical lens) = `{ method, resamples, ci_level, steps: {id, ci_low_usd,
   ci_high_usd, ci_low_pct, ci_high_pct}[] }`. `calendar_days` is exact, so its interval is null.
 - The card's `verdict` (pin 5) is the revenue KPI's per-day verdict.
-- **Stub until L-KPI:** `data` with `steps: []` and null totals, no overlay. L-KPI adds `dashboard-chart-revenue_bridge`
-  to the mock list, `test_schemas.py` and `test_api_endpoints.py` when it serves real numbers.
+- **Build both with the models** (`RevenueBridgeData(...).model_dump(mode="json")`, likewise the overlay): `data` is an
+  untagged union with the open `ChartData`, so a mistyped key would otherwise pass route validation as a plain dict.
+  L-KPI's API test validates both strictly.
+- **Stub until L-KPI** (`backend/app/routers/bridge.py`): `data` with `steps: []` and null totals, no overlay, and an
+  empty `sql` trace. L-KPI adds `dashboard-chart-revenue_bridge` to the mock list, `test_schemas.py` and
+  `test_api_endpoints.py` when it serves real numbers.
 
 ### 4. Evidence level (D16)
 `evidence_level: "randomized" | "quasi_experimental" | "adjusted_association" | "descriptive"` on `Blindspot`,
@@ -333,8 +347,9 @@ assignment column. Wording follows the level: associational verbs ("coincided wi
   card with no change to judge.
 
 ### 6. Hypothesis (§4.1; L-LAB-TESTS)
-- **Request (new, optional):** `threshold` (in the verdict's unit: pp for a binary metric, metric units for a continuous
-  one; default: the KPI defaults where the metric matches one, else none); `continuous_method`:
+- **Request (new, optional):** `threshold` (> 0, in the verdict's unit: pp for a binary metric, metric units for a
+  continuous one). Defaults: `converted` 0.5 pp, `gross_revenue` 5 USD; none for every other metric and for uploads
+  (then `verdict.threshold`, `tost_p` and `power_at_target` are null). `continuous_method`:
   `"welch_bca"` (default: Welch on the mean with a BCa bootstrap CI) · `"quantile"` (median difference with a bootstrap
   CI) · `"mann_whitney"` (explicit only; it tests whether one group tends to be larger, not medians);
   `cluster_by` (uploads: an id column; NovaCart clusters by `customer_id`, anonymous sessions are singletons).
@@ -342,9 +357,12 @@ assignment column. Wording follows the level: associational verbs ("coincided wi
 - **Response (new, top level, optional):** `design` (`before_after` when `group_by` is a date part: `month`, `quarter`,
   `<date>:month`, `<date>:quarter`; `randomized` only for an assignment column (W6); else `observational_groups`);
   `verdict`; `power_at_target {target, unit, power, n_needed}` (power at this volume to detect `target`, which is the
-  threshold, and the n per group for 80%); `mde_text` ("At this volume a monthly comparison can reliably detect changes
-  of 1.9 pp (about 15%)."); `dollar_impact {per_month, ci_low, ci_high}` (null where the metric has no dollar
-  translation, e.g. latency); `clustered_by` (null: independent rows); `continuous_method` (null for binary metrics).
+  threshold, and the n per group for 80%; null without a threshold); `mde_text` ("At this volume a monthly comparison
+  can reliably detect changes of 1.9 pp (about 15%)."); `dollar_impact {per_month, ci_low, ci_high}`: the difference
+  and its CI bounds times the second group's monthly volume (its rows divided by the months it spans in range) times
+  the value per unit: `converted` → Δpp / 100 × sessions per month × AOV (all orders, same filters); `gross_revenue`,
+  `net_margin` → Δ USD × orders per month; null for every other metric (latency, uploads); `clustered_by` (null:
+  independent rows); `continuous_method` (null for binary metrics).
   The all-groups form (Wave 2 pin 4) has `verdict: null`.
 - **Removed:** observed power. `result.power` and `interpretation.details.statistics.power` go (the patch nulls them).
   `mde_pp` / `mde` stay. `cohens_h`, `cohens_d`, `rank_biserial` stay in `result` for Statistical Details, without
@@ -372,13 +390,15 @@ assignment column. Wording follows the level: associational verbs ("coincided wi
 - **Response (new, optional):** `segment`, `qq_kind` (echoes); `fence_method: "iqr" | "medcouple" | "log_iqr"` (what
   `outliers` use; the medcouple-adjusted boxplot for skewed money); `clipped_points: {theoretical, sample}[]` (Q-Q points
   the drawn range leaves out, annotated, never dropped silently); `concentration {top_0_1_pct_share, top_1_pct_share}`
-  (percent of the total held by the top 0.1% and 1% of rows, at least one row each); `lorenz: {population_pct,
+  (percent of the total held by the largest ceil(0.001 × n) and ceil(0.01 × n) rows, so at least one row each;
+  the label keeps "top 0.1%" and the UI may add the row count); `lorenz: {population_pct,
   value_pct}[]` (smallest values first, 0 to 100 in steps of 5); `tail_sensitivity: {top_pct, n_removed, mean, median}[]`
   (largest values removed: 0, 0.1, 0.5, 1, 2, 5%; labelled "robustness check", not an alternative answer).
 - `trim_pct`, `summary.trimmed_mean` and `sensitivity` (both tails) stay until the module moves to `tail_sensitivity`.
 - **Order value chart:** `ChartRequest.options.segment` (same values) filters its orders in `data` and the overlay. It
   replaces the "Exclude top 1%" toggle; `distributions[].mean_excl_top1pct` may then go (update the fixture with it).
-  `options` is now a typed `ChartOptions`, so unknown option keys are `bad_filter`.
+  `options` is now a typed `ChartOptions`, so unknown option keys are `bad_filter`. An option a chart does not use
+  (`segment` outside `aov`, `target` outside `revenue_bridge`) is ignored, so the UI may send one set to every card.
 
 ### 9. Time series (§4.3; L-LAB-TS)
 - **Request (new, optional):** `statistic: "mean" | "p75" | "p95"` (`checkout_latency_ms` only, else `bad_filter`;
@@ -407,7 +427,17 @@ Keys added inside the open `lens_overlay` (models in `schemas.py`; arrays `[low,
   `expected_range: {period, metric, low, high}[] | null` (the band from the trailing months, D3).
 - D12 (two stacked panels) and D15's "n more findings" are presentation only.
 
-### 11. Ownership notes
+### 11. Plumbing and ownership
+The routes already carry every new input to the code that will use it, so no W5b lane edits `routers/dashboard.py`:
+- **Charts:** every builder takes `(queries, filters, lens, options)` (`options: ChartOptions | None`) and returns
+  `(data, overlay)` or `(data, overlay, card)`. `card` is a dict of the response's card fields (`comparison_window`,
+  `verdict`, `evidence_level`); null entries are left out.
+- **KPIs:** `kpis.kpis_response(queries, body)` builds the response (add `comparison_window` there), and
+  `build_kpis(..., thresholds)` receives `body.thresholds`.
+- **Who edits what:** L-KPI owns `routers/kpis.py` and `routers/bridge.py` (the revenue bridge). L-LENS-CARDS owns the
+  `trend`, `channel` and `campaigns` builders in `routers/charts.py`, and L-LAB-DIST the `aov` builder there (the Order
+  value card); edits stay inside each lane's own functions. The Stat Lab lanes fill their response fields in their
+  own handlers in `routers/statlab.py` (additive, stats-audit §8).
 W5b lanes keep `schemas.py` untouched; anything these pins leave open is the lane's decision inside an open dict or
 the `*Additions` models' extra keys, written into its handoff. A change to a typed field still needs a Contract Change
 Request.

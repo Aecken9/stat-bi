@@ -699,6 +699,22 @@ def test_every_example_verdict_follows_the_three_state_rule():
             else "inconclusive"
         )
         assert verdict.state == expected, payload
+        if verdict.threshold is None:
+            assert verdict.tost_p is None
+            continue
+        # API.md Wave 5 pin 1: the state reads the reported CI, so TOST runs at (1 - ci_level) / 2.
+        z = stats.norm.ppf(0.5 + verdict.ci_level / 2)
+        se = (verdict.ci_high - verdict.ci_low) / (2 * z)
+        tost = max(
+            stats.norm.sf((verdict.estimate + verdict.threshold) / se),
+            stats.norm.cdf((verdict.estimate - verdict.threshold) / se),
+        )
+        assert verdict.tost_p == pytest.approx(tost, abs=5e-4), payload
+        if abs(verdict.estimate) >= verdict.threshold:
+            assert verdict.tost_p >= 0.5
+        if verdict.state != "clear_change":
+            equivalent = verdict.tost_p < (1 - verdict.ci_level) / 2
+            assert equivalent == (verdict.state == "no_meaningful_change"), payload
 
 
 def test_kpi_example_compares_flows_per_day():
@@ -738,7 +754,9 @@ def test_revenue_bridge_example_adds_up():
         np.log(data.current_total / data.previous_total), abs=1e-5
     )
     assert sum(step.effect_usd for step in data.steps) == pytest.approx(data.total_usd, abs=0.01)
+    log_mean = data.total_usd / np.log(data.current_total / data.previous_total)
     for step in data.steps:
+        assert step.effect_usd == pytest.approx(log_mean * step.log_change, abs=0.02)
         assert step.log_change == pytest.approx(np.log(step.current / step.previous), abs=1e-5)
         assert step.effect_pct == pytest.approx(100 * np.expm1(step.log_change), abs=1e-3)
     by_id = {step.id: step for step in overlay.steps}
@@ -825,3 +843,7 @@ def test_revenue_bridge_stub_answers_with_the_pinned_shape(api_client):
     body = s.ChartResponse.model_validate(response.json())
     assert isinstance(body.data, s.RevenueBridgeData)
     assert body.data.steps == [] and body.lens_overlay is None
+    # The request's options reach the builder (Wave 5 pins 3 and 8).
+    options = DASHBOARD | {"options": {"target": "net_profit"}}
+    response = api_client.post("/api/dashboard/chart/revenue_bridge", json=options)
+    assert response.json()["data"]["target"] == "net_profit"
