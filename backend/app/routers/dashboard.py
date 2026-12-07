@@ -14,7 +14,7 @@ from app.routers.common import (
     latency_history,
     open_queries,
 )
-from app.routers.kpis import build_kpis
+from app.routers.kpis import kpis_response
 from app.schemas import (
     BlindspotsRequest,
     BlindspotsResponse,
@@ -82,16 +82,18 @@ def filter_options(dataset: str, db: Db) -> Any:
 @router.post("/api/dashboard/kpis", **_route_options(KpisResponse))
 def kpis(body: KpisRequest, db: Db) -> Any:
     queries = open_queries(db, body)
-    return {"kpis": build_kpis(queries, body.filters, body.lens), "sql": queries.sql}
+    return kpis_response(queries, body) | {"sql": queries.sql}
 
 
 @router.post("/api/dashboard/chart/{chart_id}", **_route_options(ChartResponse))
 def chart(chart_id: ChartId, body: ChartRequest, db: Db) -> Any:
     queries = open_queries(db, body)
-    data, overlay = CHARTS[chart_id](queries, body.filters, body.lens)
+    data, overlay, *card = CHARTS[chart_id](queries, body.filters, body.lens, body.options)
     response = {"chart_id": chart_id, "data": data, "sql": queries.sql}
     if overlay is not None:
         response["lens_overlay"] = overlay
+    for fields in card:  # Wave 5 pin 5: comparison_window, verdict, evidence_level
+        response |= {key: value for key, value in fields.items() if value is not None}
     return response
 
 

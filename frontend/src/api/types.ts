@@ -1295,8 +1295,6 @@ export interface components {
              * @enum {string}
              */
             target: "revenue" | "net_profit";
-            /** Comparison Window */
-            comparison_window: string | null;
             /**
              * Previous Total
              * @description USD; null in the stub
@@ -1361,7 +1359,7 @@ export interface components {
             effect_pct: number;
             /**
              * Effect Usd
-             * @description total_usd × log_change / total_log_change (LMDI)
+             * @description L(current_total, previous_total) × log_change, L the log mean (LMDI)
              */
             effect_usd: number;
         };

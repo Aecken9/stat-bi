@@ -1,7 +1,9 @@
-"""The four dashboard charts. Each builder returns `(data, lens_overlay or None)`.
+"""The dashboard charts. Each builder returns `(data, lens_overlay or None)`, or
+`(data, lens_overlay or None, card)` where `card` holds the response's card fields
+(`comparison_window`, `verdict`, `evidence_level`; API.md Wave 5 pin 5).
 
 The overlay is None in the traditional lens, and when a cohort is too small to compute it: the
-data stays (API.md pin 5).
+data stays (API.md pin 5). `options` is the request's `ChartOptions` (Wave 5 pins 3 and 8).
 """
 
 from typing import Any
@@ -9,6 +11,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from app.routers.bridge import revenue_bridge
 from app.routers.common import (
     LATENCY_METRIC,
     Queries,
@@ -16,7 +19,7 @@ from app.routers.common import (
     iso,
     latency_history,
 )
-from app.schemas import Filters, Lens
+from app.schemas import ChartOptions, Filters, Lens
 from app.services import InsufficientDataError, bi_queries
 from app.services.blindspots import (
     ChannelQuarter,
@@ -31,11 +34,17 @@ from app.services.blindspots import (
 from app.services.distributions import describe
 from app.services.hypothesis import wilson_ci
 
-Chart = tuple[dict[str, Any], dict[str, Any] | None]
+Card = dict[str, Any]
+Chart = (
+    tuple[dict[str, Any], dict[str, Any] | None]
+    | tuple[dict[str, Any], dict[str, Any] | None, Card]
+)
 MIN_LENS_ORDERS = 3  # skewness needs three values
 
 
-def trend(queries: Queries, filters: Filters, lens: Lens) -> Chart:
+def trend(
+    queries: Queries, filters: Filters, lens: Lens, options: ChartOptions | None = None
+) -> Chart:
     monthly = queries.run(bi_queries.get_monthly_kpis, filters)
     points = [
         {
@@ -89,7 +98,9 @@ def _funnel_cell(cell: ChannelQuarter) -> dict[str, Any]:
     }
 
 
-def channel(queries: Queries, filters: Filters, lens: Lens) -> Chart:
+def channel(
+    queries: Queries, filters: Filters, lens: Lens, options: ChartOptions | None = None
+) -> Chart:
     quarters = _quarters(queries, filters)
     labels = [q.label for q in quarters]
     funnel = queries.run(bi_queries.get_channel_funnel, filters, periods=labels)
@@ -128,7 +139,9 @@ def channel(queries: Queries, filters: Filters, lens: Lens) -> Chart:
     return data, overlay
 
 
-def campaigns(queries: Queries, filters: Filters, lens: Lens) -> Chart:
+def campaigns(
+    queries: Queries, filters: Filters, lens: Lens, options: ChartOptions | None = None
+) -> Chart:
     frame = queries.run(bi_queries.get_campaigns, filters)
     # Spend can only be attributed by date and channel, so a ratio would mislead otherwise.
     spend_matches = not (filters.regions or filters.devices or filters.tiers)
@@ -197,7 +210,9 @@ def _distribution(label: str, orders: pd.DataFrame) -> dict[str, Any]:
     }
 
 
-def aov(queries: Queries, filters: Filters, lens: Lens) -> Chart:
+def aov(
+    queries: Queries, filters: Filters, lens: Lens, options: ChartOptions | None = None
+) -> Chart:
     labels = [q.label for q in _quarters(queries, filters)]
     summary = queries.run(bi_queries.get_aov_quarters, filters, periods=labels)
     if len(summary) < len(labels):
@@ -249,21 +264,6 @@ def aov(queries: Queries, filters: Filters, lens: Lens) -> Chart:
         "promo_adjusted": next(c for c in models.adjusted if c.term == "promo").model_dump(),
     }
     return data, overlay
-
-
-def revenue_bridge(queries: Queries, filters: Filters, lens: Lens) -> Chart:
-    """Stub (API.md Wave 5 pin 3): the pinned shape with nothing computed until L-KPI."""
-    data = {
-        "target": "revenue",
-        "comparison_window": None,
-        "previous_total": None,
-        "current_total": None,
-        "total_usd": None,
-        "total_pct": None,
-        "total_log_change": None,
-        "steps": [],
-    }
-    return data, None
 
 
 CHARTS = {

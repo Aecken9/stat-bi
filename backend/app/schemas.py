@@ -389,12 +389,13 @@ class RevenueBridgeStep(ApiModel):
     )
     log_change: float = Field(description="ln(current / previous); steps sum to the total")
     effect_pct: float = Field(description="100 × (exp(log_change) − 1)")
-    effect_usd: float = Field(description="total_usd × log_change / total_log_change (LMDI)")
+    effect_usd: float = Field(
+        description="L(current_total, previous_total) × log_change, L the log mean (LMDI)"
+    )
 
 
 class RevenueBridgeData(ApiModel):
     target: Literal["revenue", "net_profit"]
-    comparison_window: str | None
     previous_total: float | None = Field(description="USD; null in the stub")
     current_total: float | None
     total_usd: float | None
@@ -526,7 +527,7 @@ class HypothesisRequest(ApiModel):
     alpha: float = Field(default_factory=lambda: 0.05, gt=0, lt=1, description="Default 0.05")
     # Wave 5 pin 6
     threshold: float | None = Field(
-        default=None, ge=0, description="Smallest change worth acting on, in the verdict's unit"
+        default=None, gt=0, description="Smallest change worth acting on, in the verdict's unit"
     )
     continuous_method: ContinuousMethod | None = Field(
         default=None, description="Continuous metrics only; default welch_bca"
