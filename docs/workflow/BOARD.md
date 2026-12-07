@@ -44,9 +44,15 @@ From 2026-12-05 (user): lean on Gemini again (quota full): Gemini reviews and fi
 | L-DOCS | W3 | G / Hydrogen | `README.md`, `docs/methodology.md`, `docs/architecture.md`, `docs/img/readme-*.png` | W2 done | `briefs/W3-L-DOCS.md` | done |
 | L-E2E | W3 | C / Sonnet | `frontend/e2e/**`, `frontend/playwright.config.ts`, `frontend/package*.json` (devDep + script), `frontend/tsconfig*.json`, `frontend/eslint.config.js`, `.github/workflows/ci.yml` (e2e job), `.gitignore` | L-CSV-API, L-CSV-UI, L-TOUR | `briefs/W3-L-E2E.md` | done |
 | L-POLISH | W4 | C / Sonnet | `frontend/src/**` (types.ts by regeneration only), `backend/app/**` (`schemas.py` only for API.md Wave 4 pins), `backend/tests/**`, `frontend/e2e/**` (keep green), `README.md`, `docs/architecture.md`, `docs/img/**` | W3 done | `briefs/W4-L-POLISH.md` | done |
-| L-CONTRACT-W5 | W5a | C / Sonnet | `docs/contracts/API.md` (Wave 5 pins), `backend/app/schemas.py`, `backend/tests/test_schemas.py`, `frontend/src/mocks/**`, `frontend/src/api/types.ts` (regenerated), stub-only edits in `backend/app/routers/**` and `frontend/src/**` | W4 done | `briefs/W5-L-CONTRACT-W5.md` | review |
+| L-CONTRACT-W5 | W5a | C / Sonnet | `docs/contracts/API.md` (Wave 5 pins), `backend/app/schemas.py`, `backend/tests/test_schemas.py`, `frontend/src/mocks/**`, `frontend/src/api/types.ts` (regenerated), stub-only edits in `backend/app/routers/**` and `frontend/src/**` | W4 done | `briefs/W5-L-CONTRACT-W5.md` | done |
 | L-STATS-CORE | W5a | C / Sonnet | `backend/app/services/inference.py`, `backend/tests/test_stats_inference.py` | W4 done | `briefs/W5-L-STATS-CORE.md` | in progress |
-| L-EXPLAIN | W5a | G / Neon | `frontend/src/components/explain/**`, `frontend/src/explain/**`, `frontend/src/theme.ts`, additive `Term`/ⓘ wrapping in `frontend/src/{components,charts}/**`, `frontend/e2e/**` (keep green), `docs/img/w5-explain-*.png` | W4 done | `briefs/W5-L-EXPLAIN.md` | review |
+| L-EXPLAIN | W5a | G / Neon | `frontend/src/components/explain/**`, `frontend/src/explain/**`, `frontend/src/theme.ts`, additive `Term`/ⓘ wrapping in `frontend/src/{components,charts}/**`, `frontend/e2e/**` (keep green), `docs/img/w5-explain-*.png` | W4 done | `briefs/W5-L-EXPLAIN.md` | done |
+| L-KPI | W5b | C / Sonnet | `backend/app/routers/{kpis,bridge}.py`, new `services/kpi_*.py`, KPI tests, `frontend/src/components/{KpiStrip,RevenueBridge*}.tsx`, bridge slot in `DashboardGrid.tsx`, KPI/bridge mocks (shared-file rules: `briefs/W5b-COMMON.md`) | L-STATS-CORE, L-CONTRACT-W5, L-EXPLAIN | `briefs/W5-L-KPI.md` | ready (waits for L-STATS-CORE) |
+| L-LAB-TESTS | W5b | G / Neon | `backend/app/services/hypothesis.py`, hypothesis handler in `routers/statlab.py`, hypothesis tests, `StatLab/{HypothesisModule,ChannelBreakdown}.tsx`, hypothesis mocks (shared-file rules: `briefs/W5b-COMMON.md`) | L-STATS-CORE, L-CONTRACT-W5, L-EXPLAIN | `briefs/W5-L-LAB-TESTS.md` | ready (waits for L-STATS-CORE) |
+| L-LAB-DRIVER | W5b | C / Sonnet | `backend/app/services/modeling.py`, regression handler in `routers/statlab.py`, regression tests, `StatLab/RegressionModule.tsx`, regression mocks (shared-file rules: `briefs/W5b-COMMON.md`) | L-STATS-CORE, L-CONTRACT-W5, L-EXPLAIN | `briefs/W5-L-LAB-DRIVER.md` | ready (waits for L-STATS-CORE) |
+| L-LAB-DIST | W5b | G / Neon | `backend/app/services/distributions.py`, distribution handler + `aov` builder, distribution/AOV tests, `StatLab/DistributionModule.tsx`, `lens/AovOverlay.tsx`, AOV lens builder + card, mocks (shared-file rules: `briefs/W5b-COMMON.md`) | L-STATS-CORE, L-CONTRACT-W5, L-EXPLAIN | `briefs/W5-L-LAB-DIST.md` | ready (waits for L-STATS-CORE) |
+| L-LAB-TS | W5b | G / Neon | `backend/app/services/timeseries.py`, time-series handler, time-series tests, additive latency-percentile columns in `sql/02_semantic_views.sql`, `StatLab/TimeSeriesModule.tsx`, mocks (shared-file rules: `briefs/W5b-COMMON.md`) | L-STATS-CORE, L-CONTRACT-W5, L-EXPLAIN | `briefs/W5-L-LAB-TS.md` | ready (waits for L-STATS-CORE) |
+| L-LENS-CARDS | W5b | C / Sonnet | `backend/app/services/blindspots.py`, `trend`/`channel`/`campaigns` builders, `test_api_story.py` + `test_lens_*.py`, `frontend/src/components/lens/**` except `AovOverlay.tsx`, their lens builders and cards, mocks (shared-file rules: `briefs/W5b-COMMON.md`) | L-STATS-CORE, L-CONTRACT-W5, L-EXPLAIN | `briefs/W5-L-LENS-CARDS.md` | ready (waits for L-STATS-CORE) |
 
 ## Contract Change Requests
 | # | Lane | File | Change | Why | Decision |
@@ -773,3 +779,9 @@ threshold defaults, any generator change).
   - W5b lanes may edit their own endpoints' main fixture and `w5/` patch when they fill a field in.
   - The net-profit label and the retail-only AOV are pinned for L-KPI, not applied here.
 - Open questions / follow-ups: the BOARD row's owned paths don't list `routers/bridge.py` for L-KPI.
+
+### W5a merges; W5b briefed — 2026-12-07 — orchestrator
+- #21 L-EXPLAIN merged after a Claude cross-review (3 MUST, all fixed by Gemini and spot-checked by the orchestrator).
+- #22 L-CONTRACT-W5 merged after a Gemini LGTM. The orchestrator applied its 5 SHOULDs and 4 NITs, and changed the verdict precedence: no meaningful change wins when the CI lies inside ±threshold.
+- User decisions (stats-audit §9): Traditional stays the default; threshold defaults approved; trap numbers stay.
+- W5b briefs written (`W5b-COMMON.md` + six lane briefs). They dispatch when L-STATS-CORE merges.
