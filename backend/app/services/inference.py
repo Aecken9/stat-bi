@@ -32,6 +32,19 @@ def _check_alpha(alpha: float, name: str = "alpha") -> None:
         raise ValueError(f"{name} must be strictly between 0 and 1")
 
 
+def _check_one_sided(alpha: float) -> None:
+    """TOST runs two one-sided tests at `alpha` each: it needs 0 < alpha < 0.5."""
+    if not 0 < alpha < 0.5:
+        raise ValueError("alpha must lie strictly between 0 and 0.5 for a one-sided test")
+
+
+def _signed_stat(diff: float, se: float) -> float:
+    """diff / se; with se = 0, 0 for no difference and +/-inf otherwise (a certain change)."""
+    if se > 0:
+        return diff / se
+    return 0.0 if diff == 0 else math.copysign(math.inf, diff)
+
+
 def _z(alpha: float) -> float:
     """Two-sided standard normal critical value z_{1 - alpha/2}."""
     return float(stats.norm.isf(alpha / 2))
@@ -184,7 +197,7 @@ def tost_means(a: Any, b: Any, threshold: float, *, alpha: float = 0.05) -> Tost
     t_L = (d + delta) / se with p_L = P(T_df > t_L); t_U = (d - delta) / se with
     p_U = P(T_df < t_U); df is Welch-Satterthwaite. Equivalent when max(p_L, p_U) < alpha.
     """
-    _check_alpha(alpha)
+    _check_one_sided(alpha)
     if not threshold > 0:
         raise ValueError("threshold must be positive")
     x, y = finite_values(a, "a", 2), finite_values(b, "b", 2)
@@ -216,7 +229,7 @@ def tost_normal(
     (`diff_per_day`/`se`, or `relative_pct`/`relative_se_pct`, with its `df`),
     `per_day_rate_change`, `cluster_ratio_difference`.
     """
-    _check_alpha(alpha)
+    _check_one_sided(alpha)
     if not threshold > 0:
         raise ValueError("threshold must be positive")
     if not (math.isfinite(estimate) and math.isfinite(se) and se > 0):
@@ -258,6 +271,10 @@ def score_z(
     z = (p^_b - p^_a - delta) / sqrt(p~_b(1 - p~_b)/n_b + p~_a(1 - p~_a)/n_a), with p~ the MLEs
     under H0. At delta = 0 this is the pooled two-proportion z-test (uncorrected Pearson).
     """
+    successes_a, trials_a = _counts(successes_a, trials_a, "a")
+    successes_b, trials_b = _counts(successes_b, trials_b, "b")
+    if not -1 < delta < 1:
+        raise ValueError("delta must lie strictly between -1 and 1")
     p_a, p_b = successes_a / trials_a, successes_b / trials_b
     r_b, r_a = _restricted_mle(p_b, trials_b, p_a, trials_a, delta)
     variance = r_b * (1 - r_b) / trials_b + r_a * (1 - r_a) / trials_a
@@ -286,9 +303,9 @@ def tost_proportions(
     Newcombe's 1 - 2*alpha interval either way. `estimate`, `se` and the interval are in points;
     `se` is the unrestricted Wald standard error, for reference.
     """
-    _check_alpha(alpha)
-    if not threshold_pp > 0:
-        raise ValueError("threshold_pp must be positive")
+    _check_one_sided(alpha)
+    if not 0 < threshold_pp < 100:
+        raise ValueError("threshold_pp must lie strictly between 0 and 100 points")
     ka, na = _counts(successes_a, trials_a, "a")
     kb, nb = _counts(successes_b, trials_b, "b")
     delta = threshold_pp / 100
@@ -376,7 +393,9 @@ def _newcombe_tail(ka: int, na: int, kb: int, nb: int, value: float) -> float:
     if (gap(top) > 0) == (d > value):
         level = float(stats.norm.sf(top))
     else:
-        level = float(stats.norm.sf(optimize.brentq(gap, 1e-9, top, xtol=1e-12)))
+        # At z = 0 the Wilson bounds collapse to the rates, so gap(0) = d - value: always the
+        # opposite sign to gap(top) here, even when d and value differ only by rounding.
+        level = float(stats.norm.sf(optimize.brentq(gap, 0.0, top, xtol=1e-12)))
     return level if d > value else 1 - level
 
 
@@ -419,7 +438,10 @@ def proportion_difference(
 class RatioEstimate:
     """A ratio sum(y) / sum(n) with a cluster-robust standard error.
 
-    `se_iid` treats every row as its own cluster; `design_effect` = (se / se_iid)^2.
+    `se_iid` treats every row as its own cluster; `design_effect` = (se / se_iid)^2. The
+    interval uses t with `df` = G - 1 (Cameron & Miller 2015, §VI), which matters with few
+    clusters. With few, strongly clustered clusters it still undercovers (88% at G = 12 and 91%
+    at G = 30 for Beta(0.5, 3) customer rates, in the tests): treat G < 30 as approximate.
     """
 
     ratio: float
@@ -433,6 +455,7 @@ class RatioEstimate:
     n_dropped: int
     se_iid: float
     design_effect: float | None
+    df: int
     alpha: float
 
 
@@ -440,6 +463,7 @@ class RatioEstimate:
 class RatioDifference:
     """R_b - R_a with a cluster-robust standard error that allows clusters to span both groups.
 
+    `statistic` = diff / se is referred to t with `df` = G - 1 (pass `df` to `tost_normal`).
     `relative_pct` = 100 (R_b / R_a - 1) with its interval from the log ratio (delta method).
     """
 
@@ -449,7 +473,8 @@ class RatioDifference:
     se: float
     ci_low: float
     ci_high: float
-    z: float
+    statistic: float
+    df: int
     p_value: float
     relative_pct: float | None
     relative_ci_low_pct: float | None
@@ -503,7 +528,7 @@ def cluster_ratio(
     Var(R) = G/(G-1) * sum_g (Y_g - R N_g)^2 / (sum n)^2, with Y_g, N_g the cluster totals. For
     sessions, y is 1 for a converted session and n is 1 (the default), so R is the conversion
     rate and clusters are customers. Rows with a missing cluster id are singleton clusters; rows
-    with a missing y or n are dropped (`n_dropped`). Interval: R +/- z * se (normal).
+    with a missing y or n are dropped (`n_dropped`). Interval: R +/- t_{G-1} * se.
     """
     _check_alpha(alpha)
     num, den, keep = _ratio_rows(y, n)
@@ -519,10 +544,11 @@ def cluster_ratio(
         raise InsufficientDataError("a cluster-robust standard error needs at least two clusters")
     iid_variance, _ = _clustered_variance(scores, np.arange(num.size))
     se, se_iid = math.sqrt(variance), math.sqrt(iid_variance)
-    half = _z(alpha) * se
+    half = float(stats.t.isf(alpha / 2, g - 1)) * se
     return RatioEstimate(
         ratio, se, ratio - half, ratio + half, float(num.sum()), total_n, int(num.size), g,
-        int((~keep).sum()), se_iid, variance / iid_variance if iid_variance > 0 else None, alpha,
+        int((~keep).sum()), se_iid, variance / iid_variance if iid_variance > 0 else None, g - 1,
+        alpha,
     )  # fmt: skip
 
 
@@ -542,7 +568,8 @@ def cluster_ratio_difference(
     Var(R_b - R_a) = G/(G-1) sum_g (sum_{i in g} s_i)^2 over the union of clusters, so a customer
     seen in both months contributes the covariance. The relative change uses the log ratio:
     s_i = (y_i - R_b n_i)/(R_b N_b) and -(y_i - R_a n_i)/(R_a N_a). Ids are matched across groups
-    by value; missing ids are singleton clusters. Test: z = diff / se, two-sided normal p.
+    by value; missing ids are singleton clusters. Test and intervals: t with G - 1 df, G the
+    number of clusters in the union.
     """
     _check_alpha(alpha)
     a = cluster_ratio(y_a, n_a, cluster_a, alpha=alpha)
@@ -567,9 +594,10 @@ def cluster_ratio_difference(
     variance, g = _clustered_variance(scores, codes)
     se = math.sqrt(variance)
     diff = b.ratio - a.ratio
-    half = _z(alpha) * se
-    z = diff / se if se > 0 else (0.0 if diff == 0 else math.copysign(math.inf, diff))
-    p_value = float(2 * stats.norm.sf(abs(z)))
+    q = float(stats.t.isf(alpha / 2, g - 1))
+    half = q * se
+    statistic = _signed_stat(diff, se)
+    p_value = float(2 * stats.t.sf(abs(statistic), g - 1))
     rel = rel_low = rel_high = None
     if a.ratio > 0 and b.ratio > 0:
         log_scores = np.concatenate(
@@ -578,11 +606,11 @@ def cluster_ratio_difference(
         log_se = math.sqrt(_clustered_variance(log_scores, codes)[0])
         log_ratio = math.log(b.ratio / a.ratio)
         rel = 100 * math.expm1(log_ratio)
-        rel_low = 100 * math.expm1(log_ratio - _z(alpha) * log_se)
-        rel_high = 100 * math.expm1(log_ratio + _z(alpha) * log_se)
+        rel_low = 100 * math.expm1(log_ratio - q * log_se)
+        rel_high = 100 * math.expm1(log_ratio + q * log_se)
     return RatioDifference(
-        a, b, diff, se, diff - half, diff + half, float(z), p_value, rel, rel_low, rel_high, g,
-        alpha,
+        a, b, diff, se, diff - half, diff + half, float(statistic), g - 1, p_value, rel, rel_low,
+        rel_high, g, alpha,
     )  # fmt: skip
 
 
@@ -654,7 +682,7 @@ def _bca_level(z0: float, accel: float, z: float) -> float:
     """Adjusted percentile Phi(z0 + (z0 + z) / (1 - a (z0 + z)))."""
     shifted = z0 + z
     if 1 - accel * shifted <= 0:  # past the pole of the BCa map: the extreme replicate
-        return 1.0 if z > 0 else 0.0
+        return 1.0 if shifted > 0 else 0.0
     return float(stats.norm.cdf(z0 + shifted / (1 - accel * shifted)))
 
 
@@ -813,8 +841,11 @@ class MdeResult:
 
     For proportions all effects are in percentage points and `baseline` is a fraction; the
     increase and decrease differ because the variance depends on the rate. `mde` is the larger
-    of the two, so either direction is detectable. For means the effect is symmetric and in
-    metric units. `relative_pct` = 100 * mde / baseline (None without a baseline).
+    of the two, so either direction is detectable (`direction` "either"). Near 0% or 100% only
+    one direction may be detectable at all: then the other is None, `mde` is the detectable one
+    and `direction` names it; with neither, `mde` and `direction` are None. For means the effect
+    is symmetric and in metric units. `relative_pct` = 100 * mde / baseline (None without a
+    baseline or an mde). Every float is finite.
     """
 
     kind: Literal["proportion", "mean"]
@@ -824,9 +855,10 @@ class MdeResult:
     n_b: float
     alpha: float
     power: float
-    mde: float
-    mde_increase: float
-    mde_decrease: float
+    mde: float | None
+    mde_increase: float | None
+    mde_decrease: float | None
+    direction: Literal["either", "increase", "decrease"] | None
     relative_pct: float | None
 
 
@@ -886,21 +918,26 @@ def proportion_mde(
     _check_power(alpha, power)
     _check_baseline(baseline)
 
-    def solve(sign: int) -> float:
+    def solve(sign: int) -> float | None:
         room = (1 - baseline if sign > 0 else baseline) * 100 - 1e-9
 
         def gap(e: float) -> float:
             return proportion_power(baseline, sign * e, n_a, n_b, alpha=alpha) - power
 
         if gap(room) < 0:
-            return math.inf
+            return None  # even the largest possible change in this direction is not detectable
         return optimize.brentq(gap, 1e-9, room, xtol=1e-12)
 
     up, down = solve(1), solve(-1)
-    mde = max(up, down)
+    found = [v for v in (up, down) if v is not None]
+    mde = max(found) if found else None
+    direction = (
+        None if mde is None else "either" if len(found) == 2 else "increase" if up else "decrease"
+    )
     return MdeResult(
         "proportion", "pooled-null / unpooled-alternative normal approximation (Fleiss)",
-        baseline, n_a, n_b, alpha, power, mde, up, down, 100 * mde / (100 * baseline),
+        baseline, n_a, n_b, alpha, power, mde, up, down, direction,
+        None if mde is None else mde / baseline,
     )  # fmt: skip
 
 
@@ -950,7 +987,7 @@ def mean_mde(
     relative = 100 * mde / abs(baseline) if baseline else None
     return MdeResult(
         "mean", "normal approximation with the Welch standard error", baseline, n_a, n_b,
-        alpha, power, mde, mde, mde, relative,
+        alpha, power, mde, mde, mde, "either", relative,
     )  # fmt: skip
 
 
@@ -971,7 +1008,11 @@ def sample_size(power_at_n: Callable[[float], float], *, power: float = TARGET_P
             raise ValueError("the effect is too small to reach this power")
     root = optimize.brentq(lambda n: power_at_n(n) - power, 1.0, high, xtol=1e-6)
     n = math.ceil(root - 1e-9)
-    return n if power_at_n(n) >= power else n + 1
+    while power_at_n(n) < power:
+        n += 1
+    while n > 1 and power_at_n(n - 1) >= power:
+        n -= 1
+    return n
 
 
 def mde_sentence(
@@ -979,9 +1020,13 @@ def mde_sentence(
 ) -> str:
     """Plain-language MDE (API.md Wave 5 pin, `mde_text`): "At this volume a monthly comparison
     can reliably detect changes of 2.04 pp (about 15.7%)." `unit` formats a mean MDE ("usd"
-    adds the dollar sign). "Reliably" means at `result.power`; another power is spelled out."""
-    if not math.isfinite(result.mde):
+    adds the dollar sign). "Reliably" means at `result.power`; another power is spelled out.
+    When only one direction is detectable the sentence says "increases" or "decreases"."""
+    if result.mde is None:
         return f"At this volume {comparison} cannot reliably detect any change."
+    changes = {"either": "changes", "increase": "increases", "decrease": "decreases"}[
+        result.direction or "either"
+    ]
     amount = (
         f"{format_number(result.mde)} pp"
         if result.kind == "proportion"
@@ -991,7 +1036,9 @@ def mde_sentence(
         f" (about {format_number(result.relative_pct)}%)" if result.relative_pct is not None else ""
     )
     power = "" if result.power == TARGET_POWER else f" ({100 * result.power:g}% power)"
-    return f"At this volume {comparison} can reliably{power} detect changes of {amount}{relative}."
+    return (
+        f"At this volume {comparison} can reliably{power} detect {changes} of {amount}{relative}."
+    )
 
 
 # --- 6. Per-day normalization of flow totals -------------------------------------------------
@@ -1070,7 +1117,7 @@ def per_day_rate_change(
     var_a, var_b = rate_a / days_a, rate_b / days_b
     se = math.sqrt(var_a + var_b)
     diff = rate_b - rate_a
-    z = diff / se if se > 0 else 0.0
+    z = _signed_stat(diff, se)
     q = _z(alpha)
     rel = _relative(diff, rate_a, var_a + var_b, var_a, -var_a, q)
     return PerDayChange(
@@ -1118,8 +1165,8 @@ def per_day_change(
         diff, se, df = _welch(a, b)
         q = float(stats.t.isf(alpha / 2, df))
         var_a = a.var(ddof=1) / a.size
-        stat = diff / se if se > 0 else 0.0
-        p_value = float(2 * stats.t.sf(abs(stat), df)) if se > 0 else 1.0
+        stat = _signed_stat(diff, se)
+        p_value = float(2 * stats.t.sf(abs(stat), df))
         rel = _relative(diff, float(a.mean()), se**2, var_a, -var_a, q)
         mean_a, mean_b = float(a.mean()), float(b.mean())
         return PerDayChange(
@@ -1144,8 +1191,8 @@ def per_day_change(
     c = np.r_[1.0, 0.0, np.full(6, 1 / 7)]
     base = float(c @ coef)
     rel = _relative(diff, base, cov[1, 1], float(c @ cov @ c), float(cov[1] @ c), q)
-    stat = diff / se if se > 0 else 0.0
-    p_value = float(2 * stats.t.sf(abs(stat), df)) if se > 0 else 1.0
+    stat = _signed_stat(diff, se)
+    p_value = float(2 * stats.t.sf(abs(stat), df))
     return PerDayChange(
         "OLS with day-of-week effects", a.size, b.size, total_a, total_b, total_a / a.size,
         total_b / b.size, _raw_relative(total_a, a.size, total_b, b.size), base, base + diff,
@@ -1375,6 +1422,8 @@ def _to_rr(value: float, scale: EffectScale, sd: float | None) -> float:
             raise ValueError("ratios must be positive")
         root = math.sqrt(value)
         return (1 - 0.5**root) / (1 - 0.5 ** (1 / root)) if value != 1 else 1.0
+    if scale not in ("smd", "difference"):
+        raise ValueError(f"unknown scale {scale!r}")
     d = value if scale == "smd" else value / sd  # type: ignore[operator]
     return math.exp(0.91 * d)
 
@@ -1447,11 +1496,11 @@ def cooks_distance(x: Any, y: Any, *, add_intercept: bool = True) -> CooksDistan
     if add_intercept:
         design = np.column_stack([np.ones(target.size), design])
     n, p = design.shape
-    q, r = np.linalg.qr(design)
-    if np.linalg.matrix_rank(design) < p:
-        raise ValueError("the design matrix is rank deficient")
     if n <= p:
         raise InsufficientDataError("Cook's distance needs more rows than coefficients")
+    if np.linalg.matrix_rank(design) < p:
+        raise ValueError("the design matrix is rank deficient")
+    q, _ = np.linalg.qr(design)
     resid = target - q @ (q.T @ target)
     hat = np.sum(q**2, axis=1)
     s2 = float(resid @ resid) / (n - p)
@@ -1752,6 +1801,16 @@ class RateMixBreakdown:
     seed: int
 
 
+def _check_counts(*pairs: np.ndarray) -> None:
+    """Complete, non-negative whole-number counts, with successes <= trials in each pair."""
+    for v in pairs:
+        if np.isnan(v).any() or (v < 0).any() or (v != np.round(v)).any():
+            raise ValueError("counts must be complete non-negative whole numbers")
+    for k, n in zip(pairs[::2], pairs[1::2], strict=True):
+        if (k > n).any():
+            raise ValueError("successes cannot exceed trials")
+
+
 def _kitagawa(k_a, n_a, k_b, n_b):
     """Symmetric Kitagawa (1955) effects per segment along the last axis (fractions).
 
@@ -1793,11 +1852,7 @@ def rate_mix_breakdown(
     size = k_a.size
     if size == 0 or any(v.size != size for v in arrays):
         raise ValueError("every count array needs one entry per segment")
-    for v in arrays:
-        if np.isnan(v).any() or (v < 0).any() or (v != np.round(v)).any():
-            raise ValueError("counts must be complete non-negative whole numbers")
-    if (k_a > n_a).any() or (k_b > n_b).any():
-        raise ValueError("successes cannot exceed trials")
+    _check_counts(k_a, n_a, k_b, n_b)
     if n_a.sum() <= 0 or n_b.sum() <= 0:
         raise InsufficientDataError("a period has no observations")
     labels = (
@@ -1895,6 +1950,7 @@ def cochran_mantel_haenszel(
     k_a, n_a, k_b, n_b = (to_float_array(v, "counts") for v in counts)
     if not k_a.size == n_a.size == k_b.size == n_b.size:
         raise ValueError("every count array needs one entry per stratum")
+    _check_counts(k_a, n_a, k_b, n_b)
     a, b, c, d = k_b, n_b - k_b, k_a, n_a - k_a
     n = a + b + c + d
     keep = n >= 2
@@ -2089,8 +2145,9 @@ def hierarchical_shrinkage(
     m = k.size
     if n.size != m or len(groups) != m:
         raise ValueError("successes, trials and groups need one entry per unit")
-    if np.isnan(k).any() or np.isnan(n).any() or (k < 0).any() or (k > n).any() or (n < 1).any():
-        raise ValueError("counts must be complete, with 0 <= successes <= trials and trials >= 1")
+    _check_counts(k, n)
+    if (n < 1).any():
+        raise ValueError("every unit needs at least one trial")
     if m < 3:
         raise InsufficientDataError("shrinkage needs at least three units")
     if n_draws < 100:

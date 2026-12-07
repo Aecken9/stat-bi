@@ -299,7 +299,11 @@ def test_cluster_ratio_difference_with_shared_customers():
     assert result.diff == pytest.approx(fit.params[1])
     # statsmodels also multiplies by (N-1)/(N-K) with K = 2 regressors.
     assert result.se == pytest.approx(fit.bse[1] / math.sqrt((n - 1) / (n - 2)), rel=1e-10)
-    assert result.p_value == pytest.approx(2 * stats.norm.sf(abs(result.diff / result.se)))
+    g = result.n_clusters
+    assert result.df == g - 1
+    assert result.p_value == pytest.approx(2 * stats.t.sf(abs(result.diff / result.se), g - 1))
+    q = stats.t.isf(0.025, g - 1)
+    assert result.ci_high == pytest.approx(result.diff + q * result.se)
     assert result.relative_ci_low_pct < result.relative_pct < result.relative_ci_high_pct
 
 
@@ -984,3 +988,108 @@ def test_bootstrap_tost_matches_its_interval():
     assert agree >= 118  # Monte Carlo quantile interpolation may flip a knife-edge case
     plain = bca_mean_difference(a, b, n_boot=200)
     assert plain.tost_p is None and plain.threshold is None
+
+
+# --- Gemini review follow-ups -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "counts", [(100, 1000, 105, 1000, 0.5), (10, 100, 15, 100, 5.0), (12, 100, 125, 1000, 0.5)]
+)
+def test_newcombe_tost_when_the_difference_equals_the_threshold(counts):
+    # d equals the margin up to rounding: the one-sided p at that margin is 0.5.
+    result = tost_proportions(*counts)
+    assert result.p_value == pytest.approx(0.5, abs=1e-6)
+    assert not result.equivalent
+
+
+def test_per_day_change_with_zero_variance_is_a_certain_change():
+    result = per_day_change([100.0] * 4, [120.0] * 4)
+    assert result.diff_per_day == 20 and result.se == 0
+    assert result.statistic == math.inf and result.p_value == 0.0
+    assert result.ci_low == result.ci_high == 20
+    same = per_day_change([100.0] * 4, [100.0] * 4)
+    assert same.statistic == 0.0 and same.p_value == 1.0
+
+
+def test_tost_and_cmh_validate_their_inputs():
+    with pytest.raises(ValueError):
+        tost_means([1.0, 2.0, 3.0], [2.0, 3.0, 4.0], 1.0, alpha=0.5)
+    with pytest.raises(ValueError):
+        tost_normal(0.1, 0.2, 1.0, alpha=0.6)
+    with pytest.raises(ValueError):
+        tost_proportions(*OCT, *NOV, 0.5, alpha=0.5)
+    with pytest.raises(ValueError):
+        tost_proportions(*OCT, *NOV, 100.0)
+    for bad in ([1.5, 2], [-1, 2], [np.nan, 2], [30, 2]):  # non-integer, negative, missing, k > n
+        with pytest.raises(ValueError):
+            cochran_mantel_haenszel(bad, [20, 20], [3, 4], [20, 20])
+    with pytest.raises(ValueError):
+        score_z(1.5, 10, 2, 10)
+    with pytest.raises(ValueError):
+        hierarchical_shrinkage([1.5, 2, 3], [10, 10, 10], ["A", "A", "B"])
+    with pytest.raises(ValueError):
+        e_value(2.0, scale="hazard")  # type: ignore[arg-type]
+    with pytest.raises(InsufficientDataError):
+        cooks_distance(np.ones((2, 2)), [1.0, 2.0])
+
+
+def test_proportion_mde_near_zero_names_the_detectable_direction():
+    result = proportion_mde(0.01, 500, 500)
+    assert result.mde_decrease is None  # even 1% -> 0% is not detectable 80% of the time
+    assert result.direction == "increase" and result.mde == result.mde_increase
+    assert math.isfinite(result.mde) and math.isfinite(result.relative_pct)
+    assert proportion_power(0.01, result.mde, 500, 500) == pytest.approx(0.8, abs=1e-8)
+    sentence = mde_sentence(result)
+    assert "detect increases of" in sentence and "cannot" not in sentence
+    hopeless = proportion_mde(0.5, 2, 2)
+    assert hopeless.mde is None and hopeless.direction is None
+    assert "cannot reliably detect any change" in mde_sentence(hopeless)
+
+
+def test_sample_size_returns_the_smallest_n():
+    def power_at(n):
+        return proportion_power(0.13, 2.0, n, n)
+
+    n = sample_size(power_at)
+    assert power_at(n) >= 0.8 > power_at(n - 1)
+
+
+def test_cluster_ratio_t_interval_with_few_clusters():
+    """With 12 customers the t(G-1) interval covers better than the normal one (88.3% vs
+    86.2% here), though with so few, strongly clustered customers both undercover."""
+    rng = np.random.default_rng(SEED)
+    truth = 0.5 / 3.5
+    covered_t = covered_z = 0
+    for _ in range(1000):
+        y, ids, _ = _clustered_sessions(rng, clusters=12, anonymous=0)
+        result = cluster_ratio(y, cluster=ids)
+        covered_t += result.ci_low <= truth <= result.ci_high
+        covered_z += abs(result.ratio - truth) <= 1.959964 * result.se
+    assert result.df == 11
+    assert covered_t > covered_z
+    assert covered_t / 1000 >= 0.87
+
+
+def test_hierarchical_two_channel_posterior_matches_the_mixed_model_formulas():
+    """Fixed tau and omega, flat prior on mu. With V = S + G, G = tau^2 I + omega^2 Z Z':
+    mu^ = 1'V^-1 y / 1'V^-1 1, theta^ = mu^ 1 + G V^-1 (y - mu^ 1), and the prediction-error
+    covariance G - G V^-1 G + (1 - G V^-1 1)(1'V^-1 1)^-1 (1 - G V^-1 1)' (Henderson 1975)."""
+    k = np.array([3, 40, 12, 70, 0, 25, 9])
+    n = np.array([20, 300, 90, 400, 15, 120, 60])
+    channels = np.array(["A", "A", "A", "B", "B", "B", "B"])
+    tau, omega = 0.35, 0.6
+    result = hierarchical_shrinkage(k, n, list(channels), tau=tau, omega=omega)
+    y, s2 = special.logit((k + 0.5) / (n + 1)), 1 / (k + 0.5) + 1 / (n - k + 0.5)
+    g = tau**2 * np.eye(7) + omega**2 * np.equal.outer(channels, channels)
+    vi = np.linalg.inv(np.diag(s2) + g)
+    one = np.ones(7)
+    mu = one @ vi @ y / (one @ vi @ one)
+    theta = mu + g @ vi @ (y - mu)
+    lever = one - g @ vi @ one
+    pev = g - g @ vi @ g + np.outer(lever, lever) / (one @ vi @ one)
+    adjusted = special.logit(np.array([u.adjusted_pct for u in result.units]) / 100)
+    np.testing.assert_allclose(adjusted, theta, rtol=1e-8)
+    low = special.logit(np.array([u.ci_low_pct for u in result.units]) / 100)
+    high = special.logit(np.array([u.ci_high_pct for u in result.units]) / 100)
+    np.testing.assert_allclose((high - low) / (2 * 1.959964), np.sqrt(np.diag(pev)), rtol=1e-6)
