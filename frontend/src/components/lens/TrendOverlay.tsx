@@ -1,3 +1,4 @@
+import { Term } from '../explain';
 import { formatPValue, type TrendLensOverlay } from './types';
 
 export function TrendLensBanner({
@@ -22,7 +23,9 @@ export function TrendLensBanner({
             aria-hidden="true"
             className="inline-block h-2 w-3 rounded-[2px] bg-accent/35 ring-1 ring-accent/50"
           />
-          95% CI ribbon active
+          <span>
+            <Term id="confidence_interval">95% CI</Term> ribbon active
+          </span>
         </span>
       )}
 
@@ -45,7 +48,7 @@ export function TrendLensBanner({
               ●
             </span>
             <span>
-              Changepoint {cp.date}: {deviceLabel}
+              <Term id="changepoint">Changepoint</Term> {cp.date}: {deviceLabel}
               {metricLabel} {magStr}
             </span>
             <span className="font-mono text-[10px] opacity-85">

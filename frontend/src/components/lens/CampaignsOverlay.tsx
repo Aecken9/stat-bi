@@ -2,6 +2,7 @@ import {
   mergeCampaigns,
   type CampaignLensMode,
 } from '../../charts/lensBuilders';
+import { Term } from '../explain';
 import type { CampaignsChartData, CampaignsLensOverlay } from './types';
 
 export function CampaignsLensBanner({
@@ -55,7 +56,7 @@ export function CampaignsLensBanner({
                 : 'text-ink-secondary hover:text-ink'
             }`}
           >
-            EB Shrinkage
+            Small-sample adjusted
           </button>
           <button
             data-testid="campaigns-view-funnel"
@@ -91,7 +92,7 @@ export function CampaignsLensBanner({
               </span>
               {fdrQ !== null && (
                 <span className="font-mono text-[10px] opacity-80">
-                  · BH FDR q &lt; {fdrQ}
+                  · <Term id="bh_fdr">BH FDR</Term> q &lt; {fdrQ}
                 </span>
               )}
             </span>
@@ -102,7 +103,8 @@ export function CampaignsLensBanner({
       {biggestDrop && biggestDrop.lens && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-1.5 text-[11px] text-ink-secondary">
           <span>
-            Largest shrinkage:{' '}
+            Largest{' '}
+            <Term id="eb_shrinkage">small-sample adjustment</Term>:{' '}
             <strong className="text-ink">{biggestDrop.row.campaign_name}</strong>{' '}
             <span className="tabular-nums">
               {biggestDrop.row.conversion_pct.toFixed(1)}% →{' '}

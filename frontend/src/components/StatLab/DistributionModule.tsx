@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Data, Layout, Shape } from 'plotly.js';
 import { post } from '../../api/client';
 import { theme } from '../../theme';
+import { ConceptButton, Term } from '../explain';
 import { ChartFrame } from './ChartFrame';
 import {
   formatInt,
@@ -509,12 +510,18 @@ export function DistributionModule({
           <>
             <div className="flex flex-wrap items-end gap-5">
               <div className="min-w-[220px] flex-1">
-                <label
-                  htmlFor="distribution-metric"
-                  className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-                >
-                  Metric
-                </label>
+                <div className="flex items-center gap-1.5">
+                  <label
+                    htmlFor="distribution-metric"
+                    className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                  >
+                    Metric
+                  </label>
+                  <ConceptButton
+                    id="mean_vs_median"
+                    label="Explain Distribution Metric (mean vs. median)"
+                  />
+                </div>
                 <select
                   id="distribution-metric"
                   data-testid="distribution-metric"
@@ -532,12 +539,18 @@ export function DistributionModule({
 
               <div className="min-w-[240px] flex-1">
                 <div className="flex items-center justify-between">
-                  <label
-                    htmlFor="distribution-trim-slider"
-                    className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-                  >
-                    Tail Trim Sensitivity (Each Tail)
-                  </label>
+                  <span className="inline-flex items-center gap-1.5">
+                    <label
+                      htmlFor="distribution-trim-slider"
+                      className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                    >
+                      Tail Trim Sensitivity (Each Tail)
+                    </label>
+                    <ConceptButton
+                      id="input_trim_slider"
+                      label="Explain Tail Trim Sensitivity"
+                    />
+                  </span>
                   <span className="tabular-nums rounded-sm bg-accent-subtle px-2 py-0.5 font-mono text-xs font-semibold text-accent-ink">
                     {trimPct.toFixed(1)}%
                   </span>
@@ -634,7 +647,7 @@ export function DistributionModule({
                 <tbody className="divide-y divide-border">
                   <tr className="hover:bg-surface-subtle/60">
                     <td className="px-4 py-2.5 font-medium text-ink">
-                      Arithmetic Mean (Raw)
+                      <Term id="median_vs_mean">Arithmetic Mean (Raw)</Term>
                     </td>
                     <td className="px-4 py-2.5 text-right tabular-nums font-semibold text-ink">
                       {formatMetricValue(response.summary.mean, unit)}
@@ -651,7 +664,7 @@ export function DistributionModule({
                   </tr>
                   <tr className="hover:bg-surface-subtle/60">
                     <td className="px-4 py-2.5 font-medium text-ink">
-                      Trimmed Mean ({runTrimPct.toFixed(1)}% each tail)
+                      <Term id="trimmed_mean">Trimmed Mean</Term> ({runTrimPct.toFixed(1)}% each tail)
                     </td>
                     <td className="px-4 py-2.5 text-right tabular-nums font-semibold text-accent-ink">
                       {formatMetricValue(response.summary.trimmed_mean, unit)}
@@ -669,7 +682,7 @@ export function DistributionModule({
                   </tr>
                   <tr className="hover:bg-surface-subtle/60">
                     <td className="px-4 py-2.5 font-medium text-ink">
-                      Median (50th percentile)
+                      <Term id="median_vs_mean">Median (50th percentile)</Term>
                     </td>
                     <td className="px-4 py-2.5 text-right tabular-nums font-semibold text-signal">
                       {formatMetricValue(response.summary.median, unit)}
@@ -688,7 +701,7 @@ export function DistributionModule({
             <div className="grid grid-cols-2 gap-3 rounded-lg border border-border bg-surface p-4 shadow-card">
               <div>
                 <div className="text-[11px] font-medium text-ink-muted">
-                  Skewness (γ₁)
+                  <Term id="skewness">Skewness (γ₁)</Term>
                 </div>
                 <div className="mt-1 tabular-nums text-lg font-semibold text-ink">
                   {formatNum(response.summary.skew, 2)}
@@ -707,7 +720,7 @@ export function DistributionModule({
 
               <div>
                 <div className="text-[11px] font-medium text-ink-muted">
-                  Excess Kurtosis
+                  <Term id="kurtosis">Excess Kurtosis</Term>
                 </div>
                 <div className="mt-1 tabular-nums text-lg font-semibold text-ink">
                   {formatNum(response.summary.kurtosis, 1)}
@@ -733,7 +746,9 @@ export function DistributionModule({
                 <div className="mt-1 tabular-nums text-lg font-semibold text-ink">
                   {formatInt(response.outliers.length)}
                 </div>
-                <div className="text-[11px] text-ink-muted">&gt; 1.5×IQR fence</div>
+                <div className="text-[11px] text-ink-muted">
+                  &gt; <Term id="outlier_fences">1.5×IQR fence</Term>
+                </div>
               </div>
             </div>
           </div>
@@ -742,7 +757,7 @@ export function DistributionModule({
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
               <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-                Histogram &amp; Kernel Density Estimate (KDE)
+                Histogram &amp; <Term id="kde">Kernel Density Estimate (KDE)</Term>
               </h4>
               <p className="mt-0.5 text-xs text-ink-muted">
                 {histKdePlot?.hasOverflow
@@ -813,7 +828,7 @@ export function DistributionModule({
 
             <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
               <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-                Normal Q-Q Diagnostic Plot
+                <Term id="qq_plot">Normal Q-Q Diagnostic Plot</Term>
               </h4>
               <p className="mt-0.5 text-xs text-ink-muted">
                 {rightTailed

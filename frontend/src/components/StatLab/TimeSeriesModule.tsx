@@ -3,6 +3,7 @@ import type { Data, Layout, Shape } from 'plotly.js';
 import { post } from '../../api/client';
 import { useDashboardStore } from '../../state/lens';
 import { hexToRgbChannels, theme } from '../../theme';
+import { ConceptButton, Term } from '../explain';
 import { ChartFrame } from './ChartFrame';
 import {
   formatMetricValue,
@@ -463,12 +464,18 @@ export function TimeSeriesModule({
           <>
             <div className="flex flex-wrap items-end gap-4">
               <div className="min-w-[200px] flex-1">
-                <label
-                  htmlFor="timeseries-metric"
-                  className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-                >
-                  Metric
-                </label>
+                <div className="flex items-center gap-1.5">
+                  <label
+                    htmlFor="timeseries-metric"
+                    className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                  >
+                    Metric
+                  </label>
+                  <ConceptButton
+                    id="input_ts_metric"
+                    label="Explain Time-Series Metric"
+                  />
+                </div>
                 <select
                   id="timeseries-metric"
                   data-testid="timeseries-metric"
@@ -485,12 +492,18 @@ export function TimeSeriesModule({
               </div>
 
               <div className="w-[140px]">
-                <label
-                  htmlFor="timeseries-freq"
-                  className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-                >
-                  Frequency
-                </label>
+                <div className="flex items-center gap-1.5">
+                  <label
+                    htmlFor="timeseries-freq"
+                    className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                  >
+                    Frequency
+                  </label>
+                  <ConceptButton
+                    id="input_ts_freq"
+                    label="Explain Frequency"
+                  />
+                </div>
                 <select
                   id="timeseries-freq"
                   data-testid="timeseries-freq"
@@ -504,12 +517,18 @@ export function TimeSeriesModule({
               </div>
 
               <div className="w-[130px]">
-                <label
-                  htmlFor="timeseries-horizon"
-                  className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-                >
-                  Horizon ({freq === 'W' ? 'weeks' : 'days'})
-                </label>
+                <div className="flex items-center gap-1.5">
+                  <label
+                    htmlFor="timeseries-horizon"
+                    className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                  >
+                    Horizon ({freq === 'W' ? 'weeks' : 'days'})
+                  </label>
+                  <ConceptButton
+                    id="input_ts_horizon"
+                    label="Explain Forecast Horizon"
+                  />
+                </div>
                 <input
                   id="timeseries-horizon"
                   data-testid="timeseries-horizon"
@@ -533,12 +552,18 @@ export function TimeSeriesModule({
 
               {supportsDeviceFilter && (
                 <div className="w-[175px]">
-                  <label
-                    htmlFor="timeseries-device"
-                    className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-                  >
-                    Device Filter
-                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <label
+                      htmlFor="timeseries-device"
+                      className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                    >
+                      Device Filter
+                    </label>
+                    <ConceptButton
+                      id="input_ts_device"
+                      label="Explain Device Filter"
+                    />
+                  </div>
                   <select
                     id="timeseries-device"
                     data-testid="timeseries-device"
@@ -610,7 +635,7 @@ export function TimeSeriesModule({
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface px-5 py-3.5 shadow-card">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-                Detected Changepoints
+                Detected <Term id="changepoint">Changepoints</Term>
               </span>
               {response.changepoints.length === 0 ? (
                 <span className="inline-flex items-center gap-1 rounded-sm border border-border-strong bg-noise-subtle px-2 py-0.5 text-xs font-medium text-noise">
@@ -654,10 +679,12 @@ export function TimeSeriesModule({
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-                    STL Decomposition (Observed · Trend · Seasonal · Residual)
+                    <Term id="stl">Trend &amp; Seasonality Split (STL)</Term> (Observed ·
+                    Trend · Seasonal · Residual)
                   </h4>
                   <p className="mt-0.5 text-xs text-ink-muted">
-                    Dashed vertical markers indicate statistically confirmed CUSUM level shifts.
+                    Dashed vertical markers indicate statistically confirmed{' '}
+                    <Term id="cusum">running-sum (CUSUM)</Term> level shifts.
                   </p>
                 </div>
                 {loading && (
@@ -698,11 +725,12 @@ export function TimeSeriesModule({
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-                    Short-Term Forecast with 80% &amp; 95% Prediction Intervals
+                    Short-Term Forecast with{' '}
+                    <Term id="forecast_interval">80% &amp; 95% Prediction Intervals</Term>
                   </h4>
                   <p className="mt-0.5 text-xs text-ink-muted">
                     Trailing {Math.min(60, response.stl.length)} observed periods followed by{' '}
-                    {response.forecast.length}-step ETS forecast.
+                    {response.forecast.length}-step <Term id="ets">ETS</Term> forecast.
                   </p>
                 </div>
 

@@ -17,6 +17,7 @@ import {
   type ChannelLensOverlay,
 } from '../lens/types';
 import { EmptyPanel, ErrorPanel } from '../PanelMessage';
+import { ConceptButton, Term } from '../explain';
 import { ChartFrame } from './ChartFrame';
 import type { QuarterWindow } from './quarters';
 import type { Filters, SqlTraceEntry } from './types';
@@ -60,12 +61,16 @@ export function ChannelBreakdown({ filters, window, onInspectSql }: ChannelBreak
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-subtle px-5 py-3">
         <div className="min-w-0">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-            Per-channel view · {first} vs {second}
-          </h3>
+          <div className="flex items-center gap-1.5">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+              Per-channel view · {first} vs {second}
+            </h3>
+            <ConceptButton id="rate_vs_mix" label="Explain rate vs. mix" />
+          </div>
           <p className="mt-0.5 text-[11px] text-ink-muted">
-            The same cohort split by acquisition channel, with 95% intervals per bar. No
-            channel is tested on its own here.
+            The same cohort split by acquisition channel, with{' '}
+            <Term id="confidence_interval">95% intervals</Term> per bar. No channel is
+            tested on its own here.
           </p>
         </div>
         <button
@@ -188,8 +193,10 @@ function Breakdown({
       )}
       {kitagawa && (
         <p className="tabular-nums text-xs text-ink-secondary">
-          Overall change {formatSignedPp(kitagawa.total_change_pp)} = rate effect{' '}
-          {formatSignedPp(kitagawa.rate_effect_pp)} (conversion within channels) + mix effect{' '}
+          Overall change {formatSignedPp(kitagawa.total_change_pp)} ={' '}
+          <Term id="kitagawa">rate effect</Term>{' '}
+          {formatSignedPp(kitagawa.rate_effect_pp)} (conversion within channels) +{' '}
+          <Term id="kitagawa">mix effect</Term>{' '}
           {formatSignedPp(kitagawa.mix_effect_pp)} (where the sessions came from).
         </p>
       )}

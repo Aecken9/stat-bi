@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { components } from '../../api/types';
+import type { TermId } from '../../explain/glossary';
+import { Term } from '../explain';
 
 type Blindspot = components['schemas']['Blindspot'];
 type StatLabPreset = components['schemas']['StatLabPreset'];
@@ -75,6 +77,30 @@ const EVIDENCE_LABELS: Record<string, string> = {
   significant_after_bh: 'significant after BH',
   min_q_value: 'smallest q',
 };
+
+const EVIDENCE_TERMS: Partial<Record<string, TermId>> = {
+  p_value: 'p_value',
+  naive_p_value: 'p_value',
+  adjusted_p_value: 'p_value',
+  rate_effect_pp: 'kitagawa',
+  mix_effect_pp: 'kitagawa',
+  shrunk_pct: 'eb_shrinkage',
+  shrunk_rank: 'eb_shrinkage',
+  mean_change_pct: 'median_vs_mean',
+  median_change_pct: 'median_vs_mean',
+  skew: 'skewness',
+  naive_effect_usd: 'adjusted_association',
+  adjusted_effect_usd: 'adjusted_association',
+  significant_after_bh: 'bh_fdr',
+  min_q_value: 'bh_fdr',
+  shift_ms: 'changepoint',
+};
+
+function renderEvidenceLabel(key: string) {
+  const label = formatEvidenceKey(key);
+  const termId = EVIDENCE_TERMS[key];
+  return termId ? <Term id={termId}>{label}</Term> : label;
+}
 
 function formatEvidenceKey(key: string): string {
   const known = EVIDENCE_LABELS[key];
@@ -162,7 +188,7 @@ export function BlindspotPanel({
                           key={k}
                           className="tabular-nums rounded-sm border border-border/80 bg-surface/90 px-1.5 py-0.5 font-mono text-[10px] text-ink-secondary"
                         >
-                          {formatEvidenceKey(k)}: {formatEvidenceValue(k, v)}
+                          {renderEvidenceLabel(k)}: {formatEvidenceValue(k, v)}
                         </span>
                       ))}
                     </span>
@@ -247,7 +273,7 @@ export function BlindspotPanel({
                   key={k}
                   className="tabular-nums rounded-sm border border-border bg-surface/90 px-1.5 py-0.5 font-mono text-[10px] text-ink-secondary"
                 >
-                  {formatEvidenceKey(k)}: {formatEvidenceValue(k, v)}
+                  {renderEvidenceLabel(k)}: {formatEvidenceValue(k, v)}
                 </span>
               ))}
             </div>

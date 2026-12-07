@@ -470,7 +470,7 @@ export function buildChannelLensChart(
             },
           }
         : {}),
-      hovertemplate: `<b>%{x} (${firstPeriod})</b><br>Conversion: %{y:.2f}% (95% CI: %{customdata[2]})<br>Traffic Share: %{customdata[3]}<br>Orders / Sessions: %{customdata[0]} / %{customdata[1]}<br>Kitagawa Rate: %{customdata[4]} · Mix: %{customdata[5]}<extra></extra>`,
+      hovertemplate: `<b>%{x} (${firstPeriod})</b><br>Conversion: %{y:.2f}% (95% CI: %{customdata[2]})<br>Traffic Share: %{customdata[3]}<br>Orders / Sessions: %{customdata[0]} / %{customdata[1]}<br>Rate effect: %{customdata[4]} · Mix effect: %{customdata[5]}<extra></extra>`,
     },
     {
       type: 'bar',
@@ -493,7 +493,7 @@ export function buildChannelLensChart(
             },
           }
         : {}),
-      hovertemplate: `<b>%{x} (${secondPeriod})</b><br>Conversion: %{y:.2f}% (95% CI: %{customdata[2]})<br>Traffic Share: %{customdata[3]}<br>Orders / Sessions: %{customdata[0]} / %{customdata[1]}<br>Kitagawa Rate: %{customdata[4]} · Mix: %{customdata[5]}<extra></extra>`,
+      hovertemplate: `<b>%{x} (${secondPeriod})</b><br>Conversion: %{y:.2f}% (95% CI: %{customdata[2]})<br>Traffic Share: %{customdata[3]}<br>Orders / Sessions: %{customdata[0]} / %{customdata[1]}<br>Rate effect: %{customdata[4]} · Mix effect: %{customdata[5]}<extra></extra>`,
     },
   ];
 
@@ -638,7 +638,7 @@ function buildShrinkageChart(
           }
         : {}),
       hovertemplate:
-        '<b>%{y}</b> (%{customdata[0]})<br>Raw: %{x:.2f}% (95% CI: %{customdata[3]})<br>EB Shrunk: %{customdata[4]} · Rank: %{customdata[5]}<br>Orders / Sessions: %{customdata[1]} / %{customdata[2]} · ROI: %{customdata[8]}<br>BH %{customdata[6]} · %{customdata[7]}<extra></extra>',
+        '<b>%{y}</b> (%{customdata[0]})<br>Raw: %{x:.2f}% (95% CI: %{customdata[3]})<br>Small-sample adjusted: %{customdata[4]} · Rank: %{customdata[5]}<br>Orders / Sessions: %{customdata[1]} / %{customdata[2]} · ROI: %{customdata[8]}<br>BH %{customdata[6]} · %{customdata[7]}<extra></extra>',
     },
   ];
 
@@ -673,7 +673,7 @@ function buildShrinkageChart(
     traces.push({
       type: 'scatter',
       mode: 'markers',
-      name: 'EB Shrunk',
+      name: 'Small-sample adjusted',
       x: shrunkItems.map((i) => i.lens.shrunk_pct),
       y: shrunkItems.map((i) => i.label),
       customdata: shrunkItems.map((i) => [
@@ -693,7 +693,7 @@ function buildShrinkageChart(
         line: { color: theme.colors.surface, width: 1.2 },
       },
       hovertemplate:
-        '<b>%{y}</b><br>EB Shrunk: %{x:.2f}% (Raw: %{customdata[0]:.2f}%)<br>Rank: #%{customdata[1]} → #%{customdata[2]} · n = %{customdata[3]:,}<br>BH q = %{customdata[4]:.3f} · %{customdata[5]}<extra></extra>',
+        '<b>%{y}</b><br>Small-sample adjusted: %{x:.2f}% (Raw: %{customdata[0]:.2f}%)<br>Rank: #%{customdata[1]} → #%{customdata[2]} · n = %{customdata[3]:,}<br>BH q = %{customdata[4]:.3f} · %{customdata[5]}<extra></extra>',
     });
   }
 
@@ -869,7 +869,7 @@ function buildFunnelChart(
         line: { color: theme.colors.surface, width: 1.2 },
       },
       hovertemplate:
-        '<b>%{text}</b> (%{customdata[0]})<br>Sessions (n): %{x:,} · Orders: %{customdata[1]} · ROI: %{customdata[5]}<br>Raw: %{y:.2f}% · EB Shrunk: %{customdata[2]}<br>Rank: %{customdata[3]} · BH q = %{customdata[4]}<extra></extra>',
+        '<b>%{text}</b> (%{customdata[0]})<br>Sessions (n): %{x:,} · Orders: %{customdata[1]} · ROI: %{customdata[5]}<br>Raw: %{y:.2f}% · Small-sample adjusted: %{customdata[2]}<br>Rank: %{customdata[3]} · BH q = %{customdata[4]}<extra></extra>',
     });
   }
 
@@ -901,7 +901,7 @@ function buildFunnelChart(
       },
       showlegend: true,
       hovertemplate:
-        '<b>%{text}</b> (%{customdata[0]})<br>Sessions (n): %{x:,} · Orders: %{customdata[1]} · ROI: %{customdata[5]}<br>Raw: %{y:.2f}% · EB Shrunk: %{customdata[2]}<br>Rank: %{customdata[3]} · BH q = %{customdata[4]}<extra></extra>',
+        '<b>%{text}</b> (%{customdata[0]})<br>Sessions (n): %{x:,} · Orders: %{customdata[1]} · ROI: %{customdata[5]}<br>Raw: %{y:.2f}% · Small-sample adjusted: %{customdata[2]}<br>Rank: %{customdata[3]} · BH q = %{customdata[4]}<extra></extra>',
     });
   }
 
@@ -928,7 +928,7 @@ function buildFunnelChart(
         line: { color: theme.colors.surface, width: 1.2 },
       },
       hovertemplate:
-        '<b>%{text}</b> (%{customdata[0]})<br>Sessions (n): %{x:,} · Orders: %{customdata[1]} · ROI: %{customdata[5]}<br>Raw: %{y:.2f}% · EB Shrunk: %{customdata[2]}<br>Rank: %{customdata[3]} · BH q = %{customdata[4]} (Significant)<extra></extra>',
+        '<b>%{text}</b> (%{customdata[0]})<br>Sessions (n): %{x:,} · Orders: %{customdata[1]} · ROI: %{customdata[5]}<br>Raw: %{y:.2f}% · Small-sample adjusted: %{customdata[2]}<br>Rank: %{customdata[3]} · BH q = %{customdata[4]} (Significant)<extra></extra>',
     });
   }
 

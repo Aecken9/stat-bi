@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Data, Layout } from 'plotly.js';
 import { post } from '../../api/client';
 import { theme } from '../../theme';
+import { ConceptButton, Term } from '../explain';
 import { ChartFrame } from './ChartFrame';
 import {
   formatInt,
@@ -506,12 +507,18 @@ export function RegressionModule({
             <div className="flex flex-wrap items-end gap-4">
               <div className="min-w-[210px] flex-1">
                 <div className="flex items-center justify-between gap-2">
-                  <label
-                    htmlFor="regression-outcome"
-                    className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-                  >
-                    Outcome (Y)
-                  </label>
+                  <span className="inline-flex items-center gap-1.5">
+                    <label
+                      htmlFor="regression-outcome"
+                      className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                    >
+                      Outcome (Y)
+                    </label>
+                    <ConceptButton
+                      id="input_regression_outcome"
+                      label="Explain Outcome (Y)"
+                    />
+                  </span>
                   {activeOutcomeHint && (
                     <span className="text-[10px] text-ink-muted">
                       {activeOutcomeHint}
@@ -535,12 +542,18 @@ export function RegressionModule({
 
               <div className="w-[200px]">
                 <div className="flex items-center justify-between gap-2">
-                  <label
-                    htmlFor="regression-family"
-                    className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-                  >
-                    Model Family
-                  </label>
+                  <span className="inline-flex items-center gap-1.5">
+                    <label
+                      htmlFor="regression-family"
+                      className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                    >
+                      Model Family
+                    </label>
+                    <ConceptButton
+                      id="input_model_family"
+                      label="Explain Model Family"
+                    />
+                  </span>
                   <span className="text-[10px] text-ink-muted">Auto</span>
                 </div>
                 <select
@@ -570,8 +583,12 @@ export function RegressionModule({
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div>
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-                    Primary Predictors (Naive &amp; Adjusted)
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                    <span>Primary Predictors (Naive &amp; Adjusted)</span>
+                    <ConceptButton
+                      id="input_predictors"
+                      label="Explain Primary Predictors (drivers)"
+                    />
                   </span>
                   <span className="text-[11px] text-ink-muted">
                     {predictors.length} selected (min 1)
@@ -604,8 +621,12 @@ export function RegressionModule({
 
               <div>
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-                    Confounder Controls (Adjusted Model Only)
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                    <span>Confounder Controls (Adjusted Model Only)</span>
+                    <ConceptButton
+                      id="driver_vs_confounder"
+                      label="Explain Driver vs. Confounder Controls"
+                    />
                   </span>
                   <span className="text-[11px] text-ink-muted">
                     {controls.length} selected
@@ -678,7 +699,7 @@ export function RegressionModule({
               className="rounded-lg border border-warning/40 bg-warning-subtle px-4 py-3 text-xs text-ink"
             >
               <span className="font-semibold text-warning">
-                ▲ Multicollinearity Warning (VIF ≥ {VIF_WARN_THRESHOLD}):{' '}
+                ▲ Multicollinearity Warning (<Term id="vif">VIF</Term> ≥ {VIF_WARN_THRESHOLD}):{' '}
               </span>
               {highVifs
                 .map((v) => `${v.term} (${v.vif.toFixed(2)})`)
@@ -691,7 +712,7 @@ export function RegressionModule({
           {signReversals.length > 0 && (
             <div className="rounded-lg border border-critical/30 bg-critical-subtle px-4 py-3 text-xs text-ink">
               <span className="font-semibold text-critical">
-                ● Confounding Sign Reversal Detected:{' '}
+                ● <Term id="confounder">Confounding</Term> Sign Reversal Detected:{' '}
               </span>
               {signReversals.join(', ')} changed direction once controls were added.
             </div>
@@ -708,7 +729,15 @@ export function RegressionModule({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
               <div className="text-[11px] font-medium text-ink-muted">
-                {runFamily === 'logit' ? 'Model Fit (ROC AUC)' : 'Model Fit (R²)'}
+                {runFamily === 'logit' ? (
+                  <>
+                    Model Fit (<Term id="roc_auc">ROC AUC</Term>)
+                  </>
+                ) : (
+                  <>
+                    Model Fit (<Term id="r_squared">R²</Term>)
+                  </>
+                )}
               </div>
               <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
                 {runFamily === 'logit'
@@ -738,7 +767,7 @@ export function RegressionModule({
 
             <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
               <div className="text-[11px] font-medium text-ink-muted">
-                Max Variance Inflation (VIF)
+                Max Variance Inflation (<Term id="vif">VIF</Term>)
               </div>
               <div className="mt-1 flex items-center gap-2">
                 <span className="tabular-nums text-xl font-semibold text-ink">
@@ -776,7 +805,7 @@ export function RegressionModule({
                   Naive vs. Adjusted Forest Plot
                 </h4>
                 <p className="mt-0.5 text-xs text-ink-muted">
-                  95% confidence intervals for each term before and after adding controls.
+                  <Term id="confidence_interval">95% confidence intervals</Term> for each term before and after adding controls.
                 </p>
               </div>
               <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink-secondary">
@@ -812,7 +841,7 @@ export function RegressionModule({
           >
             <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
               <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-                Residuals vs. Fitted Values
+                <Term id="residuals">Residuals</Term> vs. Fitted Values
               </h4>
               <p className="mt-0.5 text-xs text-ink-muted">
                 {residualCaption(
@@ -864,9 +893,15 @@ export function RegressionModule({
                 <thead className="border-b border-border bg-surface-subtle/50 text-[11px] font-semibold text-ink-muted">
                   <tr>
                     <th className="px-4 py-2">Term</th>
-                    <th className="px-4 py-2 text-right">Naive Est. (95% CI)</th>
-                    <th className="px-4 py-2 text-right">Adjusted Est. (95% CI)</th>
-                    <th className="px-4 py-2 text-right">Adj. p-Value</th>
+                    <th className="px-4 py-2 text-right">
+                      Naive Est. (<Term id="confidence_interval">95% CI</Term>)
+                    </th>
+                    <th className="px-4 py-2 text-right">
+                      <Term id="adjusted_association">Adjusted Est.</Term> (95% CI)
+                    </th>
+                    <th className="px-4 py-2 text-right">
+                      Adj. <Term id="p_value">p-Value</Term>
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
@@ -925,7 +960,7 @@ export function RegressionModule({
 
             <div className="overflow-x-auto rounded-lg border border-border bg-surface shadow-card">
               <div className="border-b border-border bg-surface-subtle px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-                VIF Diagnostics
+                <Term id="vif">VIF</Term> Diagnostics
               </div>
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-border bg-surface-subtle/50 text-[11px] font-semibold text-ink-muted">
