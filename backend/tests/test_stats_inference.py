@@ -199,14 +199,14 @@ def test_proportion_difference_audit_oct_nov():
     result = proportion_difference(*OCT, *NOV)
     assert result.diff_pp == pytest.approx(-0.710, abs=1e-3)
     assert result.z == pytest.approx(-1.019, abs=1e-3)
-    assert result.p_value == pytest.approx(0.308, abs=1e-3)
     low, high = confint_proportions_2indep(*NOV, *OCT, method="newcomb")
     assert (result.ci_low_pp, result.ci_high_pp) == pytest.approx((100 * low, 100 * high), abs=1e-9)
     # Close to the audit's Wald interval, -2.08 to +0.65 pp.
     assert result.ci_low_pp == pytest.approx(-2.08, abs=0.01)
     assert result.ci_high_pp == pytest.approx(0.65, abs=0.01)
-    assert result.consistent
-    assert result.p_value_interval == pytest.approx(result.p_value, abs=1e-3)
+    assert result.score_consistent
+    assert result.p_value_score == pytest.approx(0.308, abs=1e-3)
+    assert result.p_value == pytest.approx(result.p_value_score, abs=1e-3)
     assert result.relative_pct == pytest.approx(100 * (550 / 4480) / (600 / 4620) - 100)
 
 
@@ -224,7 +224,12 @@ def test_newcombe_inverted_p_always_agrees_with_interval():
         ka, kb = rng.integers(0, na + 1), rng.integers(0, nb + 1)
         result = proportion_difference(ka, na, kb, nb)
         excludes = result.ci_low_pp > 0 or result.ci_high_pp < 0
-        assert (result.p_value_interval < 0.05) == excludes
+        assert (result.p_value < 0.05) == excludes
+    # The verifier's case: the pooled score test says 0.040, the interval spans 0.
+    small = proportion_difference(12, 13, 54, 54)
+    assert small.p_value_score == pytest.approx(0.040, abs=1e-3)
+    assert small.ci_low_pp < 0 and small.p_value == pytest.approx(0.097, abs=1e-3)
+    assert not small.score_consistent
     edge = proportion_difference(0, 10, 0, 10)
     assert edge.p_value == 1.0 and edge.ci_low_pp < 0 < edge.ci_high_pp
     with pytest.raises(InsufficientDataError):
@@ -662,13 +667,14 @@ def test_cooks_distance_matches_statsmodels():
 )
 def test_medcouple_matches_statsmodels(sample):
     x = sample(np.random.default_rng(SEED))
-    assert medcouple(x) == pytest.approx(float(sm_medcouple(x)), abs=1e-12)
+    # use_fast=False: statsmodels' fast path is wrong with ties ([2, 2, 2, 2] gives -1, not 0).
+    assert medcouple(x) == pytest.approx(float(sm_medcouple(x, use_fast=False)), abs=1e-12)
 
 
 def test_adjusted_fences_by_hand_and_fewer_false_flags_on_skewed_money():
     x = np.random.default_rng(SEED).lognormal(4, 0.8, 5000)
     result = adjusted_boxplot_fences(x)
-    mc = float(sm_medcouple(x))
+    mc = float(sm_medcouple(x, use_fast=False))
     q1, q3 = np.quantile(x, [0.25, 0.75])
     assert result.medcouple == pytest.approx(mc, abs=1e-12)
     assert result.upper == pytest.approx(q3 + 1.5 * math.exp(3 * mc) * (q3 - q1))
@@ -885,3 +891,52 @@ def test_hierarchical_without_campaign_variation_has_tau_interval_at_zero():
     assert result.omega_ci_low == 0.0
     spread = np.ptp([u.adjusted_pct for u in result.units])
     assert spread < np.ptp(100 * k / n)  # strong pooling
+
+
+# --- Verifier follow-ups ----------------------------------------------------------------------
+
+
+def test_bca_two_sample_acceleration_uses_scaled_influence():
+    """a = sum U^3 / (6 (sum U^2)^1.5) with U_j = (n_j - 1)/n_j (jackknife mean - jackknife)."""
+    rng = np.random.default_rng(SEED + 7)
+    a, b = _money(rng, 25), _money(rng, 40)
+    result = bca_mean_difference(a, b, n_boot=200)
+    u_a = -(a - a.mean()) / (a.size - 1) * (a.size - 1) / a.size  # deleting a_i raises the diff
+    u_b = (b - b.mean()) / (b.size - 1) * (b.size - 1) / b.size
+    u = np.r_[u_a, u_b]
+    assert result.acceleration == pytest.approx(np.sum(u**3) / (6 * np.sum(u**2) ** 1.5))
+
+
+def test_sample_size_when_one_row_is_enough():
+    assert sample_size(lambda n: mean_power(100.0, 1.0, n, n)) == 1
+
+
+def test_medcouple_ties_only():
+    assert medcouple([2.0, 2.0, 2.0, 2.0]) == 0.0
+
+
+def test_block_bootstrap_flags_too_few_blocks():
+    rng = np.random.default_rng(SEED)
+    short = block_bootstrap_test(_ar1(rng, 90, 0.9), n_resamples=99)
+    assert short.few_blocks and 90 / short.block_length < 8
+    long = block_bootstrap_test(_ar1(rng, 365, 0.7), n_resamples=99)
+    assert not long.few_blocks
+
+
+def test_revenue_bridge_refuses_a_truncated_bootstrap():
+    rng = np.random.default_rng(SEED + 8)
+    a, b = _daily_funnel(rng, 31), _daily_funnel(rng, 30)
+    # Profit swings around zero day to day: many resampled months have no profit to log.
+    profit_a = rng.normal(5.0, 400.0, 31)
+    profit_b = rng.normal(5.0, 400.0, 30)
+    profit_a[0] += 200 - profit_a.sum()  # positive totals in the observed months
+    profit_b[0] += 200 - profit_b.sum()
+    with pytest.raises(InsufficientDataError):
+        revenue_bridge(*a, *b, profit_a=profit_a, profit_b=profit_b, n_boot=500)
+
+
+def test_hierarchical_scales_to_hundreds_of_campaigns():
+    rng = np.random.default_rng(SEED + 9)
+    k, n, channels = _campaigns(rng, per_channel=50)
+    result = hierarchical_shrinkage(k, n, channels, n_draws=500)
+    assert len(result.units) == 200 and result.tau_ci_low < result.tau < result.tau_ci_high

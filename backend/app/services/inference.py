@@ -281,12 +281,14 @@ def tost_proportions(
 
 @dataclass(frozen=True)
 class ProportionDifference:
-    """p_b - p_a with Newcombe's hybrid score interval and the pooled score test.
+    """p_b - p_a with Newcombe's hybrid score interval and a p-value that matches it.
 
-    `p_value` is the pooled score (Pearson) test. `p_value_interval` inverts the Newcombe interval
-    (the largest alpha at which it still covers 0), so `p_value_interval < alpha` exactly when the
-    interval excludes 0. `consistent` says whether `p_value` agrees with the interval; the two can
-    differ only when p is within a hair of alpha.
+    `p_value` inverts the Newcombe interval (the largest alpha at which it still covers 0), so
+    `p_value < alpha` exactly when the interval excludes 0: use it beside the interval. `z` and
+    `p_value_score` are the pooled score (Pearson) test, for reference; it usually agrees to
+    about three decimals (0.308 for the audit's Oct/Nov conversion) but can disagree with the
+    interval for small or extreme counts (12/13 vs 54/54: score p = 0.040, interval p = 0.097).
+    `score_consistent` says whether it agrees here.
     """
 
     successes_a: int
@@ -301,9 +303,9 @@ class ProportionDifference:
     relative_pct: float | None
     z: float
     p_value: float
-    p_value_interval: float
+    p_value_score: float
     alpha: float
-    consistent: bool
+    score_consistent: bool
 
 
 def _newcombe(ka: int, na: int, kb: int, nb: int, alpha: float) -> tuple[float, float]:
@@ -354,8 +356,9 @@ def proportion_difference(
     """Difference of two independent proportions, b - a, in percentage points.
 
     Interval: Newcombe (1998) hybrid score, method 10 (see `_newcombe`); it stays inside
-    [-100, 100] and keeps near-nominal coverage for small or extreme counts. Test: the pooled
-    score z, z = (p_b - p_a) / sqrt(p(1 - p)(1/n_a + 1/n_b)) with p = (k_a + k_b)/(n_a + n_b).
+    [-100, 100] and keeps near-nominal coverage for small or extreme counts. p-value: the
+    inversion of that interval at 0 (`_newcombe_p`). Reference test: the pooled score z,
+    z = (p_b - p_a) / sqrt(p(1 - p)(1/n_a + 1/n_b)) with p = (k_a + k_b)/(n_a + n_b).
     """
     _check_alpha(alpha)
     ka, na = _counts(successes_a, trials_a, "a")
@@ -363,13 +366,13 @@ def proportion_difference(
     p_a, p_b = ka / na, kb / nb
     low, high = _newcombe(ka, na, kb, nb, alpha)
     z = score_z(ka, na, kb, nb)
-    p_value = float(2 * stats.norm.sf(abs(z))) if math.isfinite(z) else 0.0
-    p_interval = _newcombe_p(ka, na, kb, nb)
+    p_score = float(2 * stats.norm.sf(abs(z))) if math.isfinite(z) else 0.0
+    p_value = _newcombe_p(ka, na, kb, nb)
     excludes = low > 0 or high < 0
     return ProportionDifference(
         ka, na, kb, nb, 100 * p_a, 100 * p_b, 100 * (p_b - p_a), 100 * low, 100 * high,
-        100 * (p_b / p_a - 1) if p_a > 0 else None, float(z), p_value, p_interval, alpha,
-        (p_value < alpha) == excludes,
+        100 * (p_b / p_a - 1) if p_a > 0 else None, float(z), p_value, p_score, alpha,
+        (p_score < alpha) == excludes,
     )  # fmt: skip
 
 
@@ -595,7 +598,8 @@ def _bca_constants(theta: float, boot: np.ndarray, influence: np.ndarray) -> tup
     """Bias correction z0 = Phi^-1(#{theta* < theta} / B) (ties count half) and acceleration.
 
     a = sum U^3 / (6 (sum U^2)^1.5), with U = mean(jackknife) - jackknife values (Efron 1987);
-    for two samples the jackknife values of both are pooled, as in scipy.stats.bootstrap.
+    for two samples each sample's U is scaled by (n_j - 1) / n_j, an empirical-influence
+    approximation, and the two are pooled, as in scipy.stats.bootstrap.
     """
     b = boot.size
     share = (np.sum(boot < theta) + 0.5 * np.sum(boot == theta)) / b
@@ -669,7 +673,10 @@ def bca_mean_difference(
     boot = _resampled(y, n_boot, rng, np.mean) - _resampled(x, n_boot, rng, np.mean)
     jack_a = y.mean() - (x.sum() - x) / (x.size - 1)
     jack_b = (y.sum() - y) / (y.size - 1) - x.mean()
-    influence = np.r_[jack_a.mean() - jack_a, jack_b.mean() - jack_b]
+    influence = np.r_[
+        (jack_a.mean() - jack_a) * (x.size - 1) / x.size,
+        (jack_b.mean() - jack_b) * (y.size - 1) / y.size,
+    ]
     theta = float(y.mean() - x.mean())
     return _bca_interval(theta, boot, influence, alpha, seed, null=True)
 
@@ -860,16 +867,16 @@ def mean_mde(
     )  # fmt: skip
 
 
-def sample_size(
-    power_at_n: Callable[[float], float], *, power: float = TARGET_POWER, ratio: float = 1.0
-) -> int:
-    """Smallest whole n_a with power_at_n(n_a) >= power, where n_b = ratio * n_a is implied.
+def sample_size(power_at_n: Callable[[float], float], *, power: float = TARGET_POWER) -> int:
+    """Smallest whole n (at least 1) with power_at_n(n) >= power.
 
-    Use with `proportion_power` or `mean_power`, e.g.
-    `sample_size(lambda n: proportion_power(0.13, 1.0, n, n))`.
+    The callable sets the design, e.g. `sample_size(lambda n: proportion_power(0.13, 1.0, n, n))`
+    for equal groups, or `lambda n: mean_power(5, 40, n, 2 * n)` for twice as many in b.
     """
-    if not 0 < power < 1 or ratio <= 0:
-        raise ValueError("power must lie between 0 and 1 and ratio must be positive")
+    if not 0 < power < 1:
+        raise ValueError("power must lie between 0 and 1")
+    if power_at_n(1.0) >= power:
+        return 1
     high = 2.0
     while power_at_n(high) < power:
         high *= 2
@@ -1044,6 +1051,8 @@ def per_day_change(
 
 # --- 7. Revenue bridge ------------------------------------------------------------------------
 
+MAX_INVALID_SHARE = 0.01  # resamples whose totals cannot be logged, at most
+
 BridgeName = Literal["calendar_days", "traffic_per_day", "conversion", "aov", "margin_pct"]
 
 
@@ -1136,7 +1145,9 @@ def revenue_bridge(
     the identity holds in every replicate; the intervals are percentiles. Resampling days treats
     them as independent (no weekday stratification or autocorrelation). Dollar effects use LMDI
     weights, which are fixed (the observed totals), so their intervals are the log intervals
-    times the same weight.
+    times the same weight. Resamples with a total of zero or less (possible for thin profit
+    margins) cannot be logged; more than 1% of them raises InsufficientDataError rather than
+    reporting intervals from a truncated distribution.
     """
     _check_boot(n_boot, alpha)
     if (profit_a is None) != (profit_b is None):
@@ -1171,9 +1182,13 @@ def revenue_bridge(
     steps = len(point_a)
     changes = np.vstack([np.full(n_boot, log_days)] + [boot_b[i] - boot_a[i] for i in range(steps)])
     valid = np.isfinite(changes).all(axis=0)
+    if valid.mean() < 1 - MAX_INVALID_SHARE:
+        # Dropping more would truncate the bootstrap distribution and bias the intervals.
+        raise InsufficientDataError(
+            f"{100 * (1 - valid.mean()):.1f}% of resamples have a total that cannot be logged "
+            "(no orders or no profit): the bridge's intervals would be biased"
+        )
     changes = changes[:, valid]
-    if changes.shape[1] < n_boot // 2:
-        raise InsufficientDataError("too few resamples with positive totals for a bootstrap")
     point = np.r_[log_days, [point_b[i] - point_a[i] for i in range(steps)]]
     total = float(point.sum())
     total_low, total_high = _percentile_ci(changes.sum(axis=0), alpha)
@@ -1501,7 +1516,9 @@ class BlockBootstrapTest:
 
     p = (1 + #{T* >= T}) / (1 + n_resamples), so it can never be below `p_floor`; `hit_floor`
     says no resample reached the observed statistic, to be printed as "p < 0.001, 999
-    resamples" rather than as an exact value.
+    resamples" rather than as an exact value. `few_blocks` (fewer than 8 blocks per series)
+    warns that the p-value is optimistic: for an AR(1) with rho 0.9 and n = 90 (about 4 blocks)
+    the 5% test rejected 13-16% of series without a change, against 5-6% at n = 365, rho 0.7.
     """
 
     statistic: float
@@ -1511,8 +1528,12 @@ class BlockBootstrapTest:
     p_floor: float
     hit_floor: bool
     block_length: int
+    few_blocks: bool
     seed: int
     method: str
+
+
+MIN_BLOCKS = 8  # fewer blocks per series than this and the bootstrap null is too coarse
 
 
 def cusum_statistic(values: Any) -> float:
@@ -1591,7 +1612,7 @@ def block_bootstrap_test(
     floor = 1 / (n_resamples + 1)
     return BlockBootstrapTest(
         observed, (1 + exceed) / (n_resamples + 1), n_resamples, exceed, floor, exceed == 0,
-        length, seed, f"moving-block bootstrap, block length {length}",
+        length, n / length < MIN_BLOCKS, seed, f"moving-block bootstrap, block length {length}",
     )  # fmt: skip
 
 
@@ -1866,17 +1887,25 @@ _SD_BOUNDS = (1e-4, 5.0)
 
 
 def _reml(y: np.ndarray, s2: np.ndarray, member: np.ndarray, tau: float, omega: float) -> float:
-    """REML log-likelihood (up to a constant) of y ~ N(mu 1, S + tau^2 I + omega^2 Z Z')."""
-    v = np.diag(s2 + tau**2) + omega**2 * (member[:, None] == member[None, :])
-    chol = np.linalg.cholesky(v)
-    solve = lambda b: np.linalg.solve(chol.T, np.linalg.solve(chol, b))  # noqa: E731
+    """REML log-likelihood (up to a constant) of y ~ N(mu 1, S + tau^2 I + omega^2 Z Z').
+
+    O(m) by Woodbury, since every unit is in one group: with d = s^2 + tau^2 and
+    a_g = sum_{i in g} 1/d_i, V^-1 x = x/d - c_g (sum_{i in g} x_i/d_i) / d with
+    c_g = omega^2 / (1 + omega^2 a_g), and log|V| = sum log d + sum_g log(1 + omega^2 a_g).
+    """
+    d = s2 + tau**2
+    a = np.bincount(member, weights=1 / d)
+    c = omega**2 / (1 + omega**2 * a)
+
+    def solve(x: np.ndarray) -> np.ndarray:
+        return x / d - c[member] * np.bincount(member, weights=x / d, minlength=a.size)[member] / d
+
     ones = np.ones(y.size)
-    vi_one, vi_y = solve(ones), solve(y)
-    info = float(ones @ vi_one)
-    mu = float(ones @ vi_y) / info
+    info = float(ones @ solve(ones))
+    mu = float(ones @ solve(y)) / info
     resid = y - mu
-    quad = float(resid @ solve(resid))
-    return -0.5 * (2 * np.sum(np.log(np.diag(chol))) + math.log(info) + quad)
+    log_det = float(np.sum(np.log(d)) + np.sum(np.log1p(omega**2 * a)))
+    return -0.5 * (log_det + math.log(info) + float(resid @ solve(resid)))
 
 
 def _fit_variances(y, s2, member, fix_tau, fix_omega):
