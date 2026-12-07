@@ -1,0 +1,236 @@
+1. Statistical Analysis Audit
+A. Glaring Statistical Mistakes & High-Risk Flaws
+1. Calendar-Length Confounding on Monthly Totals (KPI Strip)
+
+Your KPI strip compares November 2026 (30 days) against October 2026 (31 days) on raw volume totals:
+
+Sessions: 4,480 vs. 4,620 (-3.0%). Pure calendar length alone predicts 
+30
+/
+31
+−
+1
+=
+−
+3.23
+%
+30/31−1=−3.23%. On a daily rate basis, sessions actually rose slightly (149.3/day vs. 149.0/day)!
+Revenue (-10.5%) and Net Margin (-12.4%) inherit the exact same -3.2% exposure artifact (plus weekday-mix differences: 5 Fridays/Saturdays vs. 4).
+Fix: Normalize volume KPIs to per-day run-rates (or compare matched trailing 28-day windows / matched weekday counts) before running any period-over-period test.
+2. Labeling Underpowered Non-Significance as "Noise" (Type II Error Trap)
+
+On the Executive Dashboard, all five KPIs—including a -10.5% Revenue drop and -12.4% Net Margin drop—carry a gray pill saying Noise simply because 
+𝑝
+>
+0.05
+p>0.05. Meanwhile, your own Stat Lab shows your conversion test only has an MDE of 1.91 pp (~15% relative change)!
+
+"Absence of evidence is not evidence of absence." Telling an executive a -12.4% margin drop is "Noise" when the 95% CI includes massive real losses (down to -2.1 pp / -16% relative on conversion) is dangerous.
+Fix: Replace binary Significant / Noise with a three-state verdict using a user-configurable Minimum Effect of Interest (MEI) and TOST (Two One-Sided Tests):
+Real Change (CI excludes 0 and crosses/exceeds MEI)
+Inconclusive / Underpowered (CI includes 0 and includes business-meaningful effects)
+Practically Equivalent / Noise (entire 95% CI lies inside 
+[
+−
+MEI
+,
++
+MEI
+]
+[−MEI,+MEI])
+3. Post-Hoc ("Achieved") Power Fallacy in Hypothesis & A/B
+
+The Power card reports 17.5% — Achieved power at observed lift.
+
+This is a textbook statistical error (Hoenig & Heisey, The American Statistician, 2001). Observed power is a strict 1-to-1 mathematical function of the p-value: any time 
+𝑝
+=
+0.31
+p=0.31, observed power is guaranteed to be ~17%; at 
+𝑝
+=
+0.05
+p=0.05, it is always ~50%. It conveys zero new information and tricks users into thinking "we just needed more data" even when the true effect is zero.
+Fix: Keep MDE (80% Power): 1.91 pp (that is valid because it doesn't depend on the observed effect), and replace Achieved Power with Power at a Target Effect (e.g., "Power to detect a 1.0 pp change: 29%; need ~28k sessions/group for 80%").
+4. Fitting Plain OLS to Heavy-Tailed Revenue/Margin Data (Driver & Confounding)
+
+You fit OLS (Linear) (Recommended: OLS) to Net Margin (USD) on the exact same n = 7,634 orders that your Distribution tab reports as having Skewness = 31.47, Excess Kurtosis = 1,164.7, and 6 wholesale orders between $6,827 and $12,680 (vs. a $92 median)—while Wholesale Order isn't even controlled for!
+
+Under kurtosis 
+>
+1,000
+>1,000, a handful of $12k rows carry enormous squared-error leverage. They can distort 
+𝛽
+^
+promo
+β
+^
+	​
+
+promo
+	​
+
+ (currently showing -$41.41—suspiciously large for a 20% promo on a ~$120 average order!), inflate tier[VIP] (+$93), wreck 
+𝑅
+2
+R
+2
+, and break even asymptotic HC3 standard errors.
+Fix: Cross-wire your Distribution diagnostics into Regression! Automatically check Cook’s Distance / Leverage, warn if top 0.1% of rows shift any coefficient by >15%, and recommend Robust Regression (Huber/MM), Quantile Regression, or Stratified/Wholesale-Excluded OLS when kurtosis/leverage spikes.
+5. The Distribution Tab's Three Silent Distortions
+Q-Q Plot silently truncates the exact outliers it's diagnosing: The y-axis caps around $600 (approx. 99th percentile $551.64), completely omitting the $6.8k–$12.6k wholesale orders that generated Skewness = 31.47! Worse, a Normal Q-Q plot is the wrong null for strictly positive revenue (the reference line drops below $0 on the left). Offer a Log-Normal Q-Q plot (where normal retail orders form a straight line and the 6 wholesale anomalies jump off the page) and never silently clip top quantiles without explicit annotation.
+Tukey’s 1.5 × IQR flags 533 orders (7.0% of the dataset!) as "Upper Outliers": 1.5 × IQR assumes symmetry. On right-skewed e-commerce spend, 5–8% of completely normal retail orders exceed Q3 + 1.5 × IQR. Calling 533 normal customers "outliers" hides the 6 genuine structural anomalies. Use skewness-adjusted fences (Hubert & Vandervieren’s medcouple boxplot) or log-space modified Z-score / MAD.
+Symmetric two-sided trimming (5% each tail) on a one-sided skewed metric: Trimming 5% off the bottom tail throws away 382 legitimate $20–$30 orders for no statistical reason. For positive skewed monetary metrics, show top-tail-only sensitivity / Winsorization and revenue concentration (Top 0.1% / Top 1% share of total revenue).
+B. Do the Metrics & CIs Make Sense Across the Dashboard?
+Metric / Location	Audit Verdict	Specific Statistical Issue & Fix
+Sessions (4,480, 95% CI 4,349–4,611)	Problematic	Your CI is exact Poisson (
+4480
+±
+1.96
+4480
+4480±1.96
+4480
+	​
+
+). Real web traffic is heavily overdispersed (day-of-week cycles, marketing blasts, bots, autocorrelation), so Poisson CIs are wildly too narrow. Also, executives get confused seeing a CI on an exact accounting count. Use time-series expected-range bands (accounting for seasonality & overdispersion) rather than Poisson CIs.
+Revenue & Net Margin Totals (with CIs)	Needs Reframing	A CI on an observed ledger total makes CFOs ask "Why is our booked revenue uncertain?" Frame total-metric uncertainty as expected run-rate range (and use daily/cluster-level variance or compound intervals, not naive normal CIs on skewed orders).
+Conversion Rate (KPI & Stat Lab)	Assumes i.i.d. Sessions	Wilson CIs are great for i.i.d. Bernoulli trials, but sessions are clustered within repeat users. Treating sessions as independent understates SEs and inflates false positives. Support user-clustered / delta-method ratio SEs (
+∑
+conv
+/
+∑
+sessions
+∑conv/∑sessions).
+AOV: Mean vs. Median	Useful, with a Critical Business Caveat	Showing Median (~$84–$92) alongside Mean ($120.61) is valuable for seeing what a typical customer spends. However, your Distribution advice ("The mean overstates a typical value -> report median/trimmed mean") misses a crucial finance rule: only the Mean is additive to Total Revenue (
+Rev
+=
+𝑁
+×
+Mean
+Rev=N×Mean). You cannot trim away B2B whales—you must stratify Retail vs. Wholesale as separate populations. Also add previous-period Median to the AOV KPI card so users can compare it.
+Order Value Toggle (Exclude Top 1% Outliers)	Misaligned	There are 6 wholesale orders out of 1,984 in Q3 (0.3%), not 1% (20 orders). Toggling "Exclude Top 1%" deletes 14 legitimate Q3 retail orders and 19 legitimate Q2 retail orders (where there were 0 wholesale orders), distorting the comparison. Replace with domain stratification (All Orders / Retail Only / Wholesale Only).
+C. Are the Tests, Assumptions, and Reasoning Valid for the Questions Asked?
+
+Hypothesis & A/B Tab — Wrong test for observational time periods:
+
+Comparing 2026-10 vs. 2026-11 is not a two-group randomized A/B test. It is an observational pre/post comparison confounded by seasonality, channel mix shifts, calendar length, and returning users appearing in both months.
+Your rationale text ("Binary outcome compared across two independent groups") is factually false when Group By = Month. Additionally, bootstrapping individual rows assumes i.i.d. observations—giving nearly identical bounds to the z-test without solving clustering or autocorrelation.
+Also drop textbook Cohen’s 
+ℎ
+h (< 0.2 small) labels: in e-commerce, a massive +10% relative lift (12.0% -> 13.2%) has 
+ℎ
+=
+0.036
+h=0.036 ("negligible" by psychology standards!). Translate effect sizes into estimated revenue/margin impact.
+
+Channel Funnel & Mix (Kitagawa Decomposition) — Missing Uncertainty on the Decomposition:
+
+Kitagawa Rate/Mix decomposition is a standout feature, and using symmetric midpoint weights (Rate + Mix = Total) is mathematically clean.
+Gap: Look at the individual channel bars—nearly all Q2 vs. Q3 95% CIs overlap, and Overall only moved -0.39 pp. Yet the banner declares "Every channel improved while the total fell" as a certainty. Add bootstrap/delta-method 95% CIs on the Rate Effect (+0.59 pp), Mix Effect (-0.98 pp), and Total (-0.39 pp), plus a Cochran-Mantel-Haenszel (CMH) test to confirm whether the stratified rate improvement is actually real.
+
+Campaign Leaderboard (EB Shrinkage & BH-FDR) — Three Subtle Traps:
+
+Exchangeability: Shrinking bottom-of-funnel Cart Recovery and cold Affiliate Network toward a single pooled global mean (13.85%) violates exchangeability. Warn users or support hierarchical shrinkage within channel/funnel stage.
+Leave-one-out null: Ensure each campaign’s significance test compares against the leave-one-out pooled rate (excluding itself), and run an omnibus homogeneity / overdispersion test first before 18 individual tests.
+Missing EB intervals & raw sorting: You plot raw 95% CIs alongside bare EB point dots, and still sort by noisy raw rank (Alumni Pilot sits at #1). Show posterior credible intervals around the EB rate and default Statistical Lens to sorting by EB-shrunk rank.
+
+Driver & Confounding — Causal & Specification Gaps:
+
+Bad controls (Mediators & Colliders): Allowing users to click any variable into Confounder Controls without warning about post-treatment variables (mediators/colliders) invites users to create more bias than they remove.
+Additive linearity on a percentage promo (SAVE20): A 20% discount reduces margin proportionally to basket size—an interaction (Promo × Tier). Forcing a single linear slope across tiers where promo usage varies wildly causes OLS variance-weighting bias (estimating a variance-weighted average rather than ATE).
+VIF interpretation (3.49, labeled green Low < 5): On a primary treatment indicator (promo), 
+VIF
+=
+3.49
+VIF=3.49 means 
+𝑅
+promo
+∣
+controls
+2
+≈
+71
+%
+R
+promo∣controls
+2
+	​
+
+≈71%—a serious overlap/positivity warning that inflates SEs by 
+1.87
+×
+1.87×. Also use Generalized VIF (
+GVIF
+1
+/
+(
+2
+⋅
+df
+)
+GVIF
+1/(2⋅df)
+) for multi-level factors like Customer Tier.
+Clustered customer rows & hidden missingness: Order-level rows with repeat buyers require customer-clustered SEs. And 7,634 Complete cases silently drops rows with missing values without reporting how many were dropped or whether missingness is biased.
+
+Time Series Tab — Structural Breaks vs. STL & ETS:
+
+CUSUM on seasonal/autocorrelated data: Standard CUSUM assumes i.i.d. residuals. Meanwhile, STL’s LOESS smoother smears the sharp Aug 12 step change across ~3 weeks (visible in your Trend and Residual panels!). Notice too that residual variance visibly increases after Aug 12 (because All devices mixes unchanged Desktop with +173 ms Mobile). Use joint seasonal + changepoint models (e.g., PELT/MBIC on deseasonalized series, RegARIMA with level-shift intervention, or BSTS).
+ETS across a changepoint & yearly seasonality: Fitting ETS across an unmodeled structural break distorts smoothing parameters and prediction intervals. With only 365 days (Dec 2025 – Nov 2026), your December 2026 forecast cannot model annual/holiday seasonality—flag this explicitly!
+Latency metric choice: Daily mean latency hides checkout-killing tail latency. Support p50 / p95 / p99 latency.
+Cross-metric annotation on Monthly Trend: Pinning a daily Mobile Latency changepoint (Aug 12) onto a Monthly All-Device Conversion chart makes it look like conversion broke on Aug 12 (when the conversion CI ribbon overlaps all year). Label it explicitly as a related-metric external event.
+Copy mismatch: "Review releases, pricing or tracking changes" is generic—pricing doesn't cause checkout latency spikes.
+2. What Did You Miss? (Taking This to World-Class)
+A. High-Value Statistical Capabilities to Add
+Unified Pre-Flight Assumptions Gate: Instead of a vague 1 assumption caveat badge, show a compact, consistent diagnostic checklist on every studio:
+Independence / Clustering (require or detect entity_id for cluster-robust SEs)
+Sample Size & Power / SRM (Sample Ratio Mismatch check in A/B tab!)
+Outliers & Leverage (Cook’s D / medcouple)
+Positivity / Overlap (in Confounding tab)
+Residual Autocorrelation (Ljung-Box test in Time Series)
+Causal Impact / Difference-in-Differences (DiD) Studio (or Mode): Right now, your dashboard finds a +173.4 ms Mobile Checkout Latency changepoint on Aug 12, and separately shows conversion. Connecting those via DiD (Mobile vs. Desktop before/after Aug 12) or BSTS / CausalImpact lets a user quantify the exact causal conversion & dollar loss of an incident or launch. That is massive real-world business value.
+Sequential Testing / Peeking Protection: Real executives look at dashboards daily. Fixed-horizon p-values inflate false positives to 20–30% under continuous monitoring. Add an Always-Valid / Sequential (mSPRT) toggle for live A/B monitoring, plus CUPED pre-period covariate adjustment.
+Doubly Robust (AIPW) / Propensity Weighting + Heterogeneous Treatment Effects (HTE): In Driver & Confounding, let users check who the promo helps vs. hurts (e.g., Promo × Tier) and check covariate balance/overlap—not just a single linear OLS slope.
+Forecast Backtesting (Rolling-Origin CV): Never ship a forecast without historical validation! Display MASE (vs. seasonal naive), RMSE, and empirical 80%/95% PI coverage on held-out windows so users know whether to trust the fan chart.
+Right-Censoring / Survival Analysis for Promo LTV: LTV on recent cohorts is right-censored; without Kaplan-Meier or cohort-maturation windows (e.g., 30/60/90-day LTV), newer promos always look artificially worse.
+Business Impact Translation ($): Pair every statistical finding with an Estimated Monthly Financial Impact (with 95% CI). Statisticians think in pp and z; executives allocate budget in dollars.
+B. Visualizations That Would Dramatically Elevate Presentation
+Waterfall Chart for Kitagawa Rate/Mix Decomposition (Q2 13.06% → +0.59 pp Rate → -0.98 pp Mix → Q3 12.67%), replacing the confusing red/green flat bar.
+Shrinkage Dumbbell / Caterpillar Plot sorted by EB-shrunk rank (showing arrows from Raw → Shrunk with posterior credible intervals).
+Aligned Small Multiples on Monthly Performance Trend (Conversion Rate + CI on top, Session volume bars on bottom, shared x-axis) to eliminate the misleading dual y-axis and visual clutter.
+Standardized Forest Plot (Gelman 2-SD scaling) in Driver & Confounding: right now tenure_days is measured per 1 day, pinning it visually to 0.00 next to binary dummies (promo, tier[VIP]). Add a Raw units vs. Standardized (per 2 SD) toggle so continuous and binary predictors are visually comparable.
+Cook’s Distance / Leverage Plot & Propensity Overlap Plot in Driver & Confounding so users literally see high-leverage wholesale orders and tier selection bias.
+Lorenz / Concentration Curve (or compact Pareto bar: "Top 0.1% of orders = X% of revenue") + Log-Scale Histogram toggle in Distribution.
+Backtest Fan Chart in Time Series showing actuals vs. out-of-sample prediction intervals.
+3. Design & UX Audit
+
+Overall, the UI looks crisp, trustworthy, and modern—the whitespace, typography hierarchy, Traditional BI vs. Statistical Lens switch, and View SQL auditability are major strengths. Here is what will elevate the UX from "impressive prototype" to "world-class product":
+
+Tame Alert / Pill Fatigue (Visual Hierarchy):
+In Statistical Lens mode (Screenshots 2–3), every card stacks 2–4 colored pills/banners above the chart (red, amber, blue, gray), creating visual noise and pushing charts below the fold.
+Fix: Add a single collapsible "Executive Audit Brief" at the top ranking the top 3 verified findings by $ impact & confidence, and limit each analytical card to one high-signal status pill (expanding full caveats on click/hover).
+Fix KPI Card Internal Alignment & Copy Consistency:
+In Screenshot 2, the extra amber Median pill inside Average order value shifts its horizontal divider line out of alignment with the other four KPI cards. Keep a fixed vertical grid for Primary Value, Secondary Stat (e.g., Median / Per-Day Rate), Interval, and Verdict Badge.
+Stop mixing relative % (-5.5%) and percentage points (-2.1 to +0.6 points) in the same sentence without stating -0.71 pp explicitly.
+Standardize Semantic Color Coding:
+Right now blue, purple, amber, green, orange, and red shift meanings across tabs (e.g., blue = raw bars on Campaign, blue = adjusted on Driver, purple = shrunk dots on Campaign, orange = naive on Driver, amber = overflow bin on Distribution). Lock in a strict design system:
+Slate/Gray: Raw / Unadjusted / Inconclusive
+Indigo: Statistically Adjusted / Model Estimate
+Emerald: Verified Improvement / Assumption Pass
+Amber: Caution / Caveat / Underpowered
+Rose: Verified Regression / Anomaly / Violation
+Eliminate Redundant Filter Controls:
+In Time Series, having a local Device Filter that syncs with the global Device filter required helper text explaining the sync. Either remove the duplicate control or render it as a linked global-filter chip (Global Filter: Device = All).
+Preserve Context on Scroll & Improve Chart Micro-Readability:
+Make the active cohort/filter bar sticky when scrolling deep into Stat Lab studios, increase axis/legend font contrast slightly (several gray labels and rotated channel names are faint), and add an interactive "What does this mean?" hover tooltip on technical terms (Wilson CI, BH-FDR, Kitagawa, VIF, STL) so non-PhD executives aren't intimidated.
+Top 5 Priorities to Fix First
+
+If you want the highest credibility jump immediately:
+
+Normalize calendar lengths (per-day rates / matched windows) on monthly volume KPIs and drop Poisson CIs for traffic.
+Replace "Noise" with a 3-state MEI verdict (Real Change / Inconclusive / No Meaningful Change) and remove Observed ("Achieved") Power.
+Add Clustering (entity_id) & Leverage/Outlier checks across Hypothesis Testing and Driver Regression (and stop recommending plain OLS when kurtosis > 1,000!).
+Fix the Distribution tab (unclip or switch to Log-Normal Q-Q, replace 1.5×IQR with skewness-adjusted fences, replace symmetric trimming with top-tail / retail-vs-wholesale stratification).
+Standardize Forest Plot scaling (per 2 SD) & add CIs to Kitagawa decomposition + backtest accuracy to Time Series.
+
+If you'd like, I can also help you design the exact mathematical formulas / DuckDB SQL / Python statistical engine specs for any of these modules (e.g., cluster-robust ratio SEs, Kitagawa delta-method CIs, TOST equivalence, or medcouple outlier detection).
