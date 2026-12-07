@@ -20,10 +20,56 @@ export interface ThemeColors {
   warningSubtle: string;
   critical: string;
   criticalSubtle: string;
+  /** Semantic palette (Wave 5, colourblind-safe, WCAG AA >= 4.5:1 on text) */
+  raw: string;
+  rawSubtle: string;
+  rawBorder: string;
+  adjusted: string;
+  adjustedSubtle: string;
+  adjustedBorder: string;
+  caution: string;
+  cautionSubtle: string;
+  cautionBorder: string;
+  up: string;
+  upSubtle: string;
+  upBorder: string;
+  down: string;
+  downSubtle: string;
+  downBorder: string;
+  neutral: string;
+  neutralSubtle: string;
+  neutralBorder: string;
+  /** Colourblind-safe diverging pair for direction: [up (blue), down (orange)]. */
+  divergingPair: readonly [string, string];
   gridLine: string;
   ciRibbonFill: string;
   transparent: string;
   chartPalette: readonly string[];
+}
+
+export interface SemanticColorRole {
+  fg: string;
+  bg: string;
+  border: string;
+  solidBg: string;
+  solidFg: string;
+}
+
+export interface SemanticPalette {
+  /** Slate: raw / unadjusted observations */
+  raw: SemanticColorRole;
+  /** Indigo: adjusted / model estimates */
+  adjusted: SemanticColorRole;
+  /** Amber: caution / caveat / insufficient data */
+  caution: SemanticColorRole;
+  /** Blue (Okabe-Ito-inspired): upward / positive direction */
+  up: SemanticColorRole;
+  /** Orange (vermilion): downward / negative direction */
+  down: SemanticColorRole;
+  /** Grey: no meaningful change / neutral */
+  neutral: SemanticColorRole;
+  /** Diverging pair for charts comparing upward vs downward changes */
+  diverging: readonly [string, string];
 }
 
 export interface ThemeTypography {
@@ -80,12 +126,31 @@ export const lightTheme: ThemeTokens = {
     accentText: '#3730a3',
     signal: '#047857',
     signalSubtle: '#ecfdf5',
-    noise: '#5a6a80',
+    noise: '#525e71',
     noiseSubtle: '#f1f5f9',
     warning: '#b45309',
     warningSubtle: '#fffbeb',
     critical: '#be123c',
     criticalSubtle: '#fff1f2',
+    raw: '#475569',
+    rawSubtle: '#f1f5f9',
+    rawBorder: '#cbd5e1',
+    adjusted: '#4338ca',
+    adjustedSubtle: '#eef2ff',
+    adjustedBorder: '#c7d2fe',
+    caution: '#b45309',
+    cautionSubtle: '#fffbeb',
+    cautionBorder: '#fcd34d',
+    up: '#0369a1',
+    upSubtle: '#f0f9ff',
+    upBorder: '#bae6fd',
+    down: '#c2410c',
+    downSubtle: '#fff7ed',
+    downBorder: '#fed7aa',
+    neutral: '#525e71',
+    neutralSubtle: '#f1f5f9',
+    neutralBorder: '#cbd5e1',
+    divergingPair: ['#0369a1', '#c2410c'],
     gridLine: '#e2e8f0',
     ciRibbonFill: 'rgba(79, 70, 229, 0.14)',
     transparent: 'rgba(0, 0, 0, 0)',
@@ -128,6 +193,58 @@ export const lightTheme: ThemeTokens = {
 };
 
 export const theme: ThemeTokens = lightTheme;
+
+/**
+ * Structured semantic colour roles (colourblind-safe, WCAG AA >= 4.5:1 for text
+ * on white, on subtle tints, and white text on solid fills).
+ * Legacy names (`signal`, `noise`, `warning`, `critical`, `accent`) remain on
+ * `theme.colors` for backwards compatibility.
+ */
+export const semanticColors: SemanticPalette = {
+  raw: {
+    fg: lightTheme.colors.raw,
+    bg: lightTheme.colors.rawSubtle,
+    border: lightTheme.colors.rawBorder,
+    solidBg: lightTheme.colors.raw,
+    solidFg: lightTheme.colors.surface,
+  },
+  adjusted: {
+    fg: lightTheme.colors.adjusted,
+    bg: lightTheme.colors.adjustedSubtle,
+    border: lightTheme.colors.adjustedBorder,
+    solidBg: lightTheme.colors.adjusted,
+    solidFg: lightTheme.colors.surface,
+  },
+  caution: {
+    fg: lightTheme.colors.caution,
+    bg: lightTheme.colors.cautionSubtle,
+    border: lightTheme.colors.cautionBorder,
+    solidBg: lightTheme.colors.caution,
+    solidFg: lightTheme.colors.surface,
+  },
+  up: {
+    fg: lightTheme.colors.up,
+    bg: lightTheme.colors.upSubtle,
+    border: lightTheme.colors.upBorder,
+    solidBg: lightTheme.colors.up,
+    solidFg: lightTheme.colors.surface,
+  },
+  down: {
+    fg: lightTheme.colors.down,
+    bg: lightTheme.colors.downSubtle,
+    border: lightTheme.colors.downBorder,
+    solidBg: lightTheme.colors.down,
+    solidFg: lightTheme.colors.surface,
+  },
+  neutral: {
+    fg: lightTheme.colors.neutral,
+    bg: lightTheme.colors.neutralSubtle,
+    border: lightTheme.colors.neutralBorder,
+    solidBg: lightTheme.colors.neutral,
+    solidFg: lightTheme.colors.surface,
+  },
+  diverging: lightTheme.colors.divergingPair,
+};
 
 /**
  * Convert a 6-digit hex color (e.g. "#ffffff") to space-separated RGB channels
@@ -174,6 +291,18 @@ export function applyThemeCssVars(tokens: ThemeTokens = theme): void {
     '--sl-warning-subtle': hexToRgbChannels(colors.warningSubtle),
     '--sl-critical': hexToRgbChannels(colors.critical),
     '--sl-critical-subtle': hexToRgbChannels(colors.criticalSubtle),
+    '--sl-raw': hexToRgbChannels(colors.raw),
+    '--sl-raw-subtle': hexToRgbChannels(colors.rawSubtle),
+    '--sl-adjusted': hexToRgbChannels(colors.adjusted),
+    '--sl-adjusted-subtle': hexToRgbChannels(colors.adjustedSubtle),
+    '--sl-caution': hexToRgbChannels(colors.caution),
+    '--sl-caution-subtle': hexToRgbChannels(colors.cautionSubtle),
+    '--sl-up': hexToRgbChannels(colors.up),
+    '--sl-up-subtle': hexToRgbChannels(colors.upSubtle),
+    '--sl-down': hexToRgbChannels(colors.down),
+    '--sl-down-subtle': hexToRgbChannels(colors.downSubtle),
+    '--sl-neutral': hexToRgbChannels(colors.neutral),
+    '--sl-neutral-subtle': hexToRgbChannels(colors.neutralSubtle),
     '--sl-font-sans': typography.fontSans,
     '--sl-font-mono': typography.fontMono,
   };
