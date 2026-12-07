@@ -18,7 +18,7 @@ from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
-from scipy import optimize, stats
+from scipy import optimize, special, stats
 
 from app.services import SEED, InsufficientDataError, finite_values, to_float_array
 from app.services.hypothesis import wilson_bounds
@@ -1524,4 +1524,434 @@ def block_bootstrap_test(
     return BlockBootstrapTest(
         observed, (1 + exceed) / (n_resamples + 1), n_resamples, exceed, floor, exceed == 0,
         length, seed, f"moving-block bootstrap, block length {length}",
+    )  # fmt: skip
+
+
+# --- 11. Rate vs mix, sign test, Cochran-Mantel-Haenszel -------------------------------------
+
+
+@dataclass(frozen=True)
+class RateMixBreakdown:
+    """Kitagawa rate vs mix split of an overall rate change (b - a) with bootstrap intervals.
+
+    All `*_pp` are percentage points; `rate_effect_pp + mix_effect_pp == change_pp`, also in
+    every replicate. Per-segment effects are point estimates in segment order.
+    """
+
+    segments: list[str]
+    rate_a_pct: float
+    rate_b_pct: float
+    change_pp: float
+    change_ci_low_pp: float
+    change_ci_high_pp: float
+    rate_effect_pp: float
+    rate_ci_low_pp: float
+    rate_ci_high_pp: float
+    mix_effect_pp: float
+    mix_ci_low_pp: float
+    mix_ci_high_pp: float
+    segment_rate_effects_pp: list[float]
+    segment_mix_effects_pp: list[float]
+    n_boot: int
+    alpha: float
+    seed: int
+
+
+def _kitagawa(k_a, n_a, k_b, n_b):
+    """Symmetric Kitagawa (1955) effects per segment along the last axis (fractions).
+
+    rate = (r_b - r_a)(s_a + s_b)/2, mix = (s_b - s_a)(r_a + r_b)/2, with shares s and rates r.
+    A segment empty in one period borrows the other period's rate (all of it is mix); empty in
+    both, it contributes nothing.
+    """
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r_a, r_b = k_a / n_a, k_b / n_b
+    r_a = np.where(n_a > 0, r_a, np.where(n_b > 0, r_b, 0.0))
+    r_b = np.where(n_b > 0, r_b, r_a)
+    s_a = n_a / n_a.sum(axis=-1, keepdims=True)
+    s_b = n_b / n_b.sum(axis=-1, keepdims=True)
+    return (r_b - r_a) * (s_a + s_b) / 2, (s_b - s_a) * (r_a + r_b) / 2
+
+
+def rate_mix_breakdown(
+    successes_a: Any,
+    trials_a: Any,
+    successes_b: Any,
+    trials_b: Any,
+    *,
+    segments: Sequence[str] | None = None,
+    n_boot: int = 2000,
+    alpha: float = 0.05,
+    seed: int = SEED,
+) -> RateMixBreakdown:
+    """Rate vs mix breakdown ("channels got better" vs "traffic moved") with percentile CIs.
+
+    Point estimates as `services.modeling.kitagawa_decomposition`. The bootstrap resamples units
+    (sessions) independently within each period: segment trials ~ Multinomial(N, n/N), then
+    successes ~ Binomial(trials, k/n). Clustering by customer is not reflected.
+    """
+    _check_boot(n_boot, alpha)
+    named = {"successes_a": successes_a, "trials_a": trials_a,
+             "successes_b": successes_b, "trials_b": trials_b}  # fmt: skip
+    arrays = [to_float_array(v, name) for name, v in named.items()]
+    k_a, n_a, k_b, n_b = arrays
+    size = k_a.size
+    if size == 0 or any(v.size != size for v in arrays):
+        raise ValueError("every count array needs one entry per segment")
+    for v in arrays:
+        if np.isnan(v).any() or (v < 0).any() or (v != np.round(v)).any():
+            raise ValueError("counts must be complete non-negative whole numbers")
+    if (k_a > n_a).any() or (k_b > n_b).any():
+        raise ValueError("successes cannot exceed trials")
+    if n_a.sum() <= 0 or n_b.sum() <= 0:
+        raise InsufficientDataError("a period has no observations")
+    labels = (
+        [str(s) for s in segments] if segments is not None else [str(i + 1) for i in range(size)]
+    )
+    if len(labels) != size:
+        raise ValueError("segments must name every segment")
+    rate, mix = _kitagawa(k_a, n_a, k_b, n_b)
+    rng = np.random.default_rng(seed)
+
+    def replicate(k, n):
+        trials = rng.multinomial(int(n.sum()), n / n.sum(), size=n_boot).astype(float)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            p = np.where(n > 0, k / n, 0.0)
+        return rng.binomial(trials.astype(np.int64), p).astype(float), trials
+
+    bk_a, bn_a = replicate(k_a, n_a)
+    bk_b, bn_b = replicate(k_b, n_b)
+    b_rate, b_mix = _kitagawa(bk_a, bn_a, bk_b, bn_b)
+    rate_draws, mix_draws = 100 * b_rate.sum(axis=1), 100 * b_mix.sum(axis=1)
+    ch_low, ch_high = _percentile_ci(rate_draws + mix_draws, alpha)
+    r_low, r_high = _percentile_ci(rate_draws, alpha)
+    m_low, m_high = _percentile_ci(mix_draws, alpha)
+    total_a, total_b = k_a.sum() / n_a.sum(), k_b.sum() / n_b.sum()
+    return RateMixBreakdown(
+        labels, 100 * float(total_a), 100 * float(total_b), 100 * float(rate.sum() + mix.sum()),
+        float(ch_low), float(ch_high), 100 * float(rate.sum()), float(r_low), float(r_high),
+        100 * float(mix.sum()), float(m_low), float(m_high), (100 * rate).tolist(),
+        (100 * mix).tolist(), n_boot, alpha, seed,
+    )  # fmt: skip
+
+
+@dataclass(frozen=True)
+class SignTest:
+    """Exact two-sided sign test of "as many segments went up as down" (zeros dropped)."""
+
+    n_up: int
+    n_down: int
+    n_zero: int
+    p_value: float
+
+
+def sign_test(changes: Any) -> SignTest:
+    """Two-sided exact binomial test of n_up out of n_up + n_down against 1/2.
+
+    Six of six channels up gives p = 2 * 0.5^6 = 0.031. Exact zeros are dropped (Dixon & Mood
+    1946).
+    """
+    x = finite_values(changes, "changes", 1)
+    up, down = int(np.sum(x > 0)), int(np.sum(x < 0))
+    if up + down == 0:
+        raise InsufficientDataError("every change is zero")
+    p_value = float(stats.binomtest(up, up + down, 0.5).pvalue)
+    return SignTest(up, down, int(x.size - up - down), p_value)
+
+
+@dataclass(frozen=True)
+class CmhResult:
+    """Cochran-Mantel-Haenszel test across strata and the Mantel-Haenszel common odds ratio.
+
+    `odds_ratio` is odds(b) / odds(a), pooled across strata, with the Robins-Breslow-Greenland
+    interval.
+    """
+
+    statistic: float
+    p_value: float
+    correction: bool
+    odds_ratio: float
+    or_ci_low: float
+    or_ci_high: float
+    n_strata: int
+    alpha: float
+
+
+def cochran_mantel_haenszel(
+    successes_a: Any,
+    trials_a: Any,
+    successes_b: Any,
+    trials_b: Any,
+    *,
+    correction: bool = False,
+    alpha: float = 0.05,
+) -> CmhResult:
+    """CMH test that the rate is the same in both periods within every stratum (channel).
+
+    Per stratum the 2x2 table is [[k_b, n_b - k_b], [k_a, n_a - k_a]] with total n. With
+    E = n_b (k_a + k_b) / n and V = n_a n_b (k_a + k_b)(n - k_a - k_b) / (n^2 (n - 1)), the
+    statistic (|sum (k_b - E)| - 0.5 [correction])^2 / sum V is chi-square with 1 df
+    (Mantel & Haenszel 1959). Common odds ratio OR = sum(a d / n) / sum(b c / n), with the
+    Robins, Breslow & Greenland (1986) variance of log OR. Strata with fewer than 2 rows are
+    dropped.
+    """
+    _check_alpha(alpha)
+    counts = (successes_a, trials_a, successes_b, trials_b)
+    k_a, n_a, k_b, n_b = (to_float_array(v, "counts") for v in counts)
+    if not k_a.size == n_a.size == k_b.size == n_b.size:
+        raise ValueError("every count array needs one entry per stratum")
+    a, b, c, d = k_b, n_b - k_b, k_a, n_a - k_a
+    n = a + b + c + d
+    keep = n >= 2
+    a, b, c, d, n = a[keep], b[keep], c[keep], d[keep], n[keep]
+    if a.size == 0:
+        raise InsufficientDataError("no stratum has two or more rows")
+    expected = (a + b) * (a + c) / n
+    variance = (a + b) * (c + d) * (a + c) * (b + d) / (n**2 * (n - 1))
+    if variance.sum() <= 0:
+        raise InsufficientDataError("no stratum has variation in both rows and columns")
+    gap = abs(float(np.sum(a - expected))) - (0.5 if correction else 0.0)
+    statistic = max(gap, 0.0) ** 2 / float(variance.sum())
+    p_value = float(stats.chi2.sf(statistic, 1))
+    r, s = a * d / n, b * c / n
+    big_r, big_s = float(r.sum()), float(s.sum())
+    if big_r <= 0 or big_s <= 0:
+        odds, low, high = (math.inf if big_s <= 0 else 0.0), math.nan, math.nan
+    else:
+        p, q = (a + d) / n, (b + c) / n
+        var_log = (
+            float(np.sum(p * r)) / (2 * big_r**2)
+            + float(np.sum(p * s + q * r)) / (2 * big_r * big_s)
+            + float(np.sum(q * s)) / (2 * big_s**2)
+        )
+        odds = big_r / big_s
+        half = _z(alpha) * math.sqrt(var_log)
+        low, high = odds * math.exp(-half), odds * math.exp(half)
+    return CmhResult(statistic, p_value, correction, odds, low, high, int(a.size), alpha)
+
+
+# --- 12. Two-level hierarchical shrinkage ---------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ShrunkUnit:
+    """One unit (campaign). Rates in percent; rank 1 is the highest adjusted rate.
+
+    `ci_*` is the credible interval of the adjusted rate; `rank_low`/`rank_high` the interval of
+    its rank across posterior draws.
+    """
+
+    label: str
+    group: str
+    successes: int
+    trials: int
+    raw_pct: float
+    adjusted_pct: float
+    ci_low_pct: float
+    ci_high_pct: float
+    rank: int
+    rank_low: int
+    rank_high: int
+
+
+@dataclass(frozen=True)
+class ShrunkGroup:
+    """One group (channel): its adjusted typical rate and credible interval, in percent."""
+
+    label: str
+    n_units: int
+    adjusted_pct: float
+    ci_low_pct: float
+    ci_high_pct: float
+
+
+@dataclass(frozen=True)
+class HierarchicalShrinkage:
+    """Campaign rates shrunk toward their channel, channels toward the overall rate.
+
+    `tau` (between campaigns within a channel) and `omega` (between channels) are standard
+    deviations on the logit scale, with profile-likelihood intervals; a lower limit of 0 means
+    the data are compatible with no variation at that level. None when they were supplied.
+    """
+
+    units: list[ShrunkUnit]
+    groups: list[ShrunkGroup]
+    overall_pct: float
+    tau: float
+    tau_ci_low: float | None
+    tau_ci_high: float | None
+    omega: float
+    omega_ci_low: float | None
+    omega_ci_high: float | None
+    method: str
+    n_draws: int
+    alpha: float
+    seed: int
+
+
+_SD_BOUNDS = (1e-4, 5.0)
+
+
+def _reml(y: np.ndarray, s2: np.ndarray, member: np.ndarray, tau: float, omega: float) -> float:
+    """REML log-likelihood (up to a constant) of y ~ N(mu 1, S + tau^2 I + omega^2 Z Z')."""
+    v = np.diag(s2 + tau**2) + omega**2 * (member[:, None] == member[None, :])
+    chol = np.linalg.cholesky(v)
+    solve = lambda b: np.linalg.solve(chol.T, np.linalg.solve(chol, b))  # noqa: E731
+    ones = np.ones(y.size)
+    vi_one, vi_y = solve(ones), solve(y)
+    info = float(ones @ vi_one)
+    mu = float(ones @ vi_y) / info
+    resid = y - mu
+    quad = float(resid @ solve(resid))
+    return -0.5 * (2 * np.sum(np.log(np.diag(chol))) + math.log(info) + quad)
+
+
+def _fit_variances(y, s2, member, fix_tau, fix_omega):
+    """Maximize the REML likelihood over log tau and log omega (either may be fixed)."""
+    lo, hi = (math.log(b) for b in _SD_BOUNDS)
+    free = [fix_tau is None, fix_omega is None]
+
+    def unpack(theta):
+        it = iter(theta)
+        tau = math.exp(next(it)) if free[0] else fix_tau
+        omega = math.exp(next(it)) if free[1] else fix_omega
+        return tau, omega
+
+    if not any(free):
+        return fix_tau, fix_omega, _reml(y, s2, member, fix_tau, fix_omega)
+    best = None
+    starts = [math.log(v) for v in (0.05, 0.3, 1.0)]
+    for start in starts:
+        x0 = [start] * sum(free)
+        fit = optimize.minimize(
+            lambda t: -_reml(y, s2, member, *unpack(t)), x0, method="L-BFGS-B",
+            bounds=[(lo, hi)] * sum(free),
+        )  # fmt: skip
+        if best is None or fit.fun < best.fun:
+            best = fit
+    tau, omega = unpack(best.x)
+    return tau, omega, -float(best.fun)
+
+
+def _profile_interval(which, estimate, peak, y, s2, member, alpha, other_fixed):
+    """Profile-likelihood interval for tau (which=0) or omega (which=1): REML drop of chi2_1/2."""
+    cut = peak - float(stats.chi2.isf(alpha, 1)) / 2
+
+    def profile(value: float) -> float:
+        fixed = (value, other_fixed) if which == 0 else (other_fixed, value)
+        return _fit_variances(y, s2, member, *fixed)[2] - cut
+
+    low_end, high_end = _SD_BOUNDS
+    lower = 0.0
+    if profile(low_end) < 0:
+        lower = optimize.brentq(profile, low_end, estimate, xtol=1e-6)
+    upper = high_end
+    if profile(high_end) < 0:
+        upper = optimize.brentq(profile, estimate, high_end, xtol=1e-6)
+    return lower, upper
+
+
+def hierarchical_shrinkage(
+    successes: Any,
+    trials: Any,
+    groups: Sequence[str],
+    *,
+    labels: Sequence[str] | None = None,
+    tau: float | None = None,
+    omega: float | None = None,
+    n_draws: int = 4000,
+    alpha: float = 0.05,
+    seed: int = SEED,
+) -> HierarchicalShrinkage:
+    """Two-level shrinkage of rates: campaigns within channels (normal approximation).
+
+    On the empirical-logit scale y_i = logit((k + 1/2) / (n + 1)) with sampling variance
+    s_i^2 = 1/(k + 1/2) + 1/(n - k + 1/2) (Cox & Snell 1989), the model is
+    y_i = mu + u_channel + v_i + e_i, u ~ N(0, omega^2), v ~ N(0, tau^2), e_i ~ N(0, s_i^2),
+    with a flat prior on mu. tau and omega are REML estimates (or the supplied values), with
+    profile-likelihood intervals. Given them, the posterior of every campaign's logit is
+    Gaussian (a Bayesian linear model with prior precisions 0, 1/omega^2 and 1/tau^2), which
+    gives the credible intervals; ranks come from `n_draws` joint posterior draws. Empirical
+    Bayes: uncertainty in tau and omega is not propagated, so intervals are slightly narrow when
+    there are few channels. Adjusted rates are expit of the posterior mean (posterior medians).
+    """
+    _check_alpha(alpha)
+    k, n = to_float_array(successes, "successes"), to_float_array(trials, "trials")
+    m = k.size
+    if n.size != m or len(groups) != m:
+        raise ValueError("successes, trials and groups need one entry per unit")
+    if np.isnan(k).any() or np.isnan(n).any() or (k < 0).any() or (k > n).any() or (n < 1).any():
+        raise ValueError("counts must be complete, with 0 <= successes <= trials and trials >= 1")
+    if m < 3:
+        raise InsufficientDataError("shrinkage needs at least three units")
+    if n_draws < 100:
+        raise ValueError("n_draws must be at least 100")
+    for value, name in ((tau, "tau"), (omega, "omega")):
+        if value is not None and not _SD_BOUNDS[0] <= value <= _SD_BOUNDS[1]:
+            raise ValueError(f"{name} must lie between {_SD_BOUNDS[0]} and {_SD_BOUNDS[1]}")
+    unit_labels = [str(v) for v in labels] if labels is not None else [str(i + 1) for i in range(m)]
+    if len(unit_labels) != m:
+        raise ValueError("labels must name every unit")
+    group_labels, member = np.unique(np.asarray([str(g) for g in groups]), return_inverse=True)
+    y = special.logit((k + 0.5) / (n + 1))
+    s2 = 1 / (k + 0.5) + 1 / (n - k + 0.5)
+    tau_hat, omega_hat, peak = _fit_variances(y, s2, member, tau, omega)
+    tau_ci = omega_ci = (None, None)
+    if tau is None:
+        tau_ci = _profile_interval(0, tau_hat, peak, y, s2, member, alpha, omega)
+    if omega is None:
+        omega_ci = _profile_interval(1, omega_hat, peak, y, s2, member, alpha, tau)
+
+    # Posterior of beta = (mu, u_1..u_G, v_1..v_m) given tau and omega.
+    g = group_labels.size
+    membership = (member[:, None] == np.arange(g)).astype(float)
+    design = np.column_stack([np.ones(m), membership, np.eye(m)])
+    prior = np.r_[0.0, np.full(g, 1 / omega_hat**2), np.full(m, 1 / tau_hat**2)]
+    precision = design.T @ (design / s2[:, None]) + np.diag(prior)
+    cov_beta = np.linalg.inv(precision)
+    mean_beta = cov_beta @ (design.T @ (y / s2))
+    unit_map = design  # theta_i = mu + u_g + v_i
+    group_map = np.column_stack([np.ones(g), np.eye(g), np.zeros((g, m))])
+    theta, cov = unit_map @ mean_beta, unit_map @ cov_beta @ unit_map.T
+    phi, cov_g = group_map @ mean_beta, group_map @ cov_beta @ group_map.T
+    z = _z(alpha)
+    sd, sd_g = np.sqrt(np.diag(cov)), np.sqrt(np.diag(cov_g))
+
+    rng = np.random.default_rng(seed)
+    chol = np.linalg.cholesky(cov + 1e-12 * np.eye(m))
+    draws = theta + rng.standard_normal((n_draws, m)) @ chol.T
+    ranks = (-draws).argsort(axis=1).argsort(axis=1) + 1
+    rank_low = np.quantile(ranks, alpha / 2, axis=0, method="lower")
+    rank_high = np.quantile(ranks, 1 - alpha / 2, axis=0, method="higher")
+    point_rank = (-theta).argsort().argsort() + 1
+    units = [
+        ShrunkUnit(
+            unit_labels[i],
+            str(group_labels[member[i]]),
+            int(k[i]),
+            int(n[i]),
+            100 * float(k[i] / n[i]),
+            100 * float(special.expit(theta[i])),
+            100 * float(special.expit(theta[i] - z * sd[i])),
+            100 * float(special.expit(theta[i] + z * sd[i])),
+            int(point_rank[i]),
+            int(rank_low[i]),
+            int(rank_high[i]),
+        )  # fmt: skip
+        for i in range(m)
+    ]
+    shrunk_groups = [
+        ShrunkGroup(
+            str(group_labels[j]),
+            int(np.sum(member == j)),
+            100 * float(special.expit(phi[j])),
+            100 * float(special.expit(phi[j] - z * sd_g[j])),
+            100 * float(special.expit(phi[j] + z * sd_g[j])),
+        )  # fmt: skip
+        for j in range(g)
+    ]
+    return HierarchicalShrinkage(
+        units, shrunk_groups, 100 * float(special.expit(mean_beta[0])), tau_hat, *tau_ci,
+        omega_hat, *omega_ci, "two-level normal approximation on the empirical logit (REML)",
+        n_draws, alpha, seed,
     )  # fmt: skip

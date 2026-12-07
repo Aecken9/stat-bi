@@ -10,7 +10,8 @@ import pandas as pd
 import pytest
 import statsmodels.api as sm
 import statsmodels.formula.api as smf
-from scipy import optimize, stats
+from scipy import optimize, special, stats
+from statsmodels.stats.contingency_tables import StratifiedTable
 from statsmodels.stats.power import NormalIndPower
 from statsmodels.stats.proportion import confint_proportions_2indep, power_proportions_2indep
 from statsmodels.stats.rates import test_poisson_2indep as poisson_2indep
@@ -26,10 +27,12 @@ from app.services.inference import (
     block_length_ar1,
     cluster_ratio,
     cluster_ratio_difference,
+    cochran_mantel_haenszel,
     concentration,
     cooks_distance,
     cusum_statistic,
     e_value,
+    hierarchical_shrinkage,
     mde_sentence,
     mean_mde,
     mean_power,
@@ -40,13 +43,16 @@ from app.services.inference import (
     proportion_mde,
     proportion_power,
     quantile_difference,
+    rate_mix_breakdown,
     revenue_bridge,
     sample_size,
     score_z,
+    sign_test,
     tost_means,
     tost_proportions,
     verdict,
 )
+from app.services.modeling import kitagawa_decomposition
 
 # Oct -> Nov conversion in the audits: 600 orders / 4,620 sessions, then 550 / 4,480.
 OCT, NOV = (600, 4620), (550, 4480)
@@ -674,3 +680,137 @@ def test_block_bootstrap_floor_is_reported():
     assert custom.hit_floor
     with pytest.raises(ValueError):
         block_bootstrap_test(step, block_length=200)
+
+
+# --- 11. Rate vs mix, sign test, CMH ----------------------------------------------------------
+
+# Six channels, two quarters: every channel improves, yet traffic moves to the weaker ones.
+K_A, N_A = np.array([120, 300, 40, 90, 10, 55]), np.array([1000, 2500, 600, 800, 200, 500])
+K_B, N_B = np.array([110, 330, 60, 100, 30, 40]), np.array([800, 2400, 900, 820, 500, 300])
+
+
+def test_rate_mix_breakdown_matches_kitagawa_and_pooled_interval():
+    result = rate_mix_breakdown(K_A, N_A, K_B, N_B, segments=list("ABCDEF"), n_boot=4000)
+    ref = kitagawa_decomposition(K_A / N_A, N_A, K_B / N_B, N_B)
+    assert result.rate_effect_pp == pytest.approx(ref.rate_effect_pp, abs=1e-12)
+    assert result.mix_effect_pp == pytest.approx(ref.mix_effect_pp, abs=1e-12)
+    assert result.change_pp == pytest.approx(ref.total_change_pp, abs=1e-12)
+    assert sum(result.segment_rate_effects_pp) == pytest.approx(result.rate_effect_pp)
+    # Resampling sessions: the change's interval is the Wald interval of the pooled rates.
+    pa, pb = K_A.sum() / N_A.sum(), K_B.sum() / N_B.sum()
+    half = 1.96 * 100 * math.sqrt(pa * (1 - pa) / N_A.sum() + pb * (1 - pb) / N_B.sum())
+    assert result.change_ci_high_pp - result.change_ci_low_pp == pytest.approx(2 * half, rel=0.08)
+    assert result.rate_ci_low_pp < result.rate_effect_pp < result.rate_ci_high_pp
+    assert result.mix_ci_high_pp < 0  # traffic moved to weaker channels
+
+
+def test_sign_test_six_of_six():
+    assert sign_test([0.1, 0.4, 2.0, 0.3, 1.1, 0.2]).p_value == pytest.approx(2 * 0.5**6)
+    with_zero = sign_test([1.0, 2.0, 0.0, -1.0])
+    assert (with_zero.n_up, with_zero.n_down, with_zero.n_zero) == (2, 1, 1)
+    assert with_zero.p_value == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("correction", [False, True])
+def test_cmh_matches_statsmodels(correction):
+    result = cochran_mantel_haenszel(K_A, N_A, K_B, N_B, correction=correction)
+    tables = np.stack([[[K_B, N_B - K_B], [K_A, N_A - K_A]]]).reshape(2, 2, -1).astype(float)
+    ref = StratifiedTable(tables)
+    test = ref.test_null_odds(correction=correction)
+    assert result.statistic == pytest.approx(test.statistic, rel=1e-10)
+    assert result.p_value == pytest.approx(test.pvalue, rel=1e-10)
+    assert result.odds_ratio == pytest.approx(ref.oddsratio_pooled, rel=1e-10)
+    low, high = ref.oddsratio_pooled_confint()
+    assert (result.or_ci_low, result.or_ci_high) == pytest.approx((low, high), rel=1e-10)
+
+
+# --- 12. Hierarchical shrinkage ---------------------------------------------------------------
+
+
+def _campaigns(rng, per_channel=6, tau=0.3):
+    channels = np.repeat(list("ABCD"), per_channel)
+    level = {"A": -1.5, "B": -2.5, "C": -2.0, "D": -1.8}
+    n = rng.integers(20, 2000, channels.size)
+    theta = np.array([level[c] for c in channels]) + rng.normal(0, tau, channels.size)
+    return rng.binomial(n, special.expit(theta)), n, list(channels)
+
+
+def _reml_by_hand(y, s2, channels, tau, omega):
+    """REML log-likelihood: log N(y; mu^ 1, V) - log(1' V^-1 1) / 2, up to a constant."""
+    same = np.equal.outer(channels, channels)
+    v = np.diag(s2 + tau**2) + omega**2 * same
+    vi = np.linalg.inv(v)
+    ones = np.ones(y.size)
+    mu = ones @ vi @ y / (ones @ vi @ ones)
+    return stats.multivariate_normal(mu * ones, v).logpdf(y) - 0.5 * math.log(ones @ vi @ ones)
+
+
+def test_hierarchical_variances_are_the_reml_maximum():
+    k, n, channels = _campaigns(np.random.default_rng(SEED))
+    result = hierarchical_shrinkage(k, n, channels)
+    y, s2 = special.logit((k + 0.5) / (n + 1)), 1 / (k + 0.5) + 1 / (n - k + 0.5)
+    best = _reml_by_hand(y, s2, np.array(channels), result.tau, result.omega)
+    grid = np.linspace(0.02, 1.5, 40)
+    assert best >= max(_reml_by_hand(y, s2, np.array(channels), t, o) for t in grid for o in grid)
+    # The profile-likelihood limits sit where the REML log-likelihood has dropped by chi2_1/2,
+    # with the other variance re-maximized.
+    cut = best - stats.chi2.isf(0.05, 1) / 2
+
+    def profile_tau(t):
+        return optimize.minimize_scalar(
+            lambda lo: -_reml_by_hand(y, s2, np.array(channels), t, math.exp(lo)),
+            bounds=(math.log(1e-4), math.log(5)), method="bounded",
+        ).fun * -1  # fmt: skip
+
+    assert result.tau_ci_low < result.tau < result.tau_ci_high
+    assert profile_tau(result.tau_ci_high) == pytest.approx(cut, abs=2e-3)
+    if result.tau_ci_low > 0:
+        assert profile_tau(result.tau_ci_low) == pytest.approx(cut, abs=2e-3)
+
+
+def test_hierarchical_posterior_mean_by_hand_for_one_channel():
+    """With one channel and fixed tau, theta_i = (y_i/s_i^2 + mu^/tau^2) / (1/s_i^2 + 1/tau^2),
+    mu^ = sum w y / sum w, w = 1/(s^2 + tau^2) (a flat prior on mu)."""
+    k, n = np.array([3, 40, 12, 70, 0]), np.array([20, 300, 90, 400, 15])
+    result = hierarchical_shrinkage(k, n, ["A"] * 5, tau=0.4, omega=0.5)
+    y, s2 = special.logit((k + 0.5) / (n + 1)), 1 / (k + 0.5) + 1 / (n - k + 0.5)
+    w = 1 / (s2 + 0.16)
+    mu = np.sum(w * y) / np.sum(w)
+    theta = (y / s2 + mu / 0.16) / (1 / s2 + 1 / 0.16)
+    adjusted = [u.adjusted_pct for u in result.units]
+    np.testing.assert_allclose(adjusted, 100 * special.expit(theta), rtol=1e-8)
+    assert result.tau_ci_low is None and result.omega_ci_high is None
+    for unit in result.units:
+        assert unit.ci_low_pct < unit.adjusted_pct < unit.ci_high_pct
+
+
+def test_hierarchical_shrinks_toward_the_channel_not_the_overall_rate():
+    k, n, channels = _campaigns(np.random.default_rng(SEED + 1))
+    k, n = np.r_[k, 0], np.r_[n, 12]  # a tiny campaign with no conversions in the best channel
+    result = hierarchical_shrinkage(k, n, channels + ["A"])
+    tiny = result.units[-1]
+    channel_a = next(g for g in result.groups if g.label == "A")
+    assert tiny.raw_pct == 0
+    assert tiny.adjusted_pct > result.overall_pct  # pulled toward A's ~17%, past the overall ~12%
+    assert tiny.adjusted_pct < channel_a.adjusted_pct
+    assert tiny.rank_high - tiny.rank_low > 10  # 12 sessions cannot pin down a rank
+
+
+def test_hierarchical_rank_intervals_collapse_when_units_are_far_apart():
+    k, n = np.array([10, 300, 1500, 4000]), np.array([10000] * 4)
+    result = hierarchical_shrinkage(k, n, ["A", "A", "B", "B"], n_draws=500)
+    assert [u.rank for u in result.units] == [4, 3, 2, 1]
+    assert all(u.rank_low == u.rank_high == u.rank for u in result.units)
+    again = hierarchical_shrinkage(k, n, ["A", "A", "B", "B"], n_draws=500)
+    assert again == result
+
+
+def test_hierarchical_without_campaign_variation_has_tau_interval_at_zero():
+    rng = np.random.default_rng(SEED + 2)
+    n = rng.integers(200, 2000, 16)
+    k = rng.binomial(n, 0.12)
+    result = hierarchical_shrinkage(k, n, list("ABCD" * 4))
+    assert result.tau_ci_low == 0.0
+    assert result.omega_ci_low == 0.0
+    spread = np.ptp([u.adjusted_pct for u in result.units])
+    assert spread < np.ptp(100 * k / n)  # strong pooling
