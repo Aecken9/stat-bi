@@ -62,24 +62,25 @@ def _percentile_ci(draws: np.ndarray, alpha: float, axis: int = 0) -> tuple[Any,
 
 @dataclass(frozen=True)
 class VerdictResult:
-    """A change classified for the UI (stats-audit D1).
+    """A change classified for the UI (stats-audit D1; API.md Wave 5 pin 1).
 
-    `within_threshold` says the interval lies inside +/- threshold, so a clear change can also be
-    too small to matter (`clear_change` with `within_threshold=True`). `p_agrees` and
-    `tost_agrees` check that the supplied p-values tell the same story as the interval; None when
-    the p-value was not supplied.
+    `excludes_zero` and `within_threshold` are the two facts the state is built from, so the
+    detail text can still say "small but measurable" for a sub-threshold change that excludes 0.
+    `p_agrees` checks p < 1 - ci_level against the interval excluding 0, `tost_agrees` checks
+    tost_p < (1 - ci_level) / 2 against the interval lying inside +/- threshold; None when the
+    p-value (or the threshold) was not supplied.
     """
 
-    verdict: Verdict
+    state: Verdict
     estimate: float
     ci_low: float
     ci_high: float
-    threshold: float
+    ci_level: float
+    threshold: float | None
     excludes_zero: bool
     within_threshold: bool
     p_value: float | None
     tost_p: float | None
-    alpha: float
     p_agrees: bool | None
     tost_agrees: bool | None
     reason: str
@@ -89,52 +90,57 @@ def verdict(
     estimate: float,
     ci_low: float,
     ci_high: float,
-    threshold: float,
+    threshold: float | None,
     p_value: float | None = None,
     tost_p: float | None = None,
     *,
-    alpha: float = 0.05,
+    ci_level: float = 0.95,
 ) -> VerdictResult:
-    """Three-state verdict on a change, from its interval (stats-audit D1).
+    """Three-state verdict on a change, read from its reported interval (API.md Wave 5 pin 1).
 
-    Rule, in this order: **clear change** if the interval excludes 0; **no meaningful change** if
-    it lies inside (-threshold, +threshold); otherwise **inconclusive** (the data are compatible
-    with no change and with a change worth acting on). `threshold` is the smallest change worth
-    acting on, in the estimate's units, and must be positive.
+    Rule, in this order: **no meaningful change** if the interval lies strictly inside
+    (-threshold, +threshold), even when it excludes 0 (a real change smaller than the smallest
+    change worth acting on is not worth acting on); else **clear change** if it excludes 0; else
+    **inconclusive**. A 0 exactly on a bound counts as spanning 0. `threshold` is in the
+    estimate's units and must be positive; with None there is no equivalence test and the state
+    is never no meaningful change.
 
-    The interval decides; the p-values are cross-checks. A 1 - alpha interval inside +/- threshold
-    is TOST at level alpha/2 per side (Schuirmann 1987), so it is slightly stricter than
-    `tost_p < alpha`; a 1 - 2*alpha interval matches TOST at alpha exactly.
+    The interval decides; the p-values are cross-checks. A `ci_level` interval inside
+    +/- threshold is TOST at (1 - ci_level) / 2 per side (Schuirmann 1987), so pass that as
+    `alpha` to `tost_means` / `tost_proportions` (0.025 for a 95% interval).
     """
-    _check_alpha(alpha)
-    values = (estimate, ci_low, ci_high, threshold)
+    _check_alpha(1 - ci_level, "1 - ci_level")
+    values = (estimate, ci_low, ci_high) + (() if threshold is None else (threshold,))
     if not all(math.isfinite(v) for v in values):
         raise ValueError("estimate, interval and threshold must be finite")
     if ci_low > ci_high:
         raise ValueError("ci_low must not exceed ci_high")
-    if threshold <= 0:
+    if threshold is not None and threshold <= 0:
         raise ValueError("threshold must be positive")
     excludes_zero = ci_low > 0 or ci_high < 0
-    within = -threshold < ci_low and ci_high < threshold
-    if excludes_zero:
-        state: Verdict = "clear_change"
-        reason = "The interval excludes zero"
-        if within:
-            reason += f", but the whole interval is smaller than the threshold of {threshold:g}"
-    elif within:
-        state = "no_meaningful_change"
+    within = threshold is not None and -threshold < ci_low and ci_high < threshold
+    if within:
+        state: Verdict = "no_meaningful_change"
         reason = f"The interval lies inside +/-{threshold:g}, the smallest change worth acting on"
+        if excludes_zero:
+            reason += "; the change is real but small"
+    elif excludes_zero:
+        state = "clear_change"
+        reason = "The interval excludes zero"
     else:
         state = "inconclusive"
         reason = (
-            f"The interval includes zero and changes of at least {threshold:g}: "
-            "the data cannot tell them apart"
-        )
+            "The interval includes zero"
+            if threshold is None
+            else f"The interval includes zero and changes of {threshold:g} or more"
+        ) + ": the data cannot tell them apart"
+    alpha = 1 - ci_level
     p_agrees = None if p_value is None else (p_value < alpha) == excludes_zero
-    tost_agrees = None if tost_p is None else (tost_p < alpha) == within
+    tost_agrees = None if tost_p is None or threshold is None else (tost_p < alpha / 2) == within
     return VerdictResult(
-        state, float(estimate), float(ci_low), float(ci_high), float(threshold), excludes_zero,
-        within, p_value, tost_p, alpha, p_agrees, tost_agrees, reason,
+        state, float(estimate), float(ci_low), float(ci_high), ci_level,
+        None if threshold is None else float(threshold), excludes_zero, within, p_value, tost_p,
+        p_agrees, tost_agrees, reason,
     )  # fmt: skip
 
 
@@ -233,13 +239,16 @@ def tost_proportions(
     threshold_pp: float,
     *,
     alpha: float = 0.05,
+    method: Literal["newcombe", "score"] = "newcombe",
 ) -> TostResult:
     """TOST for a difference in proportions p_b - p_a within +/- `threshold_pp` points.
 
-    Each one-sided test is the Farrington-Manning score test at the margin (`score_z`), with
-    p_L = P(Z > z(-delta)) and p_U = P(Z < z(+delta)). The reported interval is Newcombe's
-    1 - 2*alpha hybrid score interval. `estimate`, `se` and the interval are in points; `se` is
-    the unrestricted Wald standard error, for reference.
+    `newcombe` (default) inverts Newcombe's interval one side at a time (`_newcombe_tail`), so
+    `equivalent` holds exactly when the 1 - 2*alpha Newcombe interval lies inside the margins,
+    matching `proportion_difference`. `score` uses the Farrington-Manning score test at each
+    margin (`score_z`): p_L = P(Z > z(-delta)), p_U = P(Z < z(+delta)). The reported interval is
+    Newcombe's 1 - 2*alpha interval either way. `estimate`, `se` and the interval are in points;
+    `se` is the unrestricted Wald standard error, for reference.
     """
     _check_alpha(alpha)
     if not threshold_pp > 0:
@@ -247,15 +256,23 @@ def tost_proportions(
     ka, na = _counts(successes_a, trials_a, "a")
     kb, nb = _counts(successes_b, trials_b, "b")
     delta = threshold_pp / 100
-    p_lower = float(stats.norm.sf(score_z(ka, na, kb, nb, -delta)))
-    p_upper = float(stats.norm.cdf(score_z(ka, na, kb, nb, delta)))
+    if method == "score":
+        p_lower = float(stats.norm.sf(score_z(ka, na, kb, nb, -delta)))
+        p_upper = float(stats.norm.cdf(score_z(ka, na, kb, nb, delta)))
+        label = "Farrington-Manning score TOST"
+    elif method == "newcombe":
+        p_lower = _newcombe_tail(ka, na, kb, nb, -delta)
+        p_upper = 1 - _newcombe_tail(ka, na, kb, nb, delta)
+        label = "TOST by inverting the Newcombe hybrid score interval"
+    else:
+        raise ValueError("method must be 'newcombe' or 'score'")
     p_a, p_b = ka / na, kb / nb
     low, high = _newcombe(ka, na, kb, nb, 2 * alpha)
     se = 100 * math.sqrt(p_a * (1 - p_a) / na + p_b * (1 - p_b) / nb)
     p_value = max(p_lower, p_upper)
     return TostResult(
         100 * (p_b - p_a), threshold_pp, se, p_lower, p_upper, p_value, None, 100 * low,
-        100 * high, alpha, p_value < alpha, "Farrington-Manning score TOST",
+        100 * high, alpha, p_value < alpha, label,
     )  # fmt: skip
 
 
@@ -302,21 +319,33 @@ def _newcombe(ka: int, na: int, kb: int, nb: int, alpha: float) -> tuple[float, 
     return low, high
 
 
-def _newcombe_p(ka: int, na: int, kb: int, nb: int) -> float:
-    """The alpha at which the Newcombe interval's nearer bound touches 0 (test inversion)."""
+def _newcombe_tail(ka: int, na: int, kb: int, nb: int, value: float) -> float:
+    """One-sided p for H1: p_b - p_a > `value`, by inverting the Newcombe interval.
+
+    For d > value it is the one-sided level at which the lower bound reaches `value`; for
+    d < value, 1 minus the level at which the upper bound does; 0.5 at d = value. So the
+    1 - 2*alpha interval's lower bound exceeds `value` exactly when this p is below alpha.
+    """
     d = kb / nb - ka / na
-    if d == 0:
-        return 1.0
-    side = 0 if d > 0 else 1  # the lower bound crosses 0 for an increase, the upper for a decrease
+    if d == value:
+        return 0.5
+    side = 0 if d > value else 1  # the lower bound for d above `value`, else the upper bound
 
-    def bound(z: float) -> float:
-        return _newcombe(ka, na, kb, nb, 2 * float(stats.norm.sf(z)))[side]
+    def gap(z: float) -> float:
+        return _newcombe(ka, na, kb, nb, 2 * float(stats.norm.sf(z)))[side] - value
 
-    top = 8.0  # p ~ 1e-15; beyond this the Wilson bounds lose precision
-    if (bound(top) > 0) == (d > 0):
-        return float(2 * stats.norm.sf(top))
-    z_star = optimize.brentq(bound, 1e-9, top, xtol=1e-12)
-    return float(2 * stats.norm.sf(z_star))
+    top = 8.0  # one-sided p ~ 6e-16; beyond this the Wilson bounds lose precision
+    if (gap(top) > 0) == (d > value):
+        level = float(stats.norm.sf(top))
+    else:
+        level = float(stats.norm.sf(optimize.brentq(gap, 1e-9, top, xtol=1e-12)))
+    return level if d > value else 1 - level
+
+
+def _newcombe_p(ka: int, na: int, kb: int, nb: int) -> float:
+    """Two-sided p that inverts the Newcombe interval at 0: 2 min(G(0), 1 - G(0))."""
+    tail = _newcombe_tail(ka, na, kb, nb, 0.0)
+    return min(1.0, 2 * min(tail, 1 - tail))
 
 
 def proportion_difference(
@@ -854,23 +883,21 @@ def sample_size(
 def mde_sentence(
     result: MdeResult, *, comparison: str = "this comparison", unit: Unit | None = None
 ) -> str:
-    """Plain-language MDE: "At this volume, a monthly comparison can reliably detect changes of
-    about 2.04 pp (16%) or more." `unit` formats a mean MDE ("usd" adds the dollar sign)."""
+    """Plain-language MDE (API.md Wave 5 pin, `mde_text`): "At this volume a monthly comparison
+    can reliably detect changes of 2.04 pp (about 15.7%)." `unit` formats a mean MDE ("usd"
+    adds the dollar sign). "Reliably" means at `result.power`; another power is spelled out."""
     if not math.isfinite(result.mde):
-        return f"At this volume, {comparison} cannot reliably detect any change."
+        return f"At this volume {comparison} cannot reliably detect any change."
     amount = (
         f"{format_number(result.mde)} pp"
         if result.kind == "proportion"
         else format_number(result.mde, unit)
     )
     relative = (
-        f" ({format_number(result.relative_pct)}%)" if result.relative_pct is not None else ""
+        f" (about {format_number(result.relative_pct)}%)" if result.relative_pct is not None else ""
     )
-    reliably = f"{100 * result.power:g}% of the time"
-    return (
-        f"At this volume, {comparison} detects a change of about {amount}{relative} or more "
-        f"{reliably}; smaller changes can be missed."
-    )
+    power = "" if result.power == TARGET_POWER else f" ({100 * result.power:g}% power)"
+    return f"At this volume {comparison} can reliably{power} detect changes of {amount}{relative}."
 
 
 # --- 6. Per-day normalization of flow totals -------------------------------------------------
@@ -1017,35 +1044,48 @@ def per_day_change(
 
 # --- 7. Revenue bridge ------------------------------------------------------------------------
 
-BridgeName = Literal["days", "traffic_per_day", "conversion", "aov"]
+BridgeName = Literal["calendar_days", "traffic_per_day", "conversion", "aov", "margin_pct"]
 
 
 @dataclass(frozen=True)
 class BridgeComponent:
-    """One factor of the revenue bridge on the log scale, with its percent-change reading."""
+    """One factor of the revenue bridge (API.md Wave 5 pin 3 step ids).
+
+    `value_*` is the factor itself (days, sessions per day, conversion and margin as fractions,
+    AOV in currency). `log_change` and its interval are on the log scale, `pct_*` read them as
+    percent changes, and `effect_usd` (with `usd_ci_*`) allocates the change in the total by the
+    log mean (LMDI): effect_usd = L(total_b, total_a) * log_change.
+    """
 
     name: BridgeName
     value_a: float
     value_b: float
     log_change: float
-    ci_low: float
-    ci_high: float
+    ci_low: float | None
+    ci_high: float | None
     pct_change: float
-    pct_ci_low: float
-    pct_ci_high: float
+    pct_ci_low: float | None
+    pct_ci_high: float | None
+    effect_usd: float
+    usd_ci_low: float | None
+    usd_ci_high: float | None
     share_of_total: float | None
 
 
 @dataclass(frozen=True)
 class RevenueBridge:
-    """log(revenue_b / revenue_a) split into days x traffic/day x conversion x AOV.
+    """log(total_b / total_a) split into days x traffic/day x conversion x AOV (x margin).
 
     The component log changes add up to `total_log_change` exactly, in the point estimate and in
-    every bootstrap replicate. `days` has a zero-width interval: the calendar is not sampled.
+    every bootstrap replicate, and the `effect_usd` add up to `total_usd`. `calendar_days` has no
+    interval: the calendar is not sampled. `target` is "revenue", or "net_profit" when daily
+    profit was given (then a `margin_pct` step, profit / revenue, closes the bridge).
     """
 
-    revenue_a: float
-    revenue_b: float
+    target: Literal["revenue", "net_profit"]
+    total_a: float
+    total_b: float
+    total_usd: float
     total_log_change: float
     total_ci_low: float
     total_ci_high: float
@@ -1056,11 +1096,20 @@ class RevenueBridge:
     seed: int
 
 
-def _bridge_logs(sessions: np.ndarray, orders: np.ndarray, revenue: np.ndarray, days: int):
-    """Log factors per row of daily-sum arrays (axis -1 sums days): traffic, conversion, AOV."""
-    s, o, r = sessions.sum(-1), orders.sum(-1), revenue.sum(-1)
+def _log_mean(a: float, b: float) -> float:
+    """L(a, b) = (a - b) / (ln a - ln b), L(a, a) = a (Ang 2005, LMDI)."""
+    return a if math.isclose(a, b, rel_tol=1e-12) else (a - b) / (math.log(a) - math.log(b))
+
+
+def _bridge_logs(rows: tuple[np.ndarray, ...], days: int) -> list[np.ndarray]:
+    """Log factors from daily arrays (days on the last axis): traffic, conversion, AOV, margin."""
+    sums = [v.sum(-1) for v in rows]
+    s, o, r = sums[:3]
     with np.errstate(divide="ignore", invalid="ignore"):
-        return np.log(s / days), np.log(o / s), np.log(r / o)
+        logs = [np.log(s / days), np.log(o / s), np.log(r / o)]
+        if len(sums) == 4:
+            logs.append(np.log(sums[3] / r))
+    return logs
 
 
 def revenue_bridge(
@@ -1071,75 +1120,94 @@ def revenue_bridge(
     orders_b: Any,
     revenue_b: Any,
     *,
+    profit_a: Any = None,
+    profit_b: Any = None,
     n_boot: int = 2000,
     alpha: float = 0.05,
     seed: int = SEED,
 ) -> RevenueBridge:
-    """Log decomposition of a revenue change, with day-bootstrap percentile intervals.
+    """Log decomposition of a revenue (or net profit) change, with day-bootstrap intervals.
 
     Revenue = days x (sessions/day) x (orders/sessions) x (revenue/orders), so
-    dlog Revenue = dlog days + dlog traffic/day + dlog conversion + dlog AOV exactly. Inputs are
-    daily totals (one entry per day, per period). Days are resampled with replacement within
-    each period, keeping each day's sessions, orders and revenue together, so the components'
-    correlation is preserved and the identity holds in every replicate. Resampling days treats
-    them as independent (no weekday stratification or autocorrelation).
+    dlog Revenue = dlog days + dlog traffic/day + dlog conversion + dlog AOV exactly; with daily
+    `profit_*`, net profit = revenue x (profit/revenue) adds a margin step. Inputs are daily
+    totals (one entry per day, per period). Days are resampled with replacement within each
+    period, keeping each day's figures together, so the components' correlation is preserved and
+    the identity holds in every replicate; the intervals are percentiles. Resampling days treats
+    them as independent (no weekday stratification or autocorrelation). Dollar effects use LMDI
+    weights, which are fixed (the observed totals), so their intervals are the log intervals
+    times the same weight.
     """
     _check_boot(n_boot, alpha)
+    if (profit_a is None) != (profit_b is None):
+        raise ValueError("give daily profit for both periods or for neither")
+    inputs = {
+        "a": (sessions_a, orders_a, revenue_a) + (() if profit_a is None else (profit_a,)),
+        "b": (sessions_b, orders_b, revenue_b) + (() if profit_b is None else (profit_b,)),
+    }
+    names = ("sessions", "orders", "revenue", "profit")
     periods = []
-    inputs = {"a": (sessions_a, orders_a, revenue_a), "b": (sessions_b, orders_b, revenue_b)}
     for label, arrays in inputs.items():
-        names = ("sessions", "orders", "revenue")
-        s, o, r = (to_float_array(v, f"{n}_{label}") for v, n in zip(arrays, names, strict=True))
-        if not s.size == o.size == r.size:
-            raise ValueError(f"period {label}: one sessions, orders and revenue entry per day")
-        if s.size < 2 or np.isnan(np.r_[s, o, r]).any():
+        rows = tuple(to_float_array(v, f"{n}_{label}") for v, n in zip(arrays, names, strict=False))
+        if len({v.size for v in rows}) != 1:
+            raise ValueError(f"period {label}: one entry per day for every series")
+        flat = np.concatenate(rows)
+        if rows[0].size < 2 or np.isnan(flat).any():
             raise InsufficientDataError(f"period {label} needs at least two complete days")
-        if (np.r_[s, o, r] < 0).any():
-            raise ValueError("daily totals must be non-negative")
-        if o.sum() <= 0 or r.sum() <= 0:
-            raise InsufficientDataError(f"period {label} has no orders or no revenue")
-        periods.append((s, o, r))
-    (sa, oa, ra), (sb, ob, rb) = periods
-    da, db = sa.size, sb.size
-    point_a, point_b = _bridge_logs(sa, oa, ra, da), _bridge_logs(sb, ob, rb, db)
+        if (np.concatenate(rows[:3]) < 0).any():
+            raise ValueError("daily sessions, orders and revenue must be non-negative")
+        if min(float(v.sum()) for v in rows) <= 0:
+            raise InsufficientDataError(f"period {label}: every total must be positive to log it")
+        periods.append(rows)
+    (rows_a, rows_b) = periods
+    da, db = rows_a[0].size, rows_b[0].size
+    point_a, point_b = _bridge_logs(rows_a, da), _bridge_logs(rows_b, db)
     rng = np.random.default_rng(seed)
     ia = rng.integers(0, da, (n_boot, da))
     ib = rng.integers(0, db, (n_boot, db))
-    boot_a = _bridge_logs(sa[ia], oa[ia], ra[ia], da)
-    boot_b = _bridge_logs(sb[ib], ob[ib], rb[ib], db)
+    boot_a = _bridge_logs(tuple(v[ia] for v in rows_a), da)
+    boot_b = _bridge_logs(tuple(v[ib] for v in rows_b), db)
     log_days = math.log(db / da)
-    changes = np.vstack([np.full(n_boot, log_days)] +
-                        [boot_b[i] - boot_a[i] for i in range(3)])  # fmt: skip
+    steps = len(point_a)
+    changes = np.vstack([np.full(n_boot, log_days)] + [boot_b[i] - boot_a[i] for i in range(steps)])
     valid = np.isfinite(changes).all(axis=0)
     changes = changes[:, valid]
     if changes.shape[1] < n_boot // 2:
-        raise InsufficientDataError("too few days with orders for a bootstrap")
-    point = np.r_[log_days, [point_b[i] - point_a[i] for i in range(3)]]
+        raise InsufficientDataError("too few resamples with positive totals for a bootstrap")
+    point = np.r_[log_days, [point_b[i] - point_a[i] for i in range(steps)]]
     total = float(point.sum())
     total_low, total_high = _percentile_ci(changes.sum(axis=0), alpha)
     lows, highs = _percentile_ci(changes, alpha, axis=1)
-    lows[0] = highs[0] = log_days
-    names: tuple[BridgeName, ...] = ("days", "traffic_per_day", "conversion", "aov")
+    target = "revenue" if steps == 3 else "net_profit"
+    total_a, total_b = float(rows_a[-1].sum()), float(rows_b[-1].sum())
+    weight = _log_mean(total_b, total_a)
+    ids: tuple[BridgeName, ...] = ("calendar_days", "traffic_per_day", "conversion", "aov",
+                                   "margin_pct")  # fmt: skip
     values_a = (da, *np.exp(point_a))
     values_b = (db, *np.exp(point_b))
-    components = tuple(
-        BridgeComponent(
-            names[i],
-            float(values_a[i]),
-            float(values_b[i]),
-            float(point[i]),
-            float(lows[i]),
-            float(highs[i]),
-            100 * math.expm1(point[i]),
-            100 * math.expm1(lows[i]),
-            100 * math.expm1(highs[i]),
-            float(point[i] / total) if abs(total) > 1e-12 else None,
-        )  # fmt: skip
-        for i in range(4)
-    )
+    components = []
+    for i in range(steps + 1):
+        lo, hi = (None, None) if i == 0 else (float(lows[i]), float(highs[i]))
+        components.append(
+            BridgeComponent(
+                ids[i],
+                float(values_a[i]),
+                float(values_b[i]),
+                float(point[i]),
+                lo,
+                hi,
+                100 * math.expm1(point[i]),
+                None if lo is None else 100 * math.expm1(lo),
+                None if hi is None else 100 * math.expm1(hi),
+                weight * float(point[i]),
+                None if lo is None else weight * lo,
+                None if hi is None else weight * hi,
+                float(point[i] / total) if abs(total) > 1e-12 else None,
+            )  # fmt: skip
+        )
     return RevenueBridge(
-        float(ra.sum()), float(rb.sum()), total, float(total_low), float(total_high),
-        100 * math.expm1(total), components, int(changes.shape[1]), alpha, seed,
+        target, total_a, total_b, total_b - total_a, total, float(total_low), float(total_high),
+        100 * math.expm1(total), tuple(components), int(changes.shape[1]), alpha, seed,
     )  # fmt: skip
 
 
@@ -1772,6 +1840,8 @@ class HierarchicalShrinkage:
     `tau` (between campaigns within a channel) and `omega` (between channels) are standard
     deviations on the logit scale, with profile-likelihood intervals; a lower limit of 0 means
     the data are compatible with no variation at that level. None when they were supplied.
+    `tau_pp` (and its interval) is tau in percentage points at the overall rate p, by the delta
+    method: 100 * tau * p (1 - p).
     """
 
     units: list[ShrunkUnit]
@@ -1780,6 +1850,9 @@ class HierarchicalShrinkage:
     tau: float
     tau_ci_low: float | None
     tau_ci_high: float | None
+    tau_pp: float
+    tau_ci_low_pp: float | None
+    tau_ci_high_pp: float | None
     omega: float
     omega_ci_low: float | None
     omega_ci_high: float | None
@@ -1950,8 +2023,11 @@ def hierarchical_shrinkage(
         )  # fmt: skip
         for j in range(g)
     ]
+    overall = float(special.expit(mean_beta[0]))
+    to_pp = 100 * overall * (1 - overall)
+    tau_ci_pp = tuple(None if v is None else to_pp * v for v in tau_ci)
     return HierarchicalShrinkage(
-        units, shrunk_groups, 100 * float(special.expit(mean_beta[0])), tau_hat, *tau_ci,
+        units, shrunk_groups, 100 * overall, tau_hat, *tau_ci, to_pp * tau_hat, *tau_ci_pp,
         omega_hat, *omega_ci, "two-level normal approximation on the empirical logit (REML)",
         n_draws, alpha, seed,
     )  # fmt: skip

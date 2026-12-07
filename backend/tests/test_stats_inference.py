@@ -62,20 +62,33 @@ OCT, NOV = (600, 4620), (550, 4480)
 
 
 @pytest.mark.parametrize(
-    ("ci", "expected", "within"),
+    ("ci", "expected", "excludes", "within"),
     [
-        ((0.2, 1.4), "clear_change", False),  # excludes 0
-        ((-1.4, -0.1), "clear_change", False),
-        ((0.05, 0.3), "clear_change", True),  # clear, but smaller than the threshold
-        ((-0.3, 0.4), "no_meaningful_change", True),
-        ((-2.08, 0.66), "inconclusive", False),  # the audit's Nov conversion change, 0.5 pp
-        ((-0.5, 0.2), "inconclusive", False),  # touching the threshold is not inside it
+        ((0.2, 1.4), "clear_change", True, False),  # excludes 0, reaches past the threshold
+        ((-1.4, -0.1), "clear_change", True, False),
+        ((0.05, 0.3), "no_meaningful_change", True, True),  # real but inside +/-0.5: not worth it
+        ((-0.3, 0.4), "no_meaningful_change", False, True),
+        ((-2.08, 0.66), "inconclusive", False, False),  # the audit's Nov conversion change
+        ((-0.5, 0.2), "inconclusive", False, False),  # touching the threshold is not inside it
+        ((0.0, 0.8), "inconclusive", False, False),  # 0 on a bound spans 0
     ],
 )
-def test_verdict_three_states(ci, expected, within):
+def test_verdict_three_states(ci, expected, excludes, within):
     result = verdict(sum(ci) / 2, *ci, threshold=0.5)
-    assert result.verdict == expected
-    assert result.within_threshold is within
+    assert result.state == expected
+    assert (result.excludes_zero, result.within_threshold) == (excludes, within)
+
+
+def test_verdict_excludes_zero_but_inside_threshold_is_no_meaningful_change():
+    # API.md Wave 5 pin 1: no_meaningful_change wins over clear_change.
+    result = verdict(0.2, 0.1, 0.3, 0.5, p_value=0.001, tost_p=0.0001)
+    assert result.state == "no_meaningful_change"
+    assert result.excludes_zero and result.within_threshold
+    assert result.p_agrees and result.tost_agrees
+    assert "real but small" in result.reason
+    # Without a threshold there is no equivalence: the same interval is a clear change.
+    assert verdict(0.2, 0.1, 0.3, None).state == "clear_change"
+    assert verdict(0.0, -0.1, 0.1, None).state == "inconclusive"
 
 
 def test_verdict_cross_checks_p_values():
@@ -83,10 +96,37 @@ def test_verdict_cross_checks_p_values():
     assert agree.p_agrees and agree.tost_agrees
     disagree = verdict(0.8, 0.1, 1.5, 0.5, p_value=0.2)
     assert disagree.p_agrees is False
+    # At a 90% level the equivalence cut-off is tost_p < 0.05.
+    ninety = verdict(0.1, -0.2, 0.4, 0.5, tost_p=0.04, ci_level=0.90)
+    assert ninety.tost_agrees and ninety.ci_level == 0.90
+    assert verdict(0.1, -0.2, 0.4, 0.5, tost_p=0.03).tost_agrees is False  # 0.03 >= 0.025
+    assert verdict(0.1, -0.2, 0.4, None, tost_p=0.01).tost_agrees is None
     with pytest.raises(ValueError):
         verdict(0.0, 1.0, -1.0, 0.5)
     with pytest.raises(ValueError):
         verdict(0.0, -1.0, 1.0, 0.0)
+
+
+def test_verdict_state_agrees_with_tost_at_half_the_level():
+    """The 95% interval inside +/-threshold <=> TOST p < 0.025, for means and proportions."""
+    rng = np.random.default_rng(SEED)
+    for _ in range(40):
+        a, b = rng.normal(10, 3, 40), rng.normal(10 + rng.normal(0, 0.8), 3, 50)
+        test = tost_means(a, b, 1.5, alpha=0.025)
+        result = verdict(test.estimate, test.ci_low, test.ci_high, 1.5, tost_p=test.p_value)
+        assert result.tost_agrees
+        if abs(test.estimate) >= 1.5:
+            assert test.p_value >= 0.5
+    for _ in range(100):
+        na, nb = rng.integers(200, 3000, size=2)
+        ka, kb = rng.binomial(na, 0.13), rng.binomial(nb, rng.uniform(0.1, 0.16))
+        ci = proportion_difference(ka, na, kb, nb)
+        test = tost_proportions(ka, na, kb, nb, 1.5, alpha=0.025)
+        assert (test.ci_low, test.ci_high) == pytest.approx((ci.ci_low_pp, ci.ci_high_pp))
+        result = verdict(ci.diff_pp, ci.ci_low_pp, ci.ci_high_pp, 1.5, tost_p=test.p_value)
+        assert result.tost_agrees
+        if abs(ci.diff_pp) >= 1.5:
+            assert test.p_value >= 0.5
 
 
 def test_tost_means_matches_statsmodels():
@@ -138,7 +178,9 @@ def test_tost_proportions_audit_numbers():
     # At a 0.5 pp threshold the Nov change is far from shown equivalent; at 2.5 pp it is.
     tight = tost_proportions(*OCT, *NOV, 0.5)
     assert not tight.equivalent and tight.p_value > 0.5
-    wide = tost_proportions(*OCT, *NOV, 2.5)
+    newcombe = tost_proportions(*OCT, *NOV, 2.5)
+    assert newcombe.equivalent and newcombe.p_value == pytest.approx(0.00512, abs=2e-4)
+    wide = tost_proportions(*OCT, *NOV, 2.5, method="score")
     assert wide.p_lower == pytest.approx(
         stats.norm.sf(_score_z_by_hand(*OCT, *NOV, -0.025)), rel=1e-5
     )
@@ -388,7 +430,9 @@ def test_proportion_mde_audit_number():
         ref = power_proportions_2indep(effect / 100, 600 / 4620, 4480, ratio=4620 / 4480)
         assert ref.power == pytest.approx(0.8, abs=1e-8)
     sentence = mde_sentence(result, comparison="a monthly comparison")
-    assert "2.04 pp (15.7%)" in sentence and "80% of the time" in sentence
+    assert sentence == (
+        "At this volume a monthly comparison can reliably detect changes of 2.04 pp (about 15.7%)."
+    )
 
 
 def test_proportion_power_and_sample_size_match_statsmodels():
@@ -497,7 +541,7 @@ def test_revenue_bridge_components_sum_to_total():
     logs = {c.name: c.log_change for c in bridge.components}
     assert sum(logs.values()) == pytest.approx(bridge.total_log_change, abs=1e-12)
     assert bridge.total_log_change == pytest.approx(math.log(b[2].sum() / a[2].sum()))
-    assert logs["days"] == pytest.approx(math.log(30 / 31))
+    assert logs["calendar_days"] == pytest.approx(math.log(30 / 31))
     assert logs["traffic_per_day"] == pytest.approx(math.log((b[0].sum() / 30) / (a[0].sum() / 31)))
     assert logs["conversion"] == pytest.approx(
         math.log((b[1].sum() / b[0].sum()) / (a[1].sum() / a[0].sum()))
@@ -506,10 +550,34 @@ def test_revenue_bridge_components_sum_to_total():
         math.log((b[2].sum() / b[1].sum()) / (a[2].sum() / a[1].sum()))
     )
     days = bridge.components[0]
-    assert days.ci_low == days.ci_high == days.log_change
+    assert days.ci_low is None and days.usd_ci_low is None
     assert sum(c.share_of_total for c in bridge.components) == pytest.approx(1.0)
     for c in bridge.components[1:]:
         assert c.ci_low < c.log_change < c.ci_high
+    # LMDI: effect_usd = L(R_b, R_a) * log change, L(x, y) = (x - y) / ln(x / y); sums to R_b - R_a.
+    total_a, total_b = a[2].sum(), b[2].sum()
+    weight = (total_b - total_a) / math.log(total_b / total_a)
+    assert bridge.components[2].effect_usd == pytest.approx(weight * logs["conversion"])
+    assert sum(c.effect_usd for c in bridge.components) == pytest.approx(total_b - total_a)
+    assert bridge.total_usd == pytest.approx(total_b - total_a)
+
+
+def test_revenue_bridge_net_profit_adds_a_margin_step():
+    rng = np.random.default_rng(SEED + 6)
+    a, b = _daily_funnel(rng, 31), _daily_funnel(rng, 30, aov=82.0)
+    profit_a, profit_b = 0.30 * a[2], 0.27 * b[2]
+    bridge = revenue_bridge(*a, *b, profit_a=profit_a, profit_b=profit_b, n_boot=500)
+    assert bridge.target == "net_profit"
+    assert [c.name for c in bridge.components][-1] == "margin_pct"
+    margin = bridge.components[-1]
+    assert margin.value_a == pytest.approx(0.30) and margin.value_b == pytest.approx(0.27)
+    assert margin.log_change == pytest.approx(math.log(0.27 / 0.30))
+    assert sum(c.log_change for c in bridge.components) == pytest.approx(
+        math.log(profit_b.sum() / profit_a.sum())
+    )
+    assert sum(c.effect_usd for c in bridge.components) == pytest.approx(
+        profit_b.sum() - profit_a.sum()
+    )
 
 
 def test_revenue_bridge_conversion_interval_matches_day_clustered_delta_method():
@@ -763,6 +831,9 @@ def test_hierarchical_variances_are_the_reml_maximum():
         ).fun * -1  # fmt: skip
 
     assert result.tau_ci_low < result.tau < result.tau_ci_high
+    p = result.overall_pct / 100
+    assert result.tau_pp == pytest.approx(100 * result.tau * p * (1 - p))
+    assert result.tau_ci_high_pp == pytest.approx(100 * result.tau_ci_high * p * (1 - p))
     assert profile_tau(result.tau_ci_high) == pytest.approx(cut, abs=2e-3)
     if result.tau_ci_low > 0:
         assert profile_tau(result.tau_ci_low) == pytest.approx(cut, abs=2e-3)
