@@ -12,6 +12,7 @@ those lanes. Conventions:
 """
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -19,8 +20,9 @@ import numpy as np
 import pandas as pd
 from scipy import optimize, stats
 
-from app.services import InsufficientDataError, finite_values, to_float_array
+from app.services import SEED, InsufficientDataError, finite_values, to_float_array
 from app.services.hypothesis import wilson_bounds
+from app.services.interpret import Unit, format_number
 
 Verdict = Literal["clear_change", "inconclusive", "no_meaningful_change"]
 
@@ -513,4 +515,629 @@ def cluster_ratio_difference(
     return RatioDifference(
         a, b, diff, se, diff - half, diff + half, float(z), p_value, rel, rel_low, rel_high, g,
         alpha,
+    )  # fmt: skip
+
+
+# --- 4. Bootstrap intervals for heavy-tailed means and quantiles -----------------------------
+
+N_BOOT = 4000
+_CHUNK_CELLS = 2_000_000  # resampled values held in memory at once
+
+
+@dataclass(frozen=True)
+class BootstrapInterval:
+    """A bootstrap interval for a statistic (or a difference b - a).
+
+    `se` is the standard deviation of the bootstrap replicates. `p_value` (differences only) is
+    the achieved significance level of the same interval (Efron & Tibshirani 1993, §15.4): the
+    largest alpha whose interval still covers 0, so `p_value < alpha` exactly when the interval
+    excludes 0, up to Monte Carlo quantile interpolation. It cannot go below `p_floor`.
+    `bias_z0` and `acceleration` are the BCa constants (None for percentile intervals).
+    """
+
+    estimate: float
+    ci_low: float
+    ci_high: float
+    se: float
+    method: Literal["bca", "percentile"]
+    n_boot: int
+    bias_z0: float | None
+    acceleration: float | None
+    p_value: float | None
+    p_floor: float
+    alpha: float
+    seed: int
+
+
+def _resampled(
+    values: np.ndarray, n_boot: int, rng: np.random.Generator, reduce: Callable
+) -> np.ndarray:
+    """`reduce` applied along axis 1 to n_boot resamples (with replacement) of `values`."""
+    out = np.empty(n_boot)
+    chunk = max(1, _CHUNK_CELLS // values.size)
+    for start in range(0, n_boot, chunk):
+        stop = min(n_boot, start + chunk)
+        index = rng.integers(0, values.size, (stop - start, values.size))
+        out[start:stop] = reduce(values[index], axis=1)
+    return out
+
+
+def _bca_constants(theta: float, boot: np.ndarray, influence: np.ndarray) -> tuple[float, float]:
+    """Bias correction z0 = Phi^-1(#{theta* < theta} / B) (ties count half) and acceleration.
+
+    a = sum U^3 / (6 (sum U^2)^1.5), with U = mean(jackknife) - jackknife values (Efron 1987);
+    for two samples the jackknife values of both are pooled, as in scipy.stats.bootstrap.
+    """
+    b = boot.size
+    share = (np.sum(boot < theta) + 0.5 * np.sum(boot == theta)) / b
+    z0 = float(stats.norm.ppf(min(max(share, 0.5 / b), 1 - 0.5 / b)))
+    squares = float(np.sum(influence**2))
+    accel = float(np.sum(influence**3) / (6 * squares**1.5)) if squares > 0 else 0.0
+    return z0, accel
+
+
+def _bca_level(z0: float, accel: float, z: float) -> float:
+    """Adjusted percentile Phi(z0 + (z0 + z) / (1 - a (z0 + z)))."""
+    shifted = z0 + z
+    return float(stats.norm.cdf(z0 + shifted / (1 - accel * shifted)))
+
+
+def _bca_interval(
+    theta: float, boot: np.ndarray, influence: np.ndarray, alpha: float, seed: int, null: bool
+) -> BootstrapInterval:
+    z0, accel = _bca_constants(theta, boot, influence)
+    z = _z(alpha)
+    low, high = np.quantile(boot, [_bca_level(z0, accel, -z), _bca_level(z0, accel, z)])
+    p_value = None
+    floor = 1 / boot.size
+    if null:
+        # Invert the BCa map: the level q0 = F*(0) corresponds to z with z0 + z = w / (1 + a w),
+        # w = Phi^-1(q0) - z0; the interval's edge reaches 0 at alpha = 2 min(Phi(z), 1 - Phi(z)).
+        q0 = (np.sum(boot < 0) + 0.5 * np.sum(boot == 0)) / boot.size
+        w = float(stats.norm.ppf(min(max(q0, 0.5 / boot.size), 1 - 0.5 / boot.size))) - z0
+        edge = w / (1 + accel * w) - z0 if 1 + accel * w > 0 else math.inf
+        p_value = max(floor, min(1.0, 2 * float(stats.norm.sf(abs(edge)))))
+    return BootstrapInterval(
+        theta, float(low), float(high), float(boot.std(ddof=1)), "bca", boot.size, z0, accel,
+        p_value, floor, alpha, seed,
+    )  # fmt: skip
+
+
+def _check_boot(n_boot: int, alpha: float) -> None:
+    _check_alpha(alpha)
+    if n_boot < 100:
+        raise ValueError("n_boot must be at least 100")
+
+
+def bca_mean(
+    values: Any, *, n_boot: int = N_BOOT, alpha: float = 0.05, seed: int = SEED
+) -> BootstrapInterval:
+    """BCa bootstrap interval for a mean (Efron 1987; Efron & Tibshirani 1993, ch. 14).
+
+    Suited to heavy-tailed money: the bias and acceleration constants correct the skewed sampling
+    distribution of the mean that a t-interval ignores. Jackknife values in closed form,
+    theta_(i) = (sum x - x_i) / (n - 1).
+    """
+    _check_boot(n_boot, alpha)
+    x = finite_values(values, "values", 3)
+    rng = np.random.default_rng(seed)
+    boot = _resampled(x, n_boot, rng, np.mean)
+    jack = (x.sum() - x) / (x.size - 1)
+    return _bca_interval(float(x.mean()), boot, jack.mean() - jack, alpha, seed, null=False)
+
+
+def bca_mean_difference(
+    a: Any, b: Any, *, n_boot: int = N_BOOT, alpha: float = 0.05, seed: int = SEED
+) -> BootstrapInterval:
+    """BCa interval and matching p-value for mean(b) - mean(a), resampling each group.
+
+    The acceleration pools the jackknife influence values of both samples: deleting a_i gives
+    mean(b) - (sum a - a_i)/(n_a - 1), deleting b_j gives (sum b - b_j)/(n_b - 1) - mean(a).
+    """
+    _check_boot(n_boot, alpha)
+    x, y = finite_values(a, "a", 3), finite_values(b, "b", 3)
+    rng = np.random.default_rng(seed)
+    boot = _resampled(y, n_boot, rng, np.mean) - _resampled(x, n_boot, rng, np.mean)
+    jack_a = y.mean() - (x.sum() - x) / (x.size - 1)
+    jack_b = (y.sum() - y) / (y.size - 1) - x.mean()
+    influence = np.r_[jack_a.mean() - jack_a, jack_b.mean() - jack_b]
+    theta = float(y.mean() - x.mean())
+    return _bca_interval(theta, boot, influence, alpha, seed, null=True)
+
+
+def quantile_difference(
+    a: Any,
+    b: Any,
+    q: float = 0.5,
+    *,
+    n_boot: int = N_BOOT,
+    alpha: float = 0.05,
+    seed: int = SEED,
+) -> BootstrapInterval:
+    """Quantile(b, q) - quantile(a, q) (the median by default) with a percentile bootstrap.
+
+    Percentile rather than BCa: the jackknife is unreliable for quantiles (Efron & Tibshirani
+    1993, §11.6). p = 2 min(F*(0), 1 - F*(0)), floored at 1/n_boot. Quantiles use numpy's
+    default (linear) definition.
+    """
+    _check_boot(n_boot, alpha)
+    if not 0 < q < 1:
+        raise ValueError("q must be strictly between 0 and 1")
+    x, y = finite_values(a, "a", 3), finite_values(b, "b", 3)
+    rng = np.random.default_rng(seed)
+
+    def reduce(v, axis):
+        return np.quantile(v, q, axis=axis)
+
+    boot = _resampled(y, n_boot, rng, reduce) - _resampled(x, n_boot, rng, reduce)
+    low, high = _percentile_ci(boot, alpha)
+    below = (np.sum(boot < 0) + 0.5 * np.sum(boot == 0)) / n_boot
+    floor = 1 / n_boot
+    p_value = max(floor, min(1.0, 2 * float(min(below, 1 - below))))
+    theta = float(np.quantile(y, q) - np.quantile(x, q))
+    return BootstrapInterval(
+        theta, float(low), float(high), float(boot.std(ddof=1)), "percentile", n_boot, None,
+        None, p_value, floor, alpha, seed,
+    )  # fmt: skip
+
+
+# --- 5. Power, minimum detectable effect and sample size -------------------------------------
+
+TARGET_POWER = 0.8
+
+
+@dataclass(frozen=True)
+class MdeResult:
+    """Minimum detectable effect at `power` for a two-sided test at `alpha`.
+
+    For proportions all effects are in percentage points and `baseline` is a fraction; the
+    increase and decrease differ because the variance depends on the rate. `mde` is the larger
+    of the two, so either direction is detectable. For means the effect is symmetric and in
+    metric units. `relative_pct` = 100 * mde / baseline (None without a baseline).
+    """
+
+    kind: Literal["proportion", "mean"]
+    method: str
+    baseline: float | None
+    n_a: float
+    n_b: float
+    alpha: float
+    power: float
+    mde: float
+    mde_increase: float
+    mde_decrease: float
+    relative_pct: float | None
+
+
+def _check_power(alpha: float, power: float) -> None:
+    _check_alpha(alpha)
+    if not alpha < power < 1:
+        raise ValueError("power must lie between alpha and 1")
+
+
+def _two_sided_power(gap: float, se_null: float, se_alt: float, alpha: float) -> float:
+    """P(|d| > z se_null) with d ~ N(gap, se_alt^2): both rejection tails (Fleiss 1981)."""
+    z = _z(alpha)
+    return float(
+        stats.norm.cdf((gap - z * se_null) / se_alt) + stats.norm.cdf((-gap - z * se_null) / se_alt)
+    )
+
+
+def _check_baseline(baseline: float) -> None:
+    if not 0 < baseline < 1:
+        raise ValueError("baseline must be a rate strictly between 0 and 1")
+
+
+def proportion_power(
+    baseline: float, effect_pp: float, n_a: float, n_b: float, *, alpha: float = 0.05
+) -> float:
+    """Power of the pooled two-proportion z-test to detect p_b = baseline + effect.
+
+    Normal approximation with the pooled variance under H0 and the unpooled variance under H1
+    (Fleiss, Levin & Paik 2003, §4.2; statsmodels `power_proportions_2indep`):
+    power = Phi((|d| - z se0) / se1) + Phi((-|d| - z se0) / se1).
+    """
+    _check_alpha(alpha)
+    _check_baseline(baseline)
+    if n_a <= 0 or n_b <= 0:
+        raise ValueError("group sizes must be positive")
+    p_a, p_b = baseline, baseline + effect_pp / 100
+    if not 0 < p_b < 1:
+        raise ValueError("baseline + effect must stay strictly between 0 and 1")
+    pooled = (n_a * p_a + n_b * p_b) / (n_a + n_b)
+    se0 = math.sqrt(pooled * (1 - pooled) * (1 / n_a + 1 / n_b))
+    se1 = math.sqrt(p_a * (1 - p_a) / n_a + p_b * (1 - p_b) / n_b)
+    return _two_sided_power(p_b - p_a, se0, se1, alpha)
+
+
+def proportion_mde(
+    baseline: float,
+    n_a: float,
+    n_b: float,
+    *,
+    alpha: float = 0.05,
+    power: float = TARGET_POWER,
+) -> MdeResult:
+    """Smallest increase and decrease (pp) that `proportion_power` detects with `power`.
+
+    Each is the root in the effect of proportion_power(effect) = power (Brent's method).
+    """
+    _check_power(alpha, power)
+    _check_baseline(baseline)
+
+    def solve(sign: int) -> float:
+        room = (1 - baseline if sign > 0 else baseline) * 100 - 1e-9
+
+        def gap(e: float) -> float:
+            return proportion_power(baseline, sign * e, n_a, n_b, alpha=alpha) - power
+
+        if gap(room) < 0:
+            return math.inf
+        return optimize.brentq(gap, 1e-9, room, xtol=1e-12)
+
+    up, down = solve(1), solve(-1)
+    mde = max(up, down)
+    return MdeResult(
+        "proportion", "pooled-null / unpooled-alternative normal approximation (Fleiss)",
+        baseline, n_a, n_b, alpha, power, mde, up, down, 100 * mde / (100 * baseline),
+    )  # fmt: skip
+
+
+def mean_power(
+    effect: float,
+    sd_a: float,
+    n_a: float,
+    n_b: float,
+    *,
+    sd_b: float | None = None,
+    alpha: float = 0.05,
+) -> float:
+    """Power of a two-sided test of a difference in means (normal approximation, Welch SE).
+
+    se = sqrt(sd_a^2 / n_a + sd_b^2 / n_b); power = Phi(|d|/se - z) + Phi(-|d|/se - z). For
+    heavy-tailed money the sd should come from the same population the test will use.
+    """
+    _check_alpha(alpha)
+    sd_b = sd_a if sd_b is None else sd_b
+    if sd_a <= 0 or sd_b <= 0 or n_a <= 0 or n_b <= 0:
+        raise ValueError("standard deviations and group sizes must be positive")
+    se = math.sqrt(sd_a**2 / n_a + sd_b**2 / n_b)
+    return _two_sided_power(effect, se, se, alpha)
+
+
+def mean_mde(
+    sd_a: float,
+    n_a: float,
+    n_b: float,
+    *,
+    sd_b: float | None = None,
+    baseline: float | None = None,
+    alpha: float = 0.05,
+    power: float = TARGET_POWER,
+) -> MdeResult:
+    """Smallest difference in means detected with `power` (root of `mean_power`)."""
+    _check_power(alpha, power)
+    sd_b = sd_a if sd_b is None else sd_b
+    se = math.sqrt(sd_a**2 / n_a + sd_b**2 / n_b)
+
+    def gap(e: float) -> float:
+        return mean_power(e, sd_a, n_a, n_b, sd_b=sd_b, alpha=alpha) - power
+
+    mde = optimize.brentq(gap, 1e-12 * se, 20 * se, xtol=1e-12 * se)
+    relative = 100 * mde / abs(baseline) if baseline else None
+    return MdeResult(
+        "mean", "normal approximation with the Welch standard error", baseline, n_a, n_b,
+        alpha, power, mde, mde, mde, relative,
+    )  # fmt: skip
+
+
+def sample_size(
+    power_at_n: Callable[[float], float], *, power: float = TARGET_POWER, ratio: float = 1.0
+) -> int:
+    """Smallest whole n_a with power_at_n(n_a) >= power, where n_b = ratio * n_a is implied.
+
+    Use with `proportion_power` or `mean_power`, e.g.
+    `sample_size(lambda n: proportion_power(0.13, 1.0, n, n))`.
+    """
+    if not 0 < power < 1 or ratio <= 0:
+        raise ValueError("power must lie between 0 and 1 and ratio must be positive")
+    high = 2.0
+    while power_at_n(high) < power:
+        high *= 2
+        if high > 1e12:
+            raise ValueError("the effect is too small to reach this power")
+    root = optimize.brentq(lambda n: power_at_n(n) - power, 1.0, high, xtol=1e-6)
+    n = math.ceil(root - 1e-9)
+    return n if power_at_n(n) >= power else n + 1
+
+
+def mde_sentence(
+    result: MdeResult, *, comparison: str = "this comparison", unit: Unit | None = None
+) -> str:
+    """Plain-language MDE: "At this volume, a monthly comparison can reliably detect changes of
+    about 2.04 pp (16%) or more." `unit` formats a mean MDE ("usd" adds the dollar sign)."""
+    if not math.isfinite(result.mde):
+        return f"At this volume, {comparison} cannot reliably detect any change."
+    amount = (
+        f"{format_number(result.mde)} pp"
+        if result.kind == "proportion"
+        else format_number(result.mde, unit)
+    )
+    relative = (
+        f" ({format_number(result.relative_pct)}%)" if result.relative_pct is not None else ""
+    )
+    reliably = f"{100 * result.power:g}% of the time"
+    return (
+        f"At this volume, {comparison} detects a change of about {amount}{relative} or more "
+        f"{reliably}; smaller changes can be missed."
+    )
+
+
+# --- 6. Per-day normalization of flow totals -------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PerDayChange:
+    """Change in the per-day level of a flow metric (sessions, orders, revenue), b - a.
+
+    `total_change_pct` is the census change in the totals (no interval: every day was observed);
+    the interval is on the per-day difference, the basis of the comparison (stats-audit D2).
+    `relative_*` are percent changes of the per-day level, delta method.
+    """
+
+    method: str
+    days_a: int
+    days_b: int
+    total_a: float
+    total_b: float
+    per_day_a: float
+    per_day_b: float
+    diff_per_day: float
+    se: float
+    ci_low: float
+    ci_high: float
+    statistic: float
+    df: float | None
+    p_value: float
+    relative_pct: float | None
+    relative_ci_low_pct: float | None
+    relative_ci_high_pct: float | None
+    total_change_pct: float | None
+    dow_adjusted: bool
+    alpha: float
+
+
+def _relative(diff: float, base: float, var_diff: float, var_base: float, cov: float, q: float):
+    """100 * diff / base with a delta-method interval for the ratio (base > 0), else Nones."""
+    if base <= 0:
+        return None, None, None
+    ratio = diff / base
+    var = (var_diff - 2 * ratio * cov + ratio**2 * var_base) / base**2
+    half = q * math.sqrt(max(var, 0.0))
+    return 100 * ratio, 100 * (ratio - half), 100 * (ratio + half)
+
+
+def per_day_rate_change(
+    total_a: float, days_a: int, total_b: float, days_b: int, *, alpha: float = 0.05
+) -> PerDayChange:
+    """Per-day change from totals only, as Poisson rates (counts such as sessions or orders).
+
+    lambda = total / days; z = (lambda_b - lambda_a) / sqrt(lambda_a/days_a + lambda_b/days_b)
+    (Wald test for a difference of Poisson rates). It ignores day-to-day overdispersion such as
+    day-of-week swings, so prefer `per_day_change` when the daily series is available.
+    """
+    _check_alpha(alpha)
+    if days_a < 1 or days_b < 1:
+        raise InsufficientDataError("each period needs at least one day")
+    if total_a < 0 or total_b < 0:
+        raise ValueError("totals must be non-negative")
+    rate_a, rate_b = total_a / days_a, total_b / days_b
+    var_a, var_b = rate_a / days_a, rate_b / days_b
+    se = math.sqrt(var_a + var_b)
+    diff = rate_b - rate_a
+    z = diff / se if se > 0 else 0.0
+    q = _z(alpha)
+    rel = _relative(diff, rate_a, var_a + var_b, var_a, -var_a, q)
+    return PerDayChange(
+        "Poisson rate difference (Wald)", days_a, days_b, float(total_a), float(total_b), rate_a,
+        rate_b, diff, se, diff - q * se, diff + q * se, z, None, float(2 * stats.norm.sf(abs(z))),
+        *rel, 100 * (total_b / total_a - 1) if total_a > 0 else None, False, alpha,
+    )  # fmt: skip
+
+
+def per_day_change(
+    daily_a: Any,
+    daily_b: Any,
+    *,
+    dates_a: Any = None,
+    dates_b: Any = None,
+    alpha: float = 0.05,
+) -> PerDayChange:
+    """Per-day change of a flow metric from its daily series, day-of-week aware when dated.
+
+    With dates covering all seven weekdays in both periods, fits OLS
+    y_t = b0 + b1 [t in b] + sum_d g_d [weekday(t) = d] + e_t; b1 is the per-day change at equal
+    weekday weights, so Oct's five Fridays and Nov's five Mondays do not masquerade as a change.
+    The baseline for the percent change is period a's weekday-balanced level b0 + mean_d(g_d).
+    Without dates (or with a missing weekday) it falls back to Welch's t on the daily values.
+    Both treat days as independent: autocorrelation across days makes the interval too narrow.
+    """
+    _check_alpha(alpha)
+    a, b = to_float_array(daily_a, "daily_a"), to_float_array(daily_b, "daily_b")
+    if np.isnan(a).any() or np.isnan(b).any():
+        raise ValueError("daily series must be complete: a missing day is not a zero")
+    if a.size < 2 or b.size < 2:
+        raise InsufficientDataError("each period needs at least two days")
+    total_a, total_b = float(a.sum()), float(b.sum())
+    total_pct = 100 * (total_b / total_a - 1) if total_a > 0 else None
+    weekdays = None
+    if dates_a is not None and dates_b is not None:
+        wa = pd.DatetimeIndex(pd.to_datetime(dates_a)).day_of_week.to_numpy()
+        wb = pd.DatetimeIndex(pd.to_datetime(dates_b)).day_of_week.to_numpy()
+        if wa.size != a.size or wb.size != b.size:
+            raise ValueError("dates must have one entry per day")
+        if len(set(wa)) == 7 and len(set(wb)) == 7:
+            weekdays = np.r_[wa, wb]
+    if weekdays is None:
+        diff, se, df = _welch(a, b)
+        q = float(stats.t.isf(alpha / 2, df))
+        var_a = a.var(ddof=1) / a.size
+        stat = diff / se if se > 0 else 0.0
+        p_value = float(2 * stats.t.sf(abs(stat), df)) if se > 0 else 1.0
+        rel = _relative(diff, float(a.mean()), se**2, var_a, -var_a, q)
+        return PerDayChange(
+            "Welch t-test on daily values", a.size, b.size, total_a, total_b, float(a.mean()),
+            float(b.mean()), diff, se, diff - q * se, diff + q * se, stat, df, p_value, *rel,
+            total_pct, False, alpha,
+        )  # fmt: skip
+    y = np.r_[a, b]
+    design = np.column_stack(
+        [np.ones(y.size), np.r_[np.zeros(a.size), np.ones(b.size)]]
+        + [(weekdays == d).astype(float) for d in range(1, 7)]
+    )
+    coef, *_ = np.linalg.lstsq(design, y, rcond=None)
+    resid = y - design @ coef
+    df = float(y.size - design.shape[1])
+    if df < 1:
+        raise InsufficientDataError("too few days to adjust for the day of week")
+    cov = float(resid @ resid) / df * np.linalg.inv(design.T @ design)
+    diff, se = float(coef[1]), math.sqrt(cov[1, 1])
+    q = float(stats.t.isf(alpha / 2, df))
+    # Weekday-balanced level of period a: c'beta with c = (1, 0, 1/7, ..., 1/7).
+    c = np.r_[1.0, 0.0, np.full(6, 1 / 7)]
+    base = float(c @ coef)
+    rel = _relative(diff, base, cov[1, 1], float(c @ cov @ c), float(cov[1] @ c), q)
+    stat = diff / se if se > 0 else 0.0
+    p_value = float(2 * stats.t.sf(abs(stat), df)) if se > 0 else 1.0
+    return PerDayChange(
+        "OLS with day-of-week effects", a.size, b.size, total_a, total_b, base, base + diff,
+        diff, se, diff - q * se, diff + q * se, stat, df, p_value, *rel, total_pct, True, alpha,
+    )  # fmt: skip
+
+
+# --- 7. Revenue bridge ------------------------------------------------------------------------
+
+BridgeName = Literal["days", "traffic_per_day", "conversion", "aov"]
+
+
+@dataclass(frozen=True)
+class BridgeComponent:
+    """One factor of the revenue bridge on the log scale, with its percent-change reading."""
+
+    name: BridgeName
+    value_a: float
+    value_b: float
+    log_change: float
+    ci_low: float
+    ci_high: float
+    pct_change: float
+    pct_ci_low: float
+    pct_ci_high: float
+    share_of_total: float | None
+
+
+@dataclass(frozen=True)
+class RevenueBridge:
+    """log(revenue_b / revenue_a) split into days x traffic/day x conversion x AOV.
+
+    The component log changes add up to `total_log_change` exactly, in the point estimate and in
+    every bootstrap replicate. `days` has a zero-width interval: the calendar is not sampled.
+    """
+
+    revenue_a: float
+    revenue_b: float
+    total_log_change: float
+    total_ci_low: float
+    total_ci_high: float
+    total_pct_change: float
+    components: tuple[BridgeComponent, ...]
+    n_boot: int
+    alpha: float
+    seed: int
+
+
+def _bridge_logs(sessions: np.ndarray, orders: np.ndarray, revenue: np.ndarray, days: int):
+    """Log factors per row of daily-sum arrays (axis -1 sums days): traffic, conversion, AOV."""
+    s, o, r = sessions.sum(-1), orders.sum(-1), revenue.sum(-1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.log(s / days), np.log(o / s), np.log(r / o)
+
+
+def revenue_bridge(
+    sessions_a: Any,
+    orders_a: Any,
+    revenue_a: Any,
+    sessions_b: Any,
+    orders_b: Any,
+    revenue_b: Any,
+    *,
+    n_boot: int = 2000,
+    alpha: float = 0.05,
+    seed: int = SEED,
+) -> RevenueBridge:
+    """Log decomposition of a revenue change, with day-bootstrap percentile intervals.
+
+    Revenue = days x (sessions/day) x (orders/sessions) x (revenue/orders), so
+    dlog Revenue = dlog days + dlog traffic/day + dlog conversion + dlog AOV exactly. Inputs are
+    daily totals (one entry per day, per period). Days are resampled with replacement within
+    each period, keeping each day's sessions, orders and revenue together, so the components'
+    correlation is preserved and the identity holds in every replicate. Resampling days treats
+    them as independent (no weekday stratification or autocorrelation).
+    """
+    _check_boot(n_boot, alpha)
+    periods = []
+    inputs = {"a": (sessions_a, orders_a, revenue_a), "b": (sessions_b, orders_b, revenue_b)}
+    for label, arrays in inputs.items():
+        names = ("sessions", "orders", "revenue")
+        s, o, r = (to_float_array(v, f"{n}_{label}") for v, n in zip(arrays, names, strict=True))
+        if not s.size == o.size == r.size:
+            raise ValueError(f"period {label}: one sessions, orders and revenue entry per day")
+        if s.size < 2 or np.isnan(np.r_[s, o, r]).any():
+            raise InsufficientDataError(f"period {label} needs at least two complete days")
+        if (np.r_[s, o, r] < 0).any():
+            raise ValueError("daily totals must be non-negative")
+        if o.sum() <= 0 or r.sum() <= 0:
+            raise InsufficientDataError(f"period {label} has no orders or no revenue")
+        periods.append((s, o, r))
+    (sa, oa, ra), (sb, ob, rb) = periods
+    da, db = sa.size, sb.size
+    point_a, point_b = _bridge_logs(sa, oa, ra, da), _bridge_logs(sb, ob, rb, db)
+    rng = np.random.default_rng(seed)
+    ia = rng.integers(0, da, (n_boot, da))
+    ib = rng.integers(0, db, (n_boot, db))
+    boot_a = _bridge_logs(sa[ia], oa[ia], ra[ia], da)
+    boot_b = _bridge_logs(sb[ib], ob[ib], rb[ib], db)
+    log_days = math.log(db / da)
+    changes = np.vstack([np.full(n_boot, log_days)] +
+                        [boot_b[i] - boot_a[i] for i in range(3)])  # fmt: skip
+    valid = np.isfinite(changes).all(axis=0)
+    changes = changes[:, valid]
+    if changes.shape[1] < n_boot // 2:
+        raise InsufficientDataError("too few days with orders for a bootstrap")
+    point = np.r_[log_days, [point_b[i] - point_a[i] for i in range(3)]]
+    total = float(point.sum())
+    total_low, total_high = _percentile_ci(changes.sum(axis=0), alpha)
+    lows, highs = _percentile_ci(changes, alpha, axis=1)
+    lows[0] = highs[0] = log_days
+    names: tuple[BridgeName, ...] = ("days", "traffic_per_day", "conversion", "aov")
+    values_a = (da, *np.exp(point_a))
+    values_b = (db, *np.exp(point_b))
+    components = tuple(
+        BridgeComponent(
+            names[i],
+            float(values_a[i]),
+            float(values_b[i]),
+            float(point[i]),
+            float(lows[i]),
+            float(highs[i]),
+            100 * math.expm1(point[i]),
+            100 * math.expm1(lows[i]),
+            100 * math.expm1(highs[i]),
+            float(point[i] / total) if abs(total) > 1e-12 else None,
+        )  # fmt: skip
+        for i in range(4)
+    )
+    return RevenueBridge(
+        float(ra.sum()), float(rb.sum()), total, float(total_low), float(total_high),
+        100 * math.expm1(total), components, int(changes.shape[1]), alpha, seed,
     )  # fmt: skip

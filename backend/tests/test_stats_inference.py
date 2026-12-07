@@ -6,17 +6,33 @@ Audit recomputations (docs/stats-audit.md) are asserted where the brief names th
 import math
 
 import numpy as np
+import pandas as pd
 import pytest
 import statsmodels.api as sm
+import statsmodels.formula.api as smf
 from scipy import optimize, stats
-from statsmodels.stats.proportion import confint_proportions_2indep
+from statsmodels.stats.power import NormalIndPower
+from statsmodels.stats.proportion import confint_proportions_2indep, power_proportions_2indep
+from statsmodels.stats.rates import test_poisson_2indep as poisson_2indep
 from statsmodels.stats.weightstats import ttost_ind
 
 from app.services import SEED, InsufficientDataError
 from app.services.inference import (
+    bca_mean,
+    bca_mean_difference,
     cluster_ratio,
     cluster_ratio_difference,
+    mde_sentence,
+    mean_mde,
+    mean_power,
+    per_day_change,
+    per_day_rate_change,
     proportion_difference,
+    proportion_mde,
+    proportion_power,
+    quantile_difference,
+    revenue_bridge,
+    sample_size,
     score_z,
     tost_means,
     tost_proportions,
@@ -259,3 +275,238 @@ def test_cluster_ratio_ci_coverage_simulation():
         covered_iid += abs(result.ratio - truth) <= half_iid
     assert 0.93 <= covered / draws <= 0.97
     assert covered_iid / draws < 0.90
+
+
+# --- 4. Bootstrap intervals ------------------------------------------------------------------
+
+
+def _money(rng, n, mu=3.0, sigma=1.0):
+    return rng.lognormal(mu, sigma, n)
+
+
+def test_bca_mean_matches_scipy():
+    x = _money(np.random.default_rng(SEED), 60)
+    ours = bca_mean(x, n_boot=40000)
+    ref = stats.bootstrap((x,), np.mean, n_resamples=40000, method="BCa",
+                          rng=np.random.default_rng(1)).confidence_interval  # fmt: skip
+    width = ref.high - ref.low
+    assert ours.estimate == pytest.approx(x.mean())
+    assert ours.ci_low == pytest.approx(ref.low, abs=0.03 * width)
+    assert ours.ci_high == pytest.approx(ref.high, abs=0.03 * width)
+    # Right skew: the BCa interval reaches further above the mean than below it.
+    assert ours.ci_high - ours.estimate > ours.estimate - ours.ci_low
+    # The jackknife acceleration in closed form: a = sum U^3 / (6 (sum U^2)^1.5), U = x - mean.
+    u = x - x.mean()
+    assert ours.acceleration == pytest.approx(np.sum(u**3) / (6 * np.sum(u**2) ** 1.5), rel=1e-9)
+
+
+def test_bca_mean_difference_matches_scipy_and_its_p_value():
+    rng = np.random.default_rng(SEED + 3)
+    a, b = _money(rng, 60), _money(rng, 80, mu=3.3)
+    ours = bca_mean_difference(a, b, n_boot=40000)
+    ref = stats.bootstrap(
+        (b, a), lambda y, x, axis: y.mean(axis) - x.mean(axis), n_resamples=40000,
+        method="BCa", rng=np.random.default_rng(1),
+    ).confidence_interval  # fmt: skip
+    width = ref.high - ref.low
+    assert ours.estimate == pytest.approx(b.mean() - a.mean())
+    assert ours.ci_low == pytest.approx(ref.low, abs=0.03 * width)
+    assert ours.ci_high == pytest.approx(ref.high, abs=0.03 * width)
+    # The p-value is the alpha at which the BCa interval's edge reaches 0.
+    edge = bca_mean_difference(a, b, n_boot=40000, alpha=ours.p_value)
+    assert min(abs(edge.ci_low), abs(edge.ci_high)) == pytest.approx(0, abs=0.01 * width)
+    # Same seed, same answer.
+    assert bca_mean_difference(a, b, n_boot=40000) == ours
+
+
+def test_bca_p_value_floor_and_validation():
+    rng = np.random.default_rng(SEED)
+    far = bca_mean_difference(rng.normal(0, 1, 50), rng.normal(10, 1, 50), n_boot=500)
+    assert far.p_value == far.p_floor == 1 / 500
+    with pytest.raises(InsufficientDataError):
+        bca_mean([1.0, 2.0])
+    with pytest.raises(ValueError):
+        bca_mean([1.0, 2.0, 3.0], n_boot=10)
+
+
+def test_bca_mean_ci_coverage_simulation():
+    """95% BCa intervals for a log-normal(0, 0.5) mean, n = 100, cover exp(0.125) 93-97%."""
+    rng = np.random.default_rng(SEED)
+    truth = math.exp(0.5**2 / 2)
+    covered = 0
+    for _ in range(1000):
+        x = rng.lognormal(0, 0.5, 100)
+        result = bca_mean(x, n_boot=999, seed=int(rng.integers(2**31)))
+        covered += result.ci_low <= truth <= result.ci_high
+    assert 0.93 <= covered / 1000 <= 0.97
+
+
+def test_quantile_difference_matches_scipy_percentile():
+    rng = np.random.default_rng(SEED + 4)
+    a, b = _money(rng, 120), _money(rng, 150, mu=3.2)
+    ours = quantile_difference(a, b, n_boot=20000)
+    ref = stats.bootstrap(
+        (b, a), lambda y, x, axis: np.median(y, axis) - np.median(x, axis), n_resamples=20000,
+        method="percentile", rng=np.random.default_rng(1),
+    ).confidence_interval  # fmt: skip
+    width = ref.high - ref.low
+    assert ours.estimate == pytest.approx(np.median(b) - np.median(a))
+    assert ours.ci_low == pytest.approx(ref.low, abs=0.04 * width)
+    assert ours.ci_high == pytest.approx(ref.high, abs=0.04 * width)
+    assert (ours.p_value < 0.05) == (ours.ci_low > 0 or ours.ci_high < 0)
+    p90 = quantile_difference(a, b, 0.9, n_boot=500)
+    assert p90.estimate == pytest.approx(np.quantile(b, 0.9) - np.quantile(a, 0.9))
+
+
+# --- 5. Power ---------------------------------------------------------------------------------
+
+
+def test_proportion_mde_audit_number():
+    # Audit: at a 12.99% baseline, a monthly comparison (4,620 vs 4,480) detects about 1.9 pp.
+    result = proportion_mde(600 / 4620, 4620, 4480)
+    assert result.mde_decrease == pytest.approx(1.91, abs=0.01)
+    assert result.mde_increase == pytest.approx(2.04, abs=0.01)
+    assert result.mde == result.mde_increase
+    assert result.relative_pct == pytest.approx(100 * result.mde / 12.987, rel=1e-3)
+    for effect in (result.mde_increase, -result.mde_decrease):
+        # statsmodels: p1 = prop2 + diff in the group of size nobs1.
+        ref = power_proportions_2indep(effect / 100, 600 / 4620, 4480, ratio=4620 / 4480)
+        assert ref.power == pytest.approx(0.8, abs=1e-8)
+    sentence = mde_sentence(result, comparison="a monthly comparison")
+    assert "2.04 pp (15.7%)" in sentence and "80% of the time" in sentence
+
+
+def test_proportion_power_and_sample_size_match_statsmodels():
+    power = proportion_power(0.13, 1.0, 9000, 9000)
+    ref = power_proportions_2indep(0.01, 0.13, 9000, ratio=1.0).power
+    assert power == pytest.approx(ref, rel=1e-10)
+    n = sample_size(lambda m: proportion_power(0.13, 1.0, m, m))
+    assert power_proportions_2indep(0.01, 0.13, n, ratio=1.0).power >= 0.8
+    assert power_proportions_2indep(0.01, 0.13, n - 1, ratio=1.0).power < 0.8
+
+
+def test_mean_power_mde_and_sample_size_match_statsmodels():
+    sd = 40.0
+    engine = NormalIndPower()
+    assert mean_power(5.0, sd, 300, 450) == pytest.approx(
+        engine.power(5.0 / sd, 300, 0.05, ratio=1.5), rel=1e-10
+    )
+    mde = mean_mde(sd, 300, 450, baseline=80.0)
+    d = engine.solve_power(nobs1=300, alpha=0.05, power=0.8, ratio=1.5)
+    assert mde.mde == pytest.approx(d * sd, rel=1e-6)
+    assert mde.relative_pct == pytest.approx(100 * d * sd / 80.0, rel=1e-6)
+    n = sample_size(lambda m: mean_power(5.0, sd, m, m))
+    assert n == math.ceil(engine.solve_power(5.0 / sd, alpha=0.05, power=0.8, ratio=1.0))
+    assert "$" in mde_sentence(mde, unit="usd")
+
+
+# --- 6. Per-day normalization -----------------------------------------------------------------
+
+
+def test_per_day_rate_change_audit_sessions():
+    # Audit: sessions per day 4,620/31 vs 4,480/30: -3.0% total, +0.2% per day, z ~ 0.10.
+    result = per_day_rate_change(4620, 31, 4480, 30)
+    ref = poisson_2indep(4480, 30, 4620, 31, method="wald", compare="diff")
+    assert result.statistic == pytest.approx(ref.statistic, rel=1e-10)
+    assert result.p_value == pytest.approx(ref.pvalue, rel=1e-10)
+    assert result.statistic == pytest.approx(0.10, abs=0.01)
+    assert result.p_value == pytest.approx(0.92, abs=0.01)
+    assert result.total_change_pct == pytest.approx(-3.03, abs=0.01)
+    assert result.relative_pct == pytest.approx(0.20, abs=0.01)
+
+
+def _oct_nov(weekend_lift=60.0, change=0.0, noise=0.0, seed=SEED):
+    """Daily sessions for Oct and Nov 2026 with a weekend bump (weekend days: Oct 9, Nov 9)."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for start, end, shift in (
+        ("2026-10-01", "2026-10-31", 0.0),
+        ("2026-11-01", "2026-11-30", change),
+    ):
+        dates = pd.date_range(start, end)
+        level = (
+            150 + shift + weekend_lift * (dates.day_of_week >= 5) + rng.normal(0, noise, dates.size)
+        )
+        out += [level, dates]
+    return out
+
+
+def test_per_day_change_weekday_adjustment_removes_calendar_artifact():
+    a, da, b, db = _oct_nov()
+    naive = per_day_change(a, b)
+    adjusted = per_day_change(a, b, dates_a=da, dates_b=db)
+    # Oct has 9 weekend days of 31, Nov 9 of 30: the raw per-day means differ, the process doesn't.
+    assert naive.diff_per_day == pytest.approx(60 * (9 / 30 - 9 / 31))
+    assert adjusted.dow_adjusted and adjusted.diff_per_day == pytest.approx(0, abs=1e-9)
+
+
+def test_per_day_change_matches_statsmodels_ols_and_scipy_welch():
+    a, da, b, db = _oct_nov(change=6.0, noise=12.0)
+    adjusted = per_day_change(a, b, dates_a=da, dates_b=db)
+    frame = pd.DataFrame({"y": np.r_[a, b], "nov": np.r_[np.zeros(31), np.ones(30)],
+                          "dow": np.r_[da.day_of_week, db.day_of_week]})  # fmt: skip
+    fit = smf.ols("y ~ nov + C(dow)", frame).fit()
+    assert adjusted.diff_per_day == pytest.approx(fit.params["nov"], rel=1e-10)
+    assert adjusted.se == pytest.approx(fit.bse["nov"], rel=1e-10)
+    assert adjusted.p_value == pytest.approx(fit.pvalues["nov"], rel=1e-8)
+    low, high = fit.conf_int().loc["nov"]
+    assert (adjusted.ci_low, adjusted.ci_high) == pytest.approx((low, high), rel=1e-10)
+    # Baseline: Oct's level at equal weekday weights.
+    base = fit.params["Intercept"] + sum(fit.params.get(f"C(dow)[T.{d}]", 0) for d in range(7)) / 7
+    assert adjusted.per_day_a == pytest.approx(base)
+    assert adjusted.relative_pct == pytest.approx(100 * fit.params["nov"] / base)
+    welch = per_day_change(a, b)
+    ref = stats.ttest_ind(b, a, equal_var=False)
+    assert welch.p_value == pytest.approx(ref.pvalue, rel=1e-10)
+    ci = ref.confidence_interval()
+    assert (welch.ci_low, welch.ci_high) == pytest.approx((ci.low, ci.high), rel=1e-10)
+    with pytest.raises(ValueError):
+        per_day_change([1.0, np.nan, 3.0], [1.0, 2.0])
+
+
+# --- 7. Revenue bridge ------------------------------------------------------------------------
+
+
+def _daily_funnel(rng, days, traffic=150.0, conversion=0.13, aov=80.0):
+    sessions = rng.poisson(traffic, days).astype(float)
+    orders = rng.binomial(sessions.astype(int), conversion).astype(float)
+    revenue = np.array([rng.lognormal(math.log(aov) - 0.32, 0.8, int(k)).sum() for k in orders])
+    return sessions, orders, revenue
+
+
+def test_revenue_bridge_components_sum_to_total():
+    rng = np.random.default_rng(SEED)
+    a = _daily_funnel(rng, 31)
+    b = _daily_funnel(rng, 30, conversion=0.12, aov=85.0)
+    bridge = revenue_bridge(*a, *b, n_boot=2000)
+    logs = {c.name: c.log_change for c in bridge.components}
+    assert sum(logs.values()) == pytest.approx(bridge.total_log_change, abs=1e-12)
+    assert bridge.total_log_change == pytest.approx(math.log(b[2].sum() / a[2].sum()))
+    assert logs["days"] == pytest.approx(math.log(30 / 31))
+    assert logs["traffic_per_day"] == pytest.approx(math.log((b[0].sum() / 30) / (a[0].sum() / 31)))
+    assert logs["conversion"] == pytest.approx(
+        math.log((b[1].sum() / b[0].sum()) / (a[1].sum() / a[0].sum()))
+    )
+    assert logs["aov"] == pytest.approx(
+        math.log((b[2].sum() / b[1].sum()) / (a[2].sum() / a[1].sum()))
+    )
+    days = bridge.components[0]
+    assert days.ci_low == days.ci_high == days.log_change
+    assert sum(c.share_of_total for c in bridge.components) == pytest.approx(1.0)
+    for c in bridge.components[1:]:
+        assert c.ci_low < c.log_change < c.ci_high
+
+
+def test_revenue_bridge_conversion_interval_matches_day_clustered_delta_method():
+    """Delta method per period: Var(log O/S) ~ sum_d (o_d - R s_d)^2 / O^2 over days."""
+    rng = np.random.default_rng(SEED + 5)
+    a, b = _daily_funnel(rng, 31), _daily_funnel(rng, 30)
+    bridge = revenue_bridge(*a, *b, n_boot=8000)
+
+    def var_log_conversion(sessions, orders):
+        rate = orders.sum() / sessions.sum()
+        return np.sum((orders - rate * sessions) ** 2) / orders.sum() ** 2
+
+    se = math.sqrt(var_log_conversion(a[0], a[1]) + var_log_conversion(b[0], b[1]))
+    conversion = bridge.components[2]
+    assert (conversion.ci_high - conversion.ci_low) / (2 * 1.96) == pytest.approx(se, rel=0.1)
