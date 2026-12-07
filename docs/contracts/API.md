@@ -273,7 +273,7 @@ These pin every shape the W5b lanes need for `docs/stats-audit.md` (§3 D1–D16
 One model for every "did it change?" answer, always about the **change**, never a level.
 | Field | Meaning |
 |---|---|
-| `state` | `clear_change` (the CI excludes 0) · `no_meaningful_change` (the CI lies strictly inside ±`threshold`; TOST) · `inconclusive` (neither) · `insufficient_data` (too little data to test; then `estimate`, `ci_*` and `p_value` may be null) |
+| `state` | `no_meaningful_change` (the CI lies strictly inside ±`threshold`; TOST) · `clear_change` (otherwise, when the CI excludes 0) · `inconclusive` (neither) · `insufficient_data` (too little data to test; then `estimate`, `ci_*` and `p_value` may be null) |
 | `estimate`, `ci_low`, `ci_high` | The change (latest minus previous, or second group minus first) and its interval, in `unit` |
 | `ci_level` | The interval's coverage, e.g. `0.95` (1 − alpha in the Stat Lab) |
 | `relative_pct` | Optional: the change relative to the previous value, in percent, so the UI shows pp and % together ("−0.69 pp (−5.6%)") |
@@ -285,7 +285,9 @@ One model for every "did it change?" answer, always about the **change**, never 
 **The state reads the reported interval** (`ci_level`, 95% by default), so equivalence is a TOST at (1 − `ci_level`) / 2
 per side: `no_meaningful_change` exactly when `tost_p` < (1 − `ci_level`) / 2 (0.025 at 95%), and `tost_p` ≥ 0.5 whenever
 |`estimate`| ≥ `threshold`. A pill never shows "Inconclusive" beside a TOST p that would call it equivalent. When the CI
-both excludes 0 and lies inside ±`threshold`, **`clear_change` wins** (a small but certain change). A 0 that sits
+both excludes 0 and lies inside ±`threshold`, **`no_meaningful_change` wins** (orchestrator, 2026-12-07: a change that is real but smaller than
+the smallest change worth acting on is not worth acting on; both audits define a real change as one that reaches the
+threshold; the UI may add "small but measurable" in the detail text). A 0 that sits
 exactly on a CI bound counts as "spans 0". The verdict logic lives in `services/inference.py` (L-STATS-CORE).
 
 ### 2. KPI strip (D1–D3, D7, D8; L-KPI)

@@ -58,8 +58,10 @@ class Verdict(ApiModel):
     """The three-state answer to "did it change?", always about the *change*, never a level."""
 
     state: VerdictState = Field(
-        description="clear_change: the CI excludes 0 · no_meaningful_change: the CI lies inside "
-        "±threshold (TOST) · inconclusive: neither · insufficient_data: too little data to test"
+        description="no_meaningful_change: the CI lies inside ±threshold (TOST; wins even when "
+        "the CI "
+        "excludes 0) · clear_change: otherwise, the CI excludes 0 · inconclusive: neither · "
+        "insufficient_data: too little data to test"
     )
     estimate: float | None = Field(description="The change (latest minus previous), in `unit`")
     ci_low: float | None = Field(description="CI of the change, in `unit`")

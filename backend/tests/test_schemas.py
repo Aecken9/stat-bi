@@ -692,10 +692,10 @@ def test_every_example_verdict_follows_the_three_state_rule():
             -verdict.threshold < verdict.ci_low and verdict.ci_high < verdict.threshold
         )
         expected = (
-            "clear_change"
-            if excludes_zero
-            else "no_meaningful_change"
+            "no_meaningful_change"
             if inside
+            else "clear_change"
+            if excludes_zero
             else "inconclusive"
         )
         assert verdict.state == expected, payload
