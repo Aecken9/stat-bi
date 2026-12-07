@@ -31,3 +31,7 @@ percentile column or view in `sql/02_semantic_views.sql` (new columns only, neve
 
 ## Out of scope
 Event Impact (difference-in-differences) studio (W6 L-DID). The annotation on the dashboard trend card (L-LENS-CARDS).
+
+## Orchestrator decisions (from L-STATS-CORE, 2026-12-07)
+- When the block-bootstrap CUSUM returns `few_blocks` (short, persistent series, about 90 days), show a caveat that the p-value
+  is optimistic (false-alarm rate 13–16% instead of 5%) and don't call the change clear on that test alone.

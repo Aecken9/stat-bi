@@ -39,3 +39,9 @@ router calls `compare_two_groups`: keep its signature and behaviour for existing
 
 ## Out of scope
 SRM, CUPED and sequential tests (later). Session multiplicity budget (W6).
+
+## Orchestrator decisions (from L-STATS-CORE, 2026-12-07)
+- **MDE:** show the **two-sided** MDE at 80% power, matching the two-sided test (2.04 pp, about 15.7%, for Oct vs Nov). The
+  audits' 1.91 pp is the one-direction figure: don't show it.
+- Don't use statsmodels 0.15 `score_test_proportions_2indep` with a non-zero null, or `medcouple` with ties, as test
+  references (known bugs). Use the toolkit.

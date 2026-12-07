@@ -33,3 +33,6 @@ and the distribution and AOV cases in API tests, `frontend/src/components/StatLa
 
 ## Out of scope
 Shift-function plot (optional, later).
+
+## Orchestrator decisions (from L-STATS-CORE, 2026-12-07)
+- Use the toolkit's medcouple; statsmodels 0.15 `medcouple` is wrong with ties.

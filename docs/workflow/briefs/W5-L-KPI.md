@@ -42,3 +42,7 @@ KPI and bridge fixtures.
 
 ## Out of scope
 Expected-range bands on trend charts (W6 L-VIZ). The trend, channel, campaign and AOV cards (other lanes).
+
+## Orchestrator decisions (from L-STATS-CORE, 2026-12-07)
+- **Per-day basis:** the headline and the verdict use pin 2's raw per-day ratio (total ÷ calendar days), so the numbers on
+  screen match the test. The toolkit's weekday-adjusted estimate goes in Statistical Details. No CCR.
