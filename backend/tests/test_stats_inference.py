@@ -49,6 +49,7 @@ from app.services.inference import (
     score_z,
     sign_test,
     tost_means,
+    tost_normal,
     tost_proportions,
     verdict,
 )
@@ -517,8 +518,21 @@ def test_per_day_change_matches_statsmodels_ols_and_scipy_welch():
     assert (adjusted.ci_low, adjusted.ci_high) == pytest.approx((low, high), rel=1e-10)
     # Baseline: Oct's level at equal weekday weights.
     base = fit.params["Intercept"] + sum(fit.params.get(f"C(dow)[T.{d}]", 0) for d in range(7)) / 7
-    assert adjusted.per_day_a == pytest.approx(base)
+    assert adjusted.level_a == pytest.approx(base)
     assert adjusted.relative_pct == pytest.approx(100 * fit.params["nov"] / base)
+    # Pin 2's flow estimate stays available: total / calendar days, and their ratio.
+    assert adjusted.per_day_a == pytest.approx(a.sum() / 31)
+    assert adjusted.raw_relative_pct == pytest.approx(100 * ((b.sum() / 30) / (a.sum() / 31) - 1))
+    # TOST on the relative change matches its interval: inside +/-5% <=> tost p < alpha/2.
+    rel = adjusted.relative_pct
+    ci_level_q = stats.t.isf(0.025, adjusted.df)
+    assert adjusted.relative_ci_high_pct == pytest.approx(
+        rel + ci_level_q * adjusted.relative_se_pct
+    )
+    test = tost_normal(rel, adjusted.relative_se_pct, 5.0, df=adjusted.df, alpha=0.025)
+    assert (test.ci_low, test.ci_high) == pytest.approx(
+        (adjusted.relative_ci_low_pct, adjusted.relative_ci_high_pct)
+    )
     welch = per_day_change(a, b)
     ref = stats.ttest_ind(b, a, equal_var=False)
     assert welch.p_value == pytest.approx(ref.pvalue, rel=1e-10)
@@ -940,3 +954,33 @@ def test_hierarchical_scales_to_hundreds_of_campaigns():
     k, n, channels = _campaigns(rng, per_channel=50)
     result = hierarchical_shrinkage(k, n, channels, n_draws=500)
     assert len(result.units) == 200 and result.tau_ci_low < result.tau < result.tau_ci_high
+
+
+def test_tost_normal_by_hand():
+    # d = 0.8, se = 0.5, delta = 2: p_L = P(Z > 5.6), p_U = P(Z < -2.4).
+    result = tost_normal(0.8, 0.5, 2.0)
+    assert result.p_lower == pytest.approx(stats.norm.sf(5.6))
+    assert result.p_upper == pytest.approx(stats.norm.cdf(-2.4))
+    t = tost_normal(0.8, 0.5, 2.0, df=12)
+    assert t.p_value == pytest.approx(stats.t.cdf(-2.4, 12))
+
+
+def test_bootstrap_tost_matches_its_interval():
+    """For BCa and percentile intervals: 95% interval inside +/-delta <=> tost_p < 0.025."""
+    rng = np.random.default_rng(SEED + 10)
+    agree, inside_mean, inside_median = 0, 0, 0
+    for i in range(60):
+        a = _money(rng, 80)
+        b = _money(rng, 90, mu=3.0 + rng.normal(0, 0.15))
+        bca = bca_mean_difference(a, b, threshold=15.0, n_boot=2000, seed=i)
+        inside = -15.0 < bca.ci_low and bca.ci_high < 15.0
+        inside_mean += inside
+        agree += inside == (bca.tost_p < 0.025)
+        med = quantile_difference(a, b, threshold=9.0, n_boot=2000, seed=i)
+        inside = -9.0 < med.ci_low and med.ci_high < 9.0
+        inside_median += inside
+        agree += inside == (med.tost_p < 0.025)
+    assert inside_mean >= 10 and inside_median >= 10  # both outcomes occur: not vacuous
+    assert agree >= 118  # Monte Carlo quantile interpolation may flip a knife-edge case
+    plain = bca_mean_difference(a, b, n_boot=200)
+    assert plain.tost_p is None and plain.threshold is None

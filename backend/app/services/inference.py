@@ -105,6 +105,9 @@ def verdict(
     estimate's units and must be positive; with None there is no equivalence test and the state
     is never no meaningful change.
 
+    There is no `insufficient_data` state here: callers map InsufficientDataError (or too few
+    rows to test) to it themselves.
+
     The interval decides; the p-values are cross-checks. A `ci_level` interval inside
     +/- threshold is TOST at (1 - ci_level) / 2 per side (Schuirmann 1987), so pass that as
     `alpha` to `tost_means` / `tost_proportions` (0.025 for a 95% interval).
@@ -198,6 +201,37 @@ def tost_means(a: Any, b: Any, threshold: float, *, alpha: float = 0.05) -> Tost
     )  # fmt: skip
 
 
+def tost_normal(
+    estimate: float,
+    se: float,
+    threshold: float,
+    *,
+    df: float | None = None,
+    alpha: float = 0.05,
+) -> TostResult:
+    """TOST for any estimate whose interval is estimate +/- q * se (Wald, or t with `df`).
+
+    p_L = P(T > (d + delta)/se), p_U = P(T < (d - delta)/se), with T normal or t_df; the matching
+    interval is the 1 - 2*alpha one. Use it with the interval it matches: `per_day_change`
+    (`diff_per_day`/`se`, or `relative_pct`/`relative_se_pct`, with its `df`),
+    `per_day_rate_change`, `cluster_ratio_difference`.
+    """
+    _check_alpha(alpha)
+    if not threshold > 0:
+        raise ValueError("threshold must be positive")
+    if not (math.isfinite(estimate) and math.isfinite(se) and se > 0):
+        raise ValueError("estimate must be finite and se positive")
+    dist = stats.norm if df is None else stats.t(df)
+    p_lower = float(dist.sf((estimate + threshold) / se))
+    p_upper = float(dist.cdf((estimate - threshold) / se))
+    half = float(dist.isf(alpha)) * se
+    p_value = max(p_lower, p_upper)
+    return TostResult(
+        estimate, threshold, se, p_lower, p_upper, p_value, df, estimate - half, estimate + half,
+        alpha, p_value < alpha, "TOST on a normal (or t) interval",
+    )  # fmt: skip
+
+
 def _restricted_mle(p1: float, n1: int, p2: float, n2: int, delta: float) -> tuple[float, float]:
     """MLE of (p1, p2) under p1 - p2 = delta (Farrington & Manning 1990, closed-form cubic root)."""
     if delta == 0:
@@ -216,7 +250,9 @@ def _restricted_mle(p1: float, n1: int, p2: float, n2: int, delta: float) -> tup
     return r1, r2
 
 
-def score_z(successes_a: int, trials_a: int, successes_b: int, trials_b: int, delta: float = 0.0):
+def score_z(
+    successes_a: int, trials_a: int, successes_b: int, trials_b: int, delta: float = 0.0
+) -> float:
     """Farrington-Manning score statistic for H0: p_b - p_a = delta (fractions).
 
     z = (p^_b - p^_a - delta) / sqrt(p~_b(1 - p~_b)/n_b + p~_a(1 - p~_a)/n_a), with p~ the MLEs
@@ -564,7 +600,10 @@ class BootstrapInterval:
     the achieved significance level of the same interval (Efron & Tibshirani 1993, §15.4): the
     largest alpha whose interval still covers 0, so `p_value < alpha` exactly when the interval
     excludes 0, up to Monte Carlo quantile interpolation. It cannot go below `p_floor`.
-    `bias_z0` and `acceleration` are the BCa constants (None for percentile intervals).
+    `bias_z0` and `acceleration` are the BCa constants (None for percentile intervals). With a
+    `threshold`, `tost_p` is the TOST p of the same interval inverted at +/- threshold, so
+    `tost_p < alpha/2` exactly when the 1 - alpha interval lies inside +/- threshold (API.md
+    Wave 5 pin 1), again up to quantile interpolation and floored at `p_floor`.
     """
 
     estimate: float
@@ -579,6 +618,8 @@ class BootstrapInterval:
     p_floor: float
     alpha: float
     seed: int
+    threshold: float | None = None
+    tost_p: float | None = None
 
 
 def _resampled(
@@ -612,27 +653,63 @@ def _bca_constants(theta: float, boot: np.ndarray, influence: np.ndarray) -> tup
 def _bca_level(z0: float, accel: float, z: float) -> float:
     """Adjusted percentile Phi(z0 + (z0 + z) / (1 - a (z0 + z)))."""
     shifted = z0 + z
+    if 1 - accel * shifted <= 0:  # past the pole of the BCa map: the extreme replicate
+        return 1.0 if z > 0 else 0.0
     return float(stats.norm.cdf(z0 + shifted / (1 - accel * shifted)))
 
 
+def _below(boot: np.ndarray, value: float) -> float:
+    """F*(value): share of replicates below `value`, ties counted half."""
+    return float((np.sum(boot < value) + 0.5 * np.sum(boot == value)) / boot.size)
+
+
+def _bca_tail(boot: np.ndarray, z0: float, accel: float, value: float) -> float:
+    """One-sided p for H1: theta > value, inverting the BCa lower bound (Efron & Tibshirani §15.4).
+
+    The bound reaches `value` at the level q = F*(value); solving Phi^-1(q) = z0 +
+    (z0 + z)/(1 - a(z0 + z)) gives z0 + z = w / (1 + a w), w = Phi^-1(q) - z0, and p = Phi(z).
+    """
+    q = min(max(_below(boot, value), 0.5 / boot.size), 1 - 0.5 / boot.size)
+    w = float(stats.norm.ppf(q)) - z0
+    if 1 + accel * w <= 0:
+        return 0.0 if w < 0 else 1.0
+    return float(stats.norm.cdf(w / (1 + accel * w) - z0))
+
+
+def _two_sided_and_tost(
+    tail: Callable[[float], float], floor: float, threshold: float | None
+) -> tuple[float, float | None]:
+    """p = 2 min(G(0), 1 - G(0)) and TOST p = max(G(-delta), 1 - G(delta)), both floored."""
+    g0 = tail(0.0)
+    p_value = max(floor, min(1.0, 2 * min(g0, 1 - g0)))
+    if threshold is None:
+        return p_value, None
+    if not threshold > 0:
+        raise ValueError("threshold must be positive")
+    return p_value, max(floor, tail(-threshold), 1 - tail(threshold))
+
+
 def _bca_interval(
-    theta: float, boot: np.ndarray, influence: np.ndarray, alpha: float, seed: int, null: bool
+    theta: float,
+    boot: np.ndarray,
+    influence: np.ndarray,
+    alpha: float,
+    seed: int,
+    null: bool,
+    threshold: float | None = None,
 ) -> BootstrapInterval:
     z0, accel = _bca_constants(theta, boot, influence)
     z = _z(alpha)
     low, high = np.quantile(boot, [_bca_level(z0, accel, -z), _bca_level(z0, accel, z)])
-    p_value = None
+    p_value = tost_p = None
     floor = 1 / boot.size
     if null:
-        # Invert the BCa map: the level q0 = F*(0) corresponds to z with z0 + z = w / (1 + a w),
-        # w = Phi^-1(q0) - z0; the interval's edge reaches 0 at alpha = 2 min(Phi(z), 1 - Phi(z)).
-        q0 = (np.sum(boot < 0) + 0.5 * np.sum(boot == 0)) / boot.size
-        w = float(stats.norm.ppf(min(max(q0, 0.5 / boot.size), 1 - 0.5 / boot.size))) - z0
-        edge = w / (1 + accel * w) - z0 if 1 + accel * w > 0 else math.inf
-        p_value = max(floor, min(1.0, 2 * float(stats.norm.sf(abs(edge)))))
+        p_value, tost_p = _two_sided_and_tost(
+            lambda v: _bca_tail(boot, z0, accel, v), floor, threshold
+        )
     return BootstrapInterval(
         theta, float(low), float(high), float(boot.std(ddof=1)), "bca", boot.size, z0, accel,
-        p_value, floor, alpha, seed,
+        p_value, floor, alpha, seed, threshold, tost_p,
     )  # fmt: skip
 
 
@@ -660,10 +737,17 @@ def bca_mean(
 
 
 def bca_mean_difference(
-    a: Any, b: Any, *, n_boot: int = N_BOOT, alpha: float = 0.05, seed: int = SEED
+    a: Any,
+    b: Any,
+    *,
+    threshold: float | None = None,
+    n_boot: int = N_BOOT,
+    alpha: float = 0.05,
+    seed: int = SEED,
 ) -> BootstrapInterval:
-    """BCa interval and matching p-value for mean(b) - mean(a), resampling each group.
+    """BCa interval and matching p-value (and TOST p with a `threshold`) for mean(b) - mean(a).
 
+    Each group is resampled separately.
     The acceleration pools the jackknife influence values of both samples: deleting a_i gives
     mean(b) - (sum a - a_i)/(n_a - 1), deleting b_j gives (sum b - b_j)/(n_b - 1) - mean(a).
     """
@@ -678,7 +762,7 @@ def bca_mean_difference(
         (jack_b.mean() - jack_b) * (y.size - 1) / y.size,
     ]
     theta = float(y.mean() - x.mean())
-    return _bca_interval(theta, boot, influence, alpha, seed, null=True)
+    return _bca_interval(theta, boot, influence, alpha, seed, null=True, threshold=threshold)
 
 
 def quantile_difference(
@@ -686,6 +770,7 @@ def quantile_difference(
     b: Any,
     q: float = 0.5,
     *,
+    threshold: float | None = None,
     n_boot: int = N_BOOT,
     alpha: float = 0.05,
     seed: int = SEED,
@@ -693,8 +778,9 @@ def quantile_difference(
     """Quantile(b, q) - quantile(a, q) (the median by default) with a percentile bootstrap.
 
     Percentile rather than BCa: the jackknife is unreliable for quantiles (Efron & Tibshirani
-    1993, §11.6). p = 2 min(F*(0), 1 - F*(0)), floored at 1/n_boot. Quantiles use numpy's
-    default (linear) definition.
+    1993, §11.6). The percentile lower bound reaches v at one-sided level F*(v), so
+    p = 2 min(F*(0), 1 - F*(0)) and, with a `threshold`, TOST p = max(F*(-d), 1 - F*(d)), floored
+    at 1/n_boot. Quantiles use numpy's default (linear) definition.
     """
     _check_boot(n_boot, alpha)
     if not 0 < q < 1:
@@ -707,13 +793,12 @@ def quantile_difference(
 
     boot = _resampled(y, n_boot, rng, reduce) - _resampled(x, n_boot, rng, reduce)
     low, high = _percentile_ci(boot, alpha)
-    below = (np.sum(boot < 0) + 0.5 * np.sum(boot == 0)) / n_boot
     floor = 1 / n_boot
-    p_value = max(floor, min(1.0, 2 * float(min(below, 1 - below))))
+    p_value, tost_p = _two_sided_and_tost(lambda v: _below(boot, v), floor, threshold)
     theta = float(np.quantile(y, q) - np.quantile(x, q))
     return BootstrapInterval(
         theta, float(low), float(high), float(boot.std(ddof=1)), "percentile", n_boot, None,
-        None, p_value, floor, alpha, seed,
+        None, p_value, floor, alpha, seed, threshold, tost_p,
     )  # fmt: skip
 
 
@@ -854,6 +939,8 @@ def mean_mde(
     """Smallest difference in means detected with `power` (root of `mean_power`)."""
     _check_power(alpha, power)
     sd_b = sd_a if sd_b is None else sd_b
+    if sd_a <= 0 or sd_b <= 0 or n_a <= 0 or n_b <= 0:
+        raise ValueError("standard deviations and group sizes must be positive")
     se = math.sqrt(sd_a**2 / n_a + sd_b**2 / n_b)
 
     def gap(e: float) -> float:
@@ -914,9 +1001,13 @@ def mde_sentence(
 class PerDayChange:
     """Change in the per-day level of a flow metric (sessions, orders, revenue), b - a.
 
-    `total_change_pct` is the census change in the totals (no interval: every day was observed);
-    the interval is on the per-day difference, the basis of the comparison (stats-audit D2).
-    `relative_*` are percent changes of the per-day level, delta method.
+    `per_day_a`/`per_day_b` are always total / calendar days, and `raw_relative_pct` =
+    100 (per_day_b / per_day_a - 1) is API.md Wave 5 pin 2's flow estimate. The tested estimand
+    is `diff_per_day` = level_b - level_a: the plain per-day means, or with weekday adjustment
+    the weekday-balanced levels, which can differ from the raw ratio (a different estimand: say
+    which one a verdict uses). `relative_pct` = 100 diff / level_a with a delta-method interval
+    and standard error `relative_se_pct` (for `tost_normal`). `total_change_pct` is the census
+    change in the totals (no interval: every day was observed).
     """
 
     method: str
@@ -926,6 +1017,9 @@ class PerDayChange:
     total_b: float
     per_day_a: float
     per_day_b: float
+    raw_relative_pct: float | None
+    level_a: float
+    level_b: float
     diff_per_day: float
     se: float
     ci_low: float
@@ -936,19 +1030,26 @@ class PerDayChange:
     relative_pct: float | None
     relative_ci_low_pct: float | None
     relative_ci_high_pct: float | None
+    relative_se_pct: float | None
     total_change_pct: float | None
     dow_adjusted: bool
     alpha: float
 
 
 def _relative(diff: float, base: float, var_diff: float, var_base: float, cov: float, q: float):
-    """100 * diff / base with a delta-method interval for the ratio (base > 0), else Nones."""
+    """100 * diff / base with a delta-method interval and SE (base > 0), else Nones.
+
+    Var(D/B) ~ (Var D - 2 (D/B) Cov(D, B) + (D/B)^2 Var B) / B^2.
+    """
     if base <= 0:
-        return None, None, None
+        return None, None, None, None
     ratio = diff / base
-    var = (var_diff - 2 * ratio * cov + ratio**2 * var_base) / base**2
-    half = q * math.sqrt(max(var, 0.0))
-    return 100 * ratio, 100 * (ratio - half), 100 * (ratio + half)
+    se = math.sqrt(max((var_diff - 2 * ratio * cov + ratio**2 * var_base) / base**2, 0.0))
+    return 100 * ratio, 100 * (ratio - q * se), 100 * (ratio + q * se), 100 * se
+
+
+def _raw_relative(total_a: float, days_a: int, total_b: float, days_b: int) -> float | None:
+    return 100 * ((total_b / days_b) / (total_a / days_a) - 1) if total_a > 0 else None
 
 
 def per_day_rate_change(
@@ -974,8 +1075,9 @@ def per_day_rate_change(
     rel = _relative(diff, rate_a, var_a + var_b, var_a, -var_a, q)
     return PerDayChange(
         "Poisson rate difference (Wald)", days_a, days_b, float(total_a), float(total_b), rate_a,
-        rate_b, diff, se, diff - q * se, diff + q * se, z, None, float(2 * stats.norm.sf(abs(z))),
-        *rel, 100 * (total_b / total_a - 1) if total_a > 0 else None, False, alpha,
+        rate_b, _raw_relative(total_a, days_a, total_b, days_b), rate_a, rate_b, diff, se,
+        diff - q * se, diff + q * se, z, None, float(2 * stats.norm.sf(abs(z))), *rel,
+        100 * (total_b / total_a - 1) if total_a > 0 else None, False, alpha,
     )  # fmt: skip
 
 
@@ -1019,10 +1121,11 @@ def per_day_change(
         stat = diff / se if se > 0 else 0.0
         p_value = float(2 * stats.t.sf(abs(stat), df)) if se > 0 else 1.0
         rel = _relative(diff, float(a.mean()), se**2, var_a, -var_a, q)
+        mean_a, mean_b = float(a.mean()), float(b.mean())
         return PerDayChange(
-            "Welch t-test on daily values", a.size, b.size, total_a, total_b, float(a.mean()),
-            float(b.mean()), diff, se, diff - q * se, diff + q * se, stat, df, p_value, *rel,
-            total_pct, False, alpha,
+            "Welch t-test on daily values", a.size, b.size, total_a, total_b, mean_a, mean_b,
+            _raw_relative(total_a, a.size, total_b, b.size), mean_a, mean_b, diff, se,
+            diff - q * se, diff + q * se, stat, df, p_value, *rel, total_pct, False, alpha,
         )  # fmt: skip
     y = np.r_[a, b]
     design = np.column_stack(
@@ -1044,7 +1147,8 @@ def per_day_change(
     stat = diff / se if se > 0 else 0.0
     p_value = float(2 * stats.t.sf(abs(stat), df)) if se > 0 else 1.0
     return PerDayChange(
-        "OLS with day-of-week effects", a.size, b.size, total_a, total_b, base, base + diff,
+        "OLS with day-of-week effects", a.size, b.size, total_a, total_b, total_a / a.size,
+        total_b / b.size, _raw_relative(total_a, a.size, total_b, b.size), base, base + diff,
         diff, se, diff - q * se, diff + q * se, stat, df, p_value, *rel, total_pct, True, alpha,
     )  # fmt: skip
 
@@ -1061,9 +1165,10 @@ class BridgeComponent:
     """One factor of the revenue bridge (API.md Wave 5 pin 3 step ids).
 
     `value_*` is the factor itself (days, sessions per day, conversion and margin as fractions,
-    AOV in currency). `log_change` and its interval are on the log scale, `pct_*` read them as
-    percent changes, and `effect_usd` (with `usd_ci_*`) allocates the change in the total by the
-    log mean (LMDI): effect_usd = L(total_b, total_a) * log_change.
+    AOV in currency); pin 3's `previous`/`current` show conversion and margin in percent, so
+    multiply those two by 100. `log_change` and its interval are on the log scale, `pct_*` read
+    them as percent changes, and `effect_usd` (with `usd_ci_*`) allocates the change in the
+    total by the log mean (LMDI): effect_usd = L(total_b, total_a) * log_change.
     """
 
     name: BridgeName
@@ -1516,7 +1621,8 @@ class BlockBootstrapTest:
 
     p = (1 + #{T* >= T}) / (1 + n_resamples), so it can never be below `p_floor`; `hit_floor`
     says no resample reached the observed statistic, to be printed as "p < 0.001, 999
-    resamples" rather than as an exact value. `few_blocks` (fewer than 8 blocks per series)
+    resamples" rather than as an exact value. Pin 9's `cusum_p` maps `p_value` to `value` and
+    `hit_floor` to `floor_hit`. `few_blocks` (fewer than 8 blocks per series)
     warns that the p-value is optimistic: for an AR(1) with rho 0.9 and n = 90 (about 4 blocks)
     the 5% test rejected 13-16% of series without a change, against 5-6% at n = 365, rho 0.7.
     """
@@ -1861,8 +1967,9 @@ class HierarchicalShrinkage:
     `tau` (between campaigns within a channel) and `omega` (between channels) are standard
     deviations on the logit scale, with profile-likelihood intervals; a lower limit of 0 means
     the data are compatible with no variation at that level. None when they were supplied.
-    `tau_pp` (and its interval) is tau in percentage points at the overall rate p, by the delta
-    method: 100 * tau * p (1 - p).
+    `overall_pct` is expit(mu), the rate of a typical campaign in a typical channel (not the
+    pooled sum k / sum n). `tau_pp` (and its interval) is tau in percentage points at that rate,
+    by the delta method: 100 * tau * p (1 - p). Pin 10 maps `ci_*_pct` to `cred_*_pct`.
     """
 
     units: list[ShrunkUnit]
