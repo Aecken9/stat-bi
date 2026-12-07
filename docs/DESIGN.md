@@ -260,9 +260,12 @@ the set; none is committed yet.
 
 ### 6.3 Sequencing
 
-- **W3 (in progress)** finishes as planned (CSV, tour, E2E gate).
-- **W4:** finish the dashboard first (user, 2026-12-04): L-POLISH closes the backlog and the user explores the finished
-  dashboard. Only then does L-STATS-AUDIT (Claude) run; its output is a decision list for the user.
-- **W5:** the audit's *reframe/remove* fixes, the chosen Phase 2 upgrades (one lane each), and L-SQL-API + L-SQL-UI,
-  split like L-CSV (orchestrator pins the contract and stubs first).
-- **W6:** E2E coverage for the workbench and the new statistics, a README refresh, and a final ui-qa pass.
+- **W3** and **W4** done. The user explored the finished dashboard and delivered two statistical audits plus their own
+  review (2026-12-07). **`docs/stats-audit.md` consolidates them** and replaces the L-STATS-AUDIT lane. Its verdicts
+  (keep, reframe, remove, fix, add) and lane plan (§8) supersede the Phase 2 candidate list above where they differ.
+- **W5a foundations:** Wave 5 contract pins, the shared inference toolkit, and the plain-language explanation layer.
+- **W5b honest numbers:** KPI tiles, the four Stat Lab studios and the Lens cards corrected per the audit.
+- **W6 insight engine and SQL:** Explore mode, the What-changed brief, the Event Impact (difference-in-differences) studio, core charts with
+  cross-filtering, and the SQL Workbench (§6.1).
+- **W7 proof and hardening:** a validation harness (simulated known truths, coverage and false-positive rates in CI, a
+  Methods validation page), E2E, README, ui-qa and accessibility.

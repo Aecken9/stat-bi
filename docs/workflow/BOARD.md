@@ -18,9 +18,11 @@ From 2026-12-05 (user): lean on Gemini again (quota full): Gemini reviews and fi
 | W1 Core | L-TRAPTEST (C, short) → L-DATA (G) · L-STATS (C) · L-FE-SHELL (G) | `test_traps.py` green; stats unit tests green; dashboard renders from mocks |
 | W2 Engine & Lens | L-API (C) · L-BIQ (G) · L-FE-LENS (G) · L-FE-LAB (G) | every endpoint live; UI switched from mocks to the real API |
 | W3 Experience | L-CSV-API (C) · L-CSV-UI (C, was G) · L-TOUR (C, was G) · L-STATS-CP (C) · L-DOCS (G) → L-E2E (C) | Playwright E2E green on the guided tour + CSV flow |
-| W4 Finished dashboard | L-POLISH (C/G) on the backlog · user explores the dashboard | polish backlog closed; user satisfied with the dashboard; then L-STATS-AUDIT (C) runs and its `docs/stats-audit.md` is reviewed and signed off by the user |
-| W5 Flagship stats & SQL | audit fixes · chosen stats upgrades (one lane each) · L-SQL-API (C) · L-SQL-UI | DESIGN.md §6 features live; security review of the SQL Workbench passed |
-| W6 Hardening | E2E for workbench + new stats · README refresh · ui-qa sweep · release (orchestrator) | Phase 5 checklist in DESIGN.md §5 all ticked |
+| W4 Finished dashboard | L-POLISH (C/G) on the backlog · user explores the dashboard | done: the user explored the dashboard and delivered two statistical audits plus their own review (2026-12-07); consolidated in `docs/stats-audit.md`, which replaces L-STATS-AUDIT |
+| W5a Foundations | L-CONTRACT-W5 (C) · L-STATS-CORE (C) · L-EXPLAIN (G) | Wave 5 pins merged; `services/inference.py` tested and stats-verified; glossary, Term, ConceptCard, VerdictPill and EvidenceBadge merged |
+| W5b Honest numbers | L-KPI (C) · L-LAB-TESTS (G) · L-LAB-DRIVER (C) · L-LAB-DIST (G) · L-LAB-TS (G) · L-LENS-CARDS (C) | every §3–§4 verdict in `docs/stats-audit.md` applied; stats-verifier clean; e2e green |
+| W6 Insight engine & SQL | L-VIZ · L-INSIGHTS · L-DID · L-SQL-API · L-SQL-UI | Explore mode, What-changed brief, Event Impact studio, core charts with cross-filtering and the SQL Workbench live; workbench security review passed |
+| W7 Proof & hardening | L-VALIDATE (simulation harness + Methods page) · E2E for new features · README refresh · ui-qa and accessibility sweep · release (orchestrator) | Phase 5 checklist in DESIGN.md §5 all ticked |
 
 ## Lanes
 | ID | Wave | Prov / model | Owns (may edit) | Depends on | Brief | Status |
@@ -42,6 +44,9 @@ From 2026-12-05 (user): lean on Gemini again (quota full): Gemini reviews and fi
 | L-DOCS | W3 | G / Hydrogen | `README.md`, `docs/methodology.md`, `docs/architecture.md`, `docs/img/readme-*.png` | W2 done | `briefs/W3-L-DOCS.md` | done |
 | L-E2E | W3 | C / Sonnet | `frontend/e2e/**`, `frontend/playwright.config.ts`, `frontend/package*.json` (devDep + script), `frontend/tsconfig*.json`, `frontend/eslint.config.js`, `.github/workflows/ci.yml` (e2e job), `.gitignore` | L-CSV-API, L-CSV-UI, L-TOUR | `briefs/W3-L-E2E.md` | done |
 | L-POLISH | W4 | C / Sonnet | `frontend/src/**` (types.ts by regeneration only), `backend/app/**` (`schemas.py` only for API.md Wave 4 pins), `backend/tests/**`, `frontend/e2e/**` (keep green), `README.md`, `docs/architecture.md`, `docs/img/**` | W3 done | `briefs/W4-L-POLISH.md` | done |
+| L-CONTRACT-W5 | W5a | C / Sonnet | `docs/contracts/API.md` (Wave 5 pins), `backend/app/schemas.py`, `backend/tests/test_schemas.py`, `frontend/src/mocks/**`, `frontend/src/api/types.ts` (regenerated), stub-only edits in `backend/app/routers/**` and `frontend/src/**` | W4 done | `briefs/W5-L-CONTRACT-W5.md` | in progress |
+| L-STATS-CORE | W5a | C / Sonnet | `backend/app/services/inference.py`, `backend/tests/test_stats_inference.py` | W4 done | `briefs/W5-L-STATS-CORE.md` | in progress |
+| L-EXPLAIN | W5a | G / Neon | `frontend/src/components/explain/**`, `frontend/src/explain/**`, `frontend/src/theme.ts`, additive `Term`/ⓘ wrapping in `frontend/src/{components,charts}/**`, `frontend/e2e/**` (keep green), `docs/img/w5-explain-*.png` | W4 done | `briefs/W5-L-EXPLAIN.md` | in progress |
 
 ## Contract Change Requests
 | # | Lane | File | Change | Why | Decision |
@@ -678,3 +683,11 @@ Paused at the user's request: the Gemini quota is used up. Resume order is below
   - Behaviour kept: Stat Lab results and form choices reset when the cohort changes or the tour returns, so no result is shown for another cohort; the lens toggle does not change the Stat Lab, Data view or CSV date and category cards; CSV multiple-comparisons Investigate runs one pair, and missing-values Investigate opens Distribution without addressing missingness (W3 presets); regression tables and forest plot keep model term names to match the formula and SQL; KPI interval lines abbreviate to $k and prose rounds more than cards do; the all-groups headline counts every significant group but its text names only the top one
   - Minor: the per-channel card can read "Not enough data" for a quarter pair reaching outside the data (2025-Q4 vs 2026-Q1); the options route runs one query per grouping (2.3 s on a 30 MB upload with 500 categorical columns, measured by `cross-reviewer`); the shell is not responsive below about 768 px; cancelling an upload cannot undo a started ingest; L-E2E's two Gemini NITs are untouched
   - Not owned: `docs/methodology.md` still calls the CSV upload upcoming
+
+### Audits consolidated; W5a dispatched — 2026-12-07 — orchestrator
+The user explored the dashboard and delivered two statistical audits (`Statistical Audit 1`, `Statistical Audit 2`, repo
+root) and their own review. These are consolidated in `docs/stats-audit.md`: findings D1–D16, Stat Lab §4, explanation §5,
+insights §6, and lanes §8. This replaces the L-STATS-AUDIT lane. Plan: W5a foundations (contract pins, inference
+toolkit, explanation layer) → W5b honest numbers (six feature lanes in parallel) → W6 insight engine, core charts and SQL
+Workbench → W7 validation harness and hardening. Decisions waiting for the user are in `docs/stats-audit.md` §9 (default view,
+threshold defaults, any generator change).
