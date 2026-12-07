@@ -238,6 +238,26 @@ export interface components {
             /** Note */
             note: string;
         };
+        /** Backtest */
+        Backtest: {
+            /**
+             * Coverage 80
+             * @description Share of held-out points inside the 80%
+             */
+            coverage_80: number;
+            /** Coverage 95 */
+            coverage_95: number;
+            /**
+             * Windows
+             * @description Rolling origins
+             */
+            windows: number;
+            /**
+             * Horizon
+             * @description Periods ahead per window
+             */
+            horizon?: number | null;
+        };
         /** Blindspot */
         Blindspot: {
             /** Id */
@@ -267,6 +287,11 @@ export interface components {
                 [key: string]: number | string;
             };
             investigate: components["schemas"]["StatLabPreset"];
+            /**
+             * Evidence Level
+             * @description What the design supports (Wave 5 pin 4); null until filled in
+             */
+            evidence_level?: ("randomized" | "quasi_experimental" | "adjusted_association" | "descriptive") | null;
         };
         /** BlindspotsRequest */
         BlindspotsRequest: {
@@ -328,6 +353,19 @@ export interface components {
             /** P Value */
             p_value: number;
         };
+        /** ChartOptions */
+        ChartOptions: {
+            /**
+             * Segment
+             * @description aov chart only; default all
+             */
+            segment?: ("all" | "retail" | "wholesale") | null;
+            /**
+             * Target
+             * @description revenue_bridge only; default revenue
+             */
+            target?: ("revenue" | "net_profit") | null;
+        };
         /** ChartRequest */
         ChartRequest: {
             filters: components["schemas"]["Filters"];
@@ -336,10 +374,7 @@ export interface components {
              * @enum {string}
              */
             lens: "traditional" | "statistical";
-            /** Options */
-            options?: {
-                [key: string]: unknown;
-            } | null;
+            options?: components["schemas"]["ChartOptions"] | null;
         };
         /** ChartResponse */
         ChartResponse: {
@@ -347,17 +382,26 @@ export interface components {
              * Chart Id
              * @enum {string}
              */
-            chart_id: "trend" | "channel" | "campaigns" | "aov";
+            chart_id: "trend" | "channel" | "campaigns" | "aov" | "revenue_bridge";
             /** Data */
-            data: {
+            data: components["schemas"]["RevenueBridgeData"] | {
                 [key: string]: unknown;
             };
             /** Lens Overlay */
-            lens_overlay?: {
+            lens_overlay?: components["schemas"]["RevenueBridgeOverlay"] | {
                 [key: string]: unknown;
             } | null;
             /** Sql */
             sql: components["schemas"]["SqlTraceEntry"][];
+            /**
+             * Comparison Window
+             * @description Printed on every card, e.g. "2026-Q3 vs 2026-Q2"
+             */
+            comparison_window?: string | null;
+            /** @description Statistical lens only: the card's one verdict pill */
+            verdict?: components["schemas"]["Verdict"] | null;
+            /** Evidence Level */
+            evidence_level?: ("randomized" | "quasi_experimental" | "adjusted_association" | "descriptive") | null;
         };
         /** Coef */
         Coef: {
@@ -378,6 +422,51 @@ export interface components {
             bin_edges: number[];
             /** Counts */
             counts: number[];
+        };
+        /** Concentration */
+        Concentration: {
+            /**
+             * Top 0 1 Pct Share
+             * @description Percent of the total held by the top 0.1%
+             */
+            top_0_1_pct_share: number;
+            /** Top 1 Pct Share */
+            top_1_pct_share: number;
+        };
+        /** ControlWarning */
+        ControlWarning: {
+            /** Control */
+            control: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "pre_treatment" | "post_treatment";
+            /**
+             * Message
+             * @description Why conditioning on it can bias the estimate
+             */
+            message: string;
+        };
+        /** CusumP */
+        CusumP: {
+            /**
+             * Value
+             * @description Block-bootstrap p; the floor is 1 / (resamples + 1)
+             */
+            value: number;
+            /** Resamples */
+            resamples: number;
+            /**
+             * Floor Hit
+             * @description True: print "p < floor", not the value
+             */
+            floor_hit: boolean;
+            /**
+             * Block Length
+             * @description Days per block
+             */
+            block_length?: number | null;
         };
         /** Dataset */
         Dataset: {
@@ -463,6 +552,16 @@ export interface components {
             metric: string;
             /** Trim Pct */
             trim_pct: number;
+            /**
+             * Segment
+             * @description NovaCart only; default all
+             */
+            segment?: ("all" | "retail" | "wholesale") | null;
+            /**
+             * Qq
+             * @description Default lognormal for positive money, else normal
+             */
+            qq?: ("normal" | "lognormal") | null;
         };
         /** DistributionResponse */
         DistributionResponse: {
@@ -486,6 +585,25 @@ export interface components {
             interpretation: components["schemas"]["Interpretation"];
             /** Sql */
             sql: components["schemas"]["SqlTraceEntry"][];
+            /** Segment */
+            segment?: ("all" | "retail" | "wholesale") | null;
+            /** Qq Kind */
+            qq_kind?: ("normal" | "lognormal") | null;
+            /** Fence Method */
+            fence_method?: ("iqr" | "medcouple" | "log_iqr") | null;
+            /**
+             * Clipped Points
+             * @description Q-Q points outside the drawn range, to annotate
+             */
+            clipped_points?: components["schemas"]["QqPoint"][] | null;
+            concentration?: components["schemas"]["Concentration"] | null;
+            /** Lorenz */
+            lorenz?: components["schemas"]["LorenzPoint"][] | null;
+            /**
+             * Tail Sensitivity
+             * @description Top tail only: a "robustness check", not an answer
+             */
+            tail_sensitivity?: components["schemas"]["TailSensitivityPoint"][] | null;
         };
         /** DistributionSummary */
         DistributionSummary: {
@@ -501,6 +619,31 @@ export interface components {
             kurtosis: number;
             /** N */
             n: number;
+        };
+        /** DollarImpact */
+        DollarImpact: {
+            /**
+             * Per Month
+             * @description USD per month if the change holds
+             */
+            per_month: number;
+            /** Ci Low */
+            ci_low: number | null;
+            /** Ci High */
+            ci_high: number | null;
+        };
+        /** EValue */
+        EValue: {
+            /**
+             * Estimate
+             * @description E-value of the point estimate
+             */
+            estimate: number;
+            /**
+             * Ci Limit
+             * @description E-value of the CI limit nearer the null
+             */
+            ci_limit: number | null;
         };
         /** ErrorDetail */
         ErrorDetail: {
@@ -630,6 +773,21 @@ export interface components {
              * @description Default 0.05
              */
             alpha?: number;
+            /**
+             * Threshold
+             * @description Smallest change worth acting on, in the verdict's unit
+             */
+            threshold?: number | null;
+            /**
+             * Continuous Method
+             * @description Continuous metrics only; default welch_bca
+             */
+            continuous_method?: ("welch_bca" | "quantile" | "mann_whitney") | null;
+            /**
+             * Cluster By
+             * @description Uploads: an id column to cluster on; NovaCart: customer_id
+             */
+            cluster_by?: string | null;
         };
         /** HypothesisResponse */
         HypothesisResponse: {
@@ -644,11 +802,66 @@ export interface components {
             };
             /** Sql */
             sql: components["schemas"]["SqlTraceEntry"][];
+            /**
+             * Design
+             * @description before_after when the grouping is a date part
+             */
+            design?: ("randomized" | "before_after" | "observational_groups") | null;
+            /** @description Null for the all-groups form */
+            verdict?: components["schemas"]["Verdict"] | null;
+            power_at_target?: components["schemas"]["PowerAtTarget"] | null;
+            /**
+             * Mde Text
+             * @description e.g. "At this volume a monthly comparison can reliably detect changes of 1.9 pp (about 15%)."
+             */
+            mde_text?: string | null;
+            dollar_impact?: components["schemas"]["DollarImpact"] | null;
+            /**
+             * Clustered By
+             * @description Null: rows are independent
+             */
+            clustered_by?: string | null;
+            /**
+             * Continuous Method
+             * @description The method used; null for binary metrics
+             */
+            continuous_method?: ("welch_bca" | "quantile" | "mann_whitney") | null;
+        };
+        /** Influence */
+        Influence: {
+            /**
+             * Top Rows
+             * @description Largest Cook's distance first
+             */
+            top_rows: components["schemas"]["InfluentialRow"][];
+            /** Max Cooks D */
+            max_cooks_d: number;
+            /**
+             * Threshold
+             * @description The flag line, e.g. 4 / n
+             */
+            threshold: number;
+        };
+        /** InfluentialRow */
+        InfluentialRow: {
+            /** Row Id */
+            row_id: number | string;
+            /** Cooks D */
+            cooks_d: number;
+            /** Leverage */
+            leverage?: number | null;
+            /** Outcome */
+            outcome?: number | null;
         };
         /** Interpretation */
         Interpretation: {
             executive: components["schemas"]["ExecutiveSummary"];
             details: components["schemas"]["StatDetails"];
+            /**
+             * Evidence Level
+             * @description What the design supports (Wave 5 pin 4); null until filled in
+             */
+            evidence_level?: ("randomized" | "quasi_experimental" | "adjusted_association" | "descriptive") | null;
         };
         /** Kpi */
         Kpi: {
@@ -674,8 +887,48 @@ export interface components {
              */
             delta_pct: number | null;
             lens?: components["schemas"]["KpiLens"] | null;
+            /** @description Statistical lens only: the verdict on the change */
+            verdict?: components["schemas"]["Verdict"] | null;
+            /**
+             * Basis
+             * @description What the headline change compares: per_day for flows
+             */
+            basis?: ("per_day" | "total" | "rate" | "mean" | "median") | null;
+            /**
+             * Per Day Value
+             * @description Flows: `value` / days
+             */
+            per_day_value?: number | null;
+            /**
+             * Per Day Previous
+             * @description Flows: `previous` / days
+             */
+            per_day_previous?: number | null;
+            /**
+             * Median
+             * @description AOV: median order value, latest
+             */
+            median?: number | null;
+            /**
+             * Median Previous
+             * @description AOV: median, previous
+             */
+            median_previous?: number | null;
+            /**
+             * Segment Note
+             * @description e.g. "retail orders; 6 wholesale orders shown separately"
+             */
+            segment_note?: string | null;
+            /**
+             * Comparison Window
+             * @description e.g. "Nov 2026 vs Oct 2026 · per day"
+             */
+            comparison_window?: string | null;
         };
-        /** KpiLens */
+        /**
+         * KpiLens
+         * @description Deprecated by Wave 5 pin 2: L-KPI stops sending `lens` once the strip reads `verdict`.
+         */
         KpiLens: {
             /** Ci Low */
             ci_low: number;
@@ -691,6 +944,37 @@ export interface components {
              */
             badge: "signal" | "noise" | "warning";
         };
+        /**
+         * KpiThresholds
+         * @description Smallest change worth acting on, per KPI, in its verdict unit (Wave 5 pin 2).
+         */
+        KpiThresholds: {
+            /**
+             * Sessions
+             * @description % per day; default 5
+             */
+            sessions?: number | null;
+            /**
+             * Conversion
+             * @description pp; default 0.5
+             */
+            conversion?: number | null;
+            /**
+             * Revenue
+             * @description % per day; default 5
+             */
+            revenue?: number | null;
+            /**
+             * Aov
+             * @description USD; default 5
+             */
+            aov?: number | null;
+            /**
+             * Net Margin
+             * @description % per day; default 5
+             */
+            net_margin?: number | null;
+        };
         /** KpisRequest */
         KpisRequest: {
             filters: components["schemas"]["Filters"];
@@ -699,6 +983,8 @@ export interface components {
              * @enum {string}
              */
             lens: "traditional" | "statistical";
+            /** @description Per-KPI thresholds; a missing KPI uses its default */
+            thresholds?: components["schemas"]["KpiThresholds"] | null;
         };
         /** KpisResponse */
         KpisResponse: {
@@ -706,6 +992,44 @@ export interface components {
             kpis: components["schemas"]["Kpi"][];
             /** Sql */
             sql: components["schemas"]["SqlTraceEntry"][];
+            /**
+             * Comparison Window
+             * @description e.g. "Nov 2026 vs Oct 2026"
+             */
+            comparison_window?: string | null;
+        };
+        /** LevelShift */
+        LevelShift: {
+            /**
+             * Date
+             * Format: date
+             * @description First day of the new level
+             */
+            date: string;
+            /**
+             * Size
+             * @description Signed step (after minus before), metric units
+             */
+            size: number;
+            /** Ci Low */
+            ci_low: number | null;
+            /** Ci High */
+            ci_high: number | null;
+            /**
+             * Removed From Stl
+             * @description True: `stl` decomposes the series minus the step
+             */
+            removed_from_stl: boolean;
+        };
+        /** LorenzPoint */
+        LorenzPoint: {
+            /**
+             * Population Pct
+             * @description Smallest values first
+             */
+            population_pct: number;
+            /** Value Pct */
+            value_pct: number;
         };
         /** MetricList */
         MetricList: {
@@ -806,6 +1130,11 @@ export interface components {
             };
             /** @description Null when no Stat Lab module can run on the table; the message says why */
             investigate: components["schemas"]["StatLabPreset"] | null;
+            /**
+             * Evidence Level
+             * @description What the design supports (Wave 5 pin 4); null until filled in
+             */
+            evidence_level?: ("randomized" | "quasi_experimental" | "adjusted_association" | "descriptive") | null;
         };
         /** PeriodCount */
         PeriodCount: {
@@ -816,6 +1145,36 @@ export interface components {
             period: string;
             /** Count */
             count: number;
+        };
+        /** PowerAtTarget */
+        PowerAtTarget: {
+            /**
+             * Target
+             * @description The effect to detect, in `unit`
+             */
+            target: number;
+            /**
+             * Unit
+             * @enum {string}
+             */
+            unit: "pp" | "pct" | "usd" | "count" | "ms" | "units";
+            /**
+             * Power
+             * @description Power at this volume to detect `target`
+             */
+            power: number;
+            /**
+             * N Needed
+             * @description Per group, for 80% power
+             */
+            n_needed: number | null;
+        };
+        /** QqPoint */
+        QqPoint: {
+            /** Theoretical */
+            theoretical: number;
+            /** Sample */
+            sample: number;
         };
         /** RegressionFit */
         RegressionFit: {
@@ -847,6 +1206,20 @@ export interface components {
              * @enum {string}
              */
             family: "ols" | "logit";
+            /**
+             * Control Roles
+             * @description Per control: measured before or after the treatment
+             */
+            control_roles?: {
+                [key: string]: "pre_treatment" | "post_treatment";
+            } | null;
+            /**
+             * Outcome Basis
+             * @description per_customer: margin per exposed customer, zeros included
+             */
+            outcome_basis?: ("per_order" | "per_customer") | null;
+            /** Exclude Segment */
+            exclude_segment?: "wholesale" | null;
         };
         /** RegressionResponse */
         RegressionResponse: {
@@ -864,6 +1237,152 @@ export interface components {
             };
             /** Sql */
             sql: components["schemas"]["SqlTraceEntry"][];
+            /** Wording */
+            wording?: "adjusted association" | null;
+            /**
+             * Treatment
+             * @description The term the diagnostics are about
+             */
+            treatment?: string | null;
+            e_value?: components["schemas"]["EValue"] | null;
+            /** Treatment Vif */
+            treatment_vif?: number | null;
+            /**
+             * Rows Dropped
+             * @description Missing values
+             */
+            rows_dropped?: number | null;
+            /**
+             * Standardized
+             * @description Adjusted model, numeric inputs per 2 SD (Gelman)
+             */
+            standardized?: components["schemas"]["Coef"][] | null;
+            influence?: components["schemas"]["Influence"] | null;
+            /** Sensitivity */
+            sensitivity?: components["schemas"]["RegressionSensitivity"][] | null;
+            /** Plausibility Warning */
+            plausibility_warning?: string | null;
+            /** Control Warnings */
+            control_warnings?: components["schemas"]["ControlWarning"][] | null;
+        };
+        /** RegressionSensitivity */
+        RegressionSensitivity: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "main" | "robust_huber" | "without_wholesale" | "per_customer";
+            /** Label */
+            label: string;
+            /**
+             * Estimate
+             * @description The treatment coefficient
+             */
+            estimate: number;
+            /** Ci Low */
+            ci_low: number | null;
+            /** Ci High */
+            ci_high: number | null;
+            /** P Value */
+            p_value: number | null;
+            /** N */
+            n: number;
+        };
+        /** RevenueBridgeData */
+        RevenueBridgeData: {
+            /**
+             * Target
+             * @enum {string}
+             */
+            target: "revenue" | "net_profit";
+            /** Comparison Window */
+            comparison_window: string | null;
+            /**
+             * Previous Total
+             * @description USD; null in the stub
+             */
+            previous_total: number | null;
+            /** Current Total */
+            current_total: number | null;
+            /** Total Usd */
+            total_usd: number | null;
+            /** Total Pct */
+            total_pct: number | null;
+            /** Total Log Change */
+            total_log_change: number | null;
+            /**
+             * Steps
+             * @description Calendar, traffic, conversion, AOV, margin
+             */
+            steps: components["schemas"]["RevenueBridgeStep"][];
+        };
+        /** RevenueBridgeOverlay */
+        RevenueBridgeOverlay: {
+            /** Method */
+            method: string;
+            /** Resamples */
+            resamples: number;
+            /** Ci Level */
+            ci_level: number;
+            /** Steps */
+            steps: components["schemas"]["RevenueBridgeStepInterval"][];
+        };
+        /** RevenueBridgeStep */
+        RevenueBridgeStep: {
+            /**
+             * Id
+             * @enum {string}
+             */
+            id: "calendar_days" | "traffic_per_day" | "conversion" | "aov" | "margin_pct";
+            /** Label */
+            label: string;
+            /**
+             * Previous
+             * @description The factor in the previous window, in `unit`
+             */
+            previous: number;
+            /** Current */
+            current: number;
+            /**
+             * Unit
+             * @description days and sessions/day: count; conversion and margin: pct; AOV: usd
+             * @enum {string}
+             */
+            unit: "count" | "pct" | "usd";
+            /**
+             * Log Change
+             * @description ln(current / previous); steps sum to the total
+             */
+            log_change: number;
+            /**
+             * Effect Pct
+             * @description 100 × (exp(log_change) − 1)
+             */
+            effect_pct: number;
+            /**
+             * Effect Usd
+             * @description total_usd × log_change / total_log_change (LMDI)
+             */
+            effect_usd: number;
+        };
+        /** RevenueBridgeStepInterval */
+        RevenueBridgeStepInterval: {
+            /**
+             * Id
+             * @enum {string}
+             */
+            id: "calendar_days" | "traffic_per_day" | "conversion" | "aov" | "margin_pct";
+            /**
+             * Ci Low Usd
+             * @description Null for calendar_days, which is exact
+             */
+            ci_low_usd: number | null;
+            /** Ci High Usd */
+            ci_high_usd: number | null;
+            /** Ci Low Pct */
+            ci_low_pct: number | null;
+            /** Ci High Pct */
+            ci_high_pct: number | null;
         };
         /** SensitivityPoint */
         SensitivityPoint: {
@@ -937,6 +1456,20 @@ export interface components {
             /** Resid */
             resid: number;
         };
+        /** TailSensitivityPoint */
+        TailSensitivityPoint: {
+            /**
+             * Top Pct
+             * @description Share of the largest values removed
+             */
+            top_pct: number;
+            /** N Removed */
+            n_removed: number;
+            /** Mean */
+            mean: number;
+            /** Median */
+            median: number;
+        };
         /** TimeseriesRequest */
         TimeseriesRequest: {
             filters: components["schemas"]["Filters"];
@@ -952,6 +1485,11 @@ export interface components {
              * @description Default 30
              */
             horizon?: number;
+            /**
+             * Statistic
+             * @description checkout_latency_ms only; default mean
+             */
+            statistic?: ("mean" | "p75" | "p95") | null;
         };
         /** TimeseriesResponse */
         TimeseriesResponse: {
@@ -964,6 +1502,22 @@ export interface components {
             interpretation: components["schemas"]["Interpretation"];
             /** Sql */
             sql: components["schemas"]["SqlTraceEntry"][];
+            /** Statistic */
+            statistic?: ("mean" | "p75" | "p95") | null;
+            level_shift?: components["schemas"]["LevelShift"] | null;
+            cusum_p?: components["schemas"]["CusumP"] | null;
+            variance_change?: components["schemas"]["VarianceChange"] | null;
+            backtest?: components["schemas"]["Backtest"] | null;
+            /**
+             * Forecast Fit From
+             * @description First date the forecast model is fitted on (post-break)
+             */
+            forecast_fit_from?: string | null;
+            /**
+             * Forecast Caveats
+             * @description e.g. "12 months of data: no annual or holiday seasonality"
+             */
+            forecast_caveats?: string[] | null;
         };
         /** UploadedColumn */
         UploadedColumn: {
@@ -980,6 +1534,81 @@ export interface components {
             n_missing: number;
             /** N Unique */
             n_unique: number;
+        };
+        /** VarianceChange */
+        VarianceChange: {
+            /** Detected */
+            detected: boolean;
+            /** Date */
+            date: string | null;
+            /**
+             * Ratio
+             * @description SD after / SD before
+             */
+            ratio: number | null;
+            /** P Value */
+            p_value: number | null;
+        };
+        /**
+         * Verdict
+         * @description The three-state answer to "did it change?", always about the *change*, never a level.
+         */
+        Verdict: {
+            /**
+             * State
+             * @description clear_change: the CI excludes 0 · no_meaningful_change: the CI lies inside ±threshold (TOST) · inconclusive: neither · insufficient_data: too little data to test
+             * @enum {string}
+             */
+            state: "clear_change" | "inconclusive" | "no_meaningful_change" | "insufficient_data";
+            /**
+             * Estimate
+             * @description The change (latest minus previous), in `unit`
+             */
+            estimate: number | null;
+            /**
+             * Ci Low
+             * @description CI of the change, in `unit`
+             */
+            ci_low: number | null;
+            /** Ci High */
+            ci_high: number | null;
+            /**
+             * Ci Level
+             * @description Coverage of the interval, e.g. 0.95
+             */
+            ci_level: number;
+            /**
+             * Relative Pct
+             * @description The change relative to the previous value, in percent
+             */
+            relative_pct?: number | null;
+            /**
+             * Unit
+             * @enum {string}
+             */
+            unit: "pp" | "pct" | "usd" | "count" | "ms" | "units";
+            /**
+             * Threshold
+             * @description Smallest change worth acting on, in `unit`; null: none set (no TOST)
+             */
+            threshold: number | null;
+            /** P Value */
+            p_value: number | null;
+            /**
+             * Tost P
+             * @description TOST p against ±threshold; null without one
+             */
+            tost_p: number | null;
+            /**
+             * Method
+             * @description Short text, e.g. "Newcombe score CI, cluster-robust"
+             */
+            method: string;
+            /**
+             * Basis
+             * @enum {string}
+             */
+            basis: "per_day" | "total" | "rate" | "mean" | "median";
         };
         /** Vif */
         Vif: {
@@ -1286,7 +1915,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                chart_id: "trend" | "channel" | "campaigns" | "aov";
+                chart_id: "trend" | "channel" | "campaigns" | "aov" | "revenue_bridge";
             };
             cookie?: never;
         };
