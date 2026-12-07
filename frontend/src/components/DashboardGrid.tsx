@@ -12,6 +12,7 @@ import {
   type CampaignLensMode,
 } from '../charts/lensBuilders';
 import { EmptyPanel, ErrorPanel } from './PanelMessage';
+import { Term } from './explain';
 import type { Notice } from '../state/coverage';
 import { countActiveFilters, useDashboardStore } from '../state/lens';
 import { theme } from '../theme';
@@ -459,7 +460,7 @@ function LensOverlaySkeleton({ chartId }: { chartId: ChartId }) {
 interface CardShellProps {
   chartId: ChartId;
   title: string;
-  subtitle: string;
+  subtitle: ReactNode;
   summaryNote?: string | null;
   headerControls?: ReactNode;
   lensBanner?: ReactNode;
@@ -859,9 +860,16 @@ export function DashboardGrid({
           Analytical Views
         </h2>
         <span className="text-xs text-ink-muted">
-          {isStatistical
-            ? 'Statistical Lens active · Confidence intervals, shrinkage, distributions & blindspots'
-            : 'Traditional BI charts · Inspect underlying DuckDB SQL on any card'}
+          {isStatistical ? (
+            <>
+              Statistical Lens active ·{' '}
+              <Term id="confidence_interval">Confidence intervals</Term>,{' '}
+              <Term id="eb_shrinkage">small-sample adjusted rates</Term>, distributions
+              &amp; blindspots
+            </>
+          ) : (
+            'Traditional BI charts · Inspect underlying DuckDB SQL on any card'
+          )}
         </span>
       </div>
 
@@ -873,11 +881,21 @@ export function DashboardGrid({
           onRetry={onRetry}
           title="Monthly Performance Trend"
           subtitle={
-            !isStatistical || !trendOverlay
-              ? 'Conversion rate (%) overlaid on monthly session volume'
-              : trendData.points.length < 2
-                ? 'Conversion rate (%) with its 95% CI; one period shows no trend or changepoint'
-                : 'Conversion rate (%) with 95% CI ribbon & structural changepoints'
+            !isStatistical || !trendOverlay ? (
+              'Conversion rate (%) overlaid on monthly session volume'
+            ) : trendData.points.length < 2 ? (
+              <>
+                Conversion rate (%) with its{' '}
+                <Term id="confidence_interval">95% CI</Term>; one period shows no trend
+                or <Term id="changepoint">changepoint</Term>
+              </>
+            ) : (
+              <>
+                Conversion rate (%) with{' '}
+                <Term id="confidence_interval">95% CI</Term> ribbon &amp; structural{' '}
+                <Term id="changepoint">changepoints</Term>
+              </>
+            )
           }
           lensBanner={<TrendLensBanner overlay={trendOverlay} />}
           hasLensOverlay={trendOverlay !== null}
@@ -905,9 +923,15 @@ export function DashboardGrid({
           onRetry={onRetry}
           title="Channel Funnel & Mix"
           subtitle={
-            isStatistical && channelOverlay
-              ? `Channel conversion with 95% CIs & Kitagawa breakdown${channelPeriods}`
-              : `Acquisition channel conversion rate${channelPeriods}`
+            isStatistical && channelOverlay ? (
+              <>
+                Channel conversion with <Term id="confidence_interval">95% CIs</Term>{' '}
+                &amp; <Term id="kitagawa">rate vs. mix breakdown</Term>
+                {channelPeriods}
+              </>
+            ) : (
+              `Acquisition channel conversion rate${channelPeriods}`
+            )
           }
           summaryNote={channelPlot.overallNote}
           lensBanner={
@@ -940,11 +964,22 @@ export function DashboardGrid({
           onRetry={onRetry}
           title="Campaign Leaderboard"
           subtitle={
-            campaignsLensActive
-              ? effectiveCampaignMode === 'funnel'
-                ? 'Funnel plot vs. sample size with 95% & 99.8% control limits'
-                : 'Raw conversion (95% CI) vs. Empirical Bayes shrunk rate & rank shift'
-              : 'Attributed conversion rate ranked highest to lowest'
+            campaignsLensActive ? (
+              effectiveCampaignMode === 'funnel' ? (
+                <>
+                  <Term id="funnel_plot">Funnel plot</Term> vs. sample size with 95%
+                  &amp; 99.8% control limits
+                </>
+              ) : (
+                <>
+                  Raw conversion (<Term id="confidence_interval">95% CI</Term>) vs.{' '}
+                  <Term id="eb_shrinkage">small-sample adjusted rate</Term> &amp; rank
+                  shift
+                </>
+              )
+            ) : (
+              'Attributed conversion rate ranked highest to lowest'
+            )
           }
           headerControls={
             campaignsPlot.totalCount > 10 &&

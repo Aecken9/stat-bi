@@ -4,6 +4,7 @@ import type { components } from '../../api/types';
 import { createPlotlyLayout, hexToRgba } from '../../charts/layout';
 import { PlotlyChart } from '../../charts/PlotlyChart';
 import { theme } from '../../theme';
+import { Term } from '../explain';
 import { CheckCallout } from './CheckCallout';
 import { hasSmallValues, SMALL_N, SMALL_N_MAX_UNIQUE } from './smallValues';
 
@@ -411,13 +412,17 @@ export function ColumnCard({
         {card.role === 'numeric' && (
           <div className="grid grid-cols-3 gap-2 rounded-md border border-border bg-surface-subtle p-2.5 text-xs xl:grid-cols-6">
             <div>
-              <div className="text-[10px] uppercase text-ink-muted">Mean</div>
+              <div className="text-[10px] uppercase text-ink-muted">
+                <Term id="median_vs_mean">Mean</Term>
+              </div>
               <div className="tabular-nums font-semibold text-ink">
                 {formatNumber(card.summary.mean)}
               </div>
             </div>
             <div>
-              <div className="text-[10px] uppercase text-ink-muted">Median</div>
+              <div className="text-[10px] uppercase text-ink-muted">
+                <Term id="median_vs_mean">Median</Term>
+              </div>
               <div className="tabular-nums font-semibold text-signal">
                 {formatNumber(card.summary.median)}
               </div>
@@ -441,7 +446,9 @@ export function ColumnCard({
               </div>
             </div>
             <div>
-              <div className="text-[10px] uppercase text-ink-muted">Skew</div>
+              <div className="text-[10px] uppercase text-ink-muted">
+                <Term id="skewness">Skew</Term>
+              </div>
               <div
                 className={`tabular-nums font-semibold ${
                   isStatistical &&

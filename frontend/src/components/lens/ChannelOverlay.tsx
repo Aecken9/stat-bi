@@ -1,3 +1,4 @@
+import { ConceptButton, Term } from '../explain';
 import {
   formatSignedPp,
   type ChannelChartData,
@@ -53,7 +54,10 @@ export function ChannelLensBanner({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 font-semibold text-critical">
             <span aria-hidden="true">▲</span>
-            <span>Simpson&apos;s Paradox Alert</span>
+            <span>
+              <Term id="simpsons_paradox">Simpson&apos;s Paradox</Term> Alert
+            </span>
+            <ConceptButton id="rate_vs_mix" label="Explain rate vs. mix breakdown" />
           </div>
           {biggestShareMover && shareDelta !== null && (
             <span className="tabular-nums rounded-sm border border-critical/25 bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-secondary">
@@ -79,7 +83,7 @@ export function ChannelLensBanner({
               </div>
               <div className="rounded-sm border border-signal/30 bg-signal-subtle/60 px-2.5 py-1.5">
                 <div className="text-[10px] font-medium uppercase tracking-wide text-signal">
-                  Rate Effect
+                  <Term id="kitagawa">Rate Effect</Term>
                 </div>
                 <div className="mt-0.5 tabular-nums text-xs font-semibold text-signal">
                   {formatSignedPp(kitagawa.rate_effect_pp)}
@@ -87,7 +91,7 @@ export function ChannelLensBanner({
               </div>
               <div className="rounded-sm border border-critical/30 bg-critical-subtle/70 px-2.5 py-1.5">
                 <div className="text-[10px] font-medium uppercase tracking-wide text-critical">
-                  Mix Effect
+                  <Term id="kitagawa">Mix Effect</Term>
                 </div>
                 <div className="mt-0.5 tabular-nums text-xs font-semibold text-critical">
                   {formatSignedPp(kitagawa.mix_effect_pp)}
@@ -97,7 +101,9 @@ export function ChannelLensBanner({
 
             <div className="space-y-1 rounded-sm border border-border/80 bg-surface/90 px-2.5 py-1.5 text-[10px]">
               <div className="flex items-center justify-between text-ink-muted">
-                <span>Kitagawa decomposition: Total = Rate + Mix</span>
+                <span>
+                  <Term id="kitagawa">Rate vs. mix breakdown</Term>: Total = Rate + Mix
+                </span>
                 <span className="tabular-nums font-mono text-ink-secondary">
                   {formatSignedPp(kitagawa.rate_effect_pp)} +{' '}
                   {formatSignedPp(kitagawa.mix_effect_pp)} ={' '}
@@ -154,7 +160,8 @@ export function ChannelLensBanner({
       className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface-subtle px-3 py-2 text-[11px]"
     >
       <span className="font-medium text-ink-secondary">
-        Kitagawa rate-vs-mix decomposition (95% CIs shown)
+        <Term id="kitagawa">Rate vs. mix breakdown</Term> (
+        <Term id="confidence_interval">95% CIs</Term> shown)
       </span>
       <span className="tabular-nums font-mono text-ink">
         Total {formatSignedPp(kitagawa.total_change_pp)} · Rate{' '}

@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import type { components } from '../api/types';
 import type { Notice } from '../state/coverage';
 import { countActiveFilters, useDashboardStore } from '../state/lens';
+import { Term } from './explain';
 import { BlindspotPanel, formatPValue } from './lens';
 import { EmptyPanel, ErrorPanel } from './PanelMessage';
 
@@ -285,7 +286,7 @@ export function KpiStrip({
                       Number.isFinite(lensInfo.ci_high) && (
                         <div className="tabular-nums text-[11px] text-ink-secondary">
                           <span className="font-medium text-ink-muted">
-                            95% CI{' '}
+                            <Term id="confidence_interval">95% CI</Term>{' '}
                           </span>
                           [{formatKpiValue(lensInfo.ci_low, kpi.unit, true)},{' '}
                           {formatKpiValue(lensInfo.ci_high, kpi.unit, true)}]
@@ -294,7 +295,7 @@ export function KpiStrip({
 
                     {lensInfo.median != null && Number.isFinite(lensInfo.median) && (
                       <div className="flex items-center justify-between gap-1 rounded-sm border border-warning/25 bg-warning-subtle px-2 py-0.5 tabular-nums text-[11px] font-medium text-warning">
-                        <span>Median</span>
+                        <Term id="median_vs_mean">Median</Term>
                         <span>{formatKpiValue(lensInfo.median, kpi.unit)}</span>
                       </div>
                     )}

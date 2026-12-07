@@ -2,6 +2,7 @@ import {
   computeNaivePromoMarginDiff,
   type QuarterComputedSummary,
 } from '../../charts/lensBuilders';
+import { ConceptButton, Term } from '../explain';
 import {
   formatPValue,
   formatSignedUsd,
@@ -44,9 +45,17 @@ export function AovLensBanner({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 font-semibold text-critical">
             <span aria-hidden="true">▲</span>
-            {reversed
-              ? 'Confounded Promo Effect — Sign Reversal'
-              : 'Adjusted Promo Effect (OLS)'}
+            {reversed ? (
+              <span>
+                <Term id="confounder">Confounded</Term> Promo Association — Sign Reversal
+              </span>
+            ) : (
+              <span>
+                <Term id="adjusted_association">Adjusted</Term> Promo Association (
+                <Term id="ols">OLS</Term>)
+              </span>
+            )}
+            <ConceptButton id="driver_vs_confounder" label="Explain driver vs. confounder" />
           </span>
           <span className="tabular-nums font-mono text-[10px] text-ink-secondary">
             {formatPValue(adjusted.p_value)}
@@ -69,13 +78,13 @@ export function AovLensBanner({
 
           <div className="rounded-sm border border-critical/30 bg-surface px-2.5 py-1.5">
             <div className="text-[10px] font-medium uppercase tracking-wide text-critical">
-              Adjusted (OLS)
+              <Term id="adjusted_association">Adjusted</Term> (<Term id="ols">OLS</Term>)
             </div>
             <div className="mt-0.5 tabular-nums text-xs font-semibold text-critical">
               {formatSignedUsd(adjusted.estimate)} net margin / order
             </div>
             <div className="tabular-nums text-[10px] text-ink-secondary">
-              95% CI [{formatSignedUsd(adjusted.ci_low)},{' '}
+              <Term id="confidence_interval">95% CI</Term> [{formatSignedUsd(adjusted.ci_low)},{' '}
               {formatSignedUsd(adjusted.ci_high)}]
             </div>
           </div>
@@ -181,12 +190,12 @@ export function AovLensBanner({
                           : 'bg-surface-muted text-ink-secondary'
                       }`}
                     >
-                      skew γ₁ = {displayedSkew.toFixed(2)}
+                      <Term id="skewness">skew γ₁</Term> = {displayedSkew.toFixed(2)}
                     </span>
                   )}
                 </div>
                 <div className="mt-0.5 text-[10px] text-ink-muted">
-                  Median ${s.active.median.toFixed(2)} · n ={' '}
+                  <Term id="median_vs_mean">Median</Term> ${s.active.median.toFixed(2)} · n ={' '}
                   {s.active.count.toLocaleString()}
                 </div>
               </div>

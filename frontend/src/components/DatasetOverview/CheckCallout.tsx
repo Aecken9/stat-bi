@@ -1,4 +1,6 @@
 import type { components } from '../../api/types';
+import type { TermId } from '../../explain/glossary';
+import { Term } from '../explain';
 
 type OverviewCheck = components['schemas']['OverviewCheck'];
 type StatLabPreset = components['schemas']['StatLabPreset'];
@@ -63,6 +65,20 @@ const EVIDENCE_LABELS: Record<string, string> = {
   min_q_value: 'min q',
 };
 
+const EVIDENCE_TERMS: Partial<Record<string, TermId>> = {
+  skew: 'skewness',
+  mean: 'median_vs_mean',
+  median: 'median_vs_mean',
+  significant_after_bh: 'bh_fdr',
+  min_p_value: 'p_value',
+  min_q_value: 'bh_fdr',
+};
+
+const KIND_TERMS: Partial<Record<CheckCalloutProps['check']['kind'], TermId>> = {
+  skew: 'skewness',
+  multiple_comparisons: 'bh_fdr',
+};
+
 function formatEvidenceValue(key: string, value: number | string): string {
   if (typeof value === 'string') return value;
   if (!Number.isFinite(value)) return 'n/a';
@@ -101,21 +117,30 @@ export function CheckCallout({ check, onInvestigate }: CheckCalloutProps) {
               {meta.label}
             </span>
             <span className="rounded-sm bg-surface/80 px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
-              {KIND_LABELS[check.kind]}
+              {KIND_TERMS[check.kind] ? (
+                <Term id={KIND_TERMS[check.kind]!}>{KIND_LABELS[check.kind]}</Term>
+              ) : (
+                KIND_LABELS[check.kind]
+              )}
             </span>
           </div>
           <p className="font-semibold text-ink">{check.title}</p>
           <p className="text-ink-secondary leading-relaxed">{check.message}</p>
           {evidenceEntries.length > 0 && (
             <div className="flex flex-wrap gap-1 pt-0.5">
-              {evidenceEntries.map(([k, v]) => (
-                <span
-                  key={k}
-                  className="tabular-nums rounded-sm border border-border/80 bg-surface/90 px-1.5 py-0.5 font-mono text-[10px] text-ink-secondary"
-                >
-                  {EVIDENCE_LABELS[k] ?? k.replace(/_/g, ' ')}: {formatEvidenceValue(k, v)}
-                </span>
-              ))}
+              {evidenceEntries.map(([k, v]) => {
+                const label = EVIDENCE_LABELS[k] ?? k.replace(/_/g, ' ');
+                const termId = EVIDENCE_TERMS[k];
+                return (
+                  <span
+                    key={k}
+                    className="tabular-nums rounded-sm border border-border/80 bg-surface/90 px-1.5 py-0.5 font-mono text-[10px] text-ink-secondary"
+                  >
+                    {termId ? <Term id={termId}>{label}</Term> : label}:{' '}
+                    {formatEvidenceValue(k, v)}
+                  </span>
+                );
+              })}
             </div>
           )}
         </div>
