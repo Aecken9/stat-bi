@@ -121,6 +121,11 @@ def test_response_has_every_key_of_its_fixture(responses, name):
         for spot in actual["blindspots"]:
             assert_shape(by_kind[spot["kind"]], spot, spot["kind"])
         assert_shape(expected["sql"], actual["sql"], "sql")
+    elif name == "dashboard-kpis":  # Wave 5 pin 2: per-day fields belong to the flows only
+        by_id = {kpi["id"]: kpi for kpi in expected["kpis"]}
+        for kpi in actual["kpis"]:
+            assert_shape(by_id[kpi["id"]], kpi, kpi["id"])
+        assert_shape(expected | {"kpis": []}, actual | {"kpis": []}, name)
     elif name == "datasets":  # the fixture also lists an upload, which Wave 2 does not serve
         assert_shape(expected[:1], actual, name)
     else:
@@ -183,7 +188,7 @@ def test_traditional_lens_omits_the_statistics(api_client, responses):
 
 def test_optional_statistics_are_omitted_not_null(responses):
     kpis = {k["id"]: k for k in responses["dashboard-kpis"]["kpis"]}
-    assert [k for k, kpi in kpis.items() if "median" in kpi["lens"]] == ["aov"]
+    assert [k for k, kpi in kpis.items() if "median" in kpi] == ["aov"]
     assert set(responses["statlab-regression"]["fit"]) == {"r2", "n"}
 
 
@@ -241,8 +246,8 @@ def test_unmatched_filter_values_are_not_errors(api_client):
     filters = {"dataset": "novacart", "channels": ["Carrier Pigeon"]}
     body = {"filters": filters, "lens": "statistical"}
     kpis = post(api_client, "/api/dashboard/kpis", body)["kpis"]
-    assert all(k["value"] == 0 and k["lens"]["badge"] == "warning" for k in kpis)
-    assert all(k["lens"]["p_value"] == 1.0 for k in kpis)
+    assert all(k["value"] == 0 and k["verdict"]["state"] == "insufficient_data" for k in kpis)
+    assert all(k["verdict"]["p_value"] is None for k in kpis)
     assert all(k["delta_pct"] is None for k in kpis)  # nothing to compare with, not "no change"
     assert post(api_client, "/api/dashboard/chart/trend", body)["data"]["points"] == []
     assert post(api_client, "/api/dashboard/blindspots", {"filters": filters})["blindspots"] == []
@@ -276,40 +281,11 @@ def test_a_kpi_with_too_few_observations_is_a_warning(api_client):
     }
     body = {"filters": filters, "lens": "statistical"}
     kpis = {k["id"]: k for k in post(api_client, "/api/dashboard/kpis", body)["kpis"]}
-    assert kpis["aov"]["lens"]["badge"] == "warning"
-    assert kpis["aov"]["lens"]["p_value"] == 1.0
+    assert kpis["aov"]["verdict"]["state"] == "insufficient_data"
+    assert kpis["aov"]["verdict"]["p_value"] is None
 
 
-# --- KPI statistics, re-derived from the views ----------------------------------------------
-
-
-def test_kpi_tests_match_scipy_on_the_views(responses, novacart):
-    kpis = {k["id"]: k for k in responses["dashboard-kpis"]["kpis"]}
-    for kpi_id in ("sessions", "revenue", "net_margin"):
-        daily = novacart.execute(
-            f"SELECT date, {kpi_id} FROM vw_daily_kpis WHERE date >= DATE '2026-10-01'"
-        ).df()
-        october = daily.loc[daily["date"].dt.month == 10, kpi_id].to_numpy(dtype=float)
-        november = daily.loc[daily["date"].dt.month == 11, kpi_id].to_numpy(dtype=float)
-        assert (october.size, november.size) == (31, 30)
-        welch = stats.ttest_ind(november, october, equal_var=False)
-        interval = stats.t.interval(0.95, 29, loc=november.mean(), scale=stats.sem(november))
-        kpi = kpis[kpi_id]
-        assert kpi["value"] == pytest.approx(november.sum())
-        assert kpi["previous"] == pytest.approx(october.sum())
-        assert kpi["lens"]["p_value"] == pytest.approx(welch.pvalue)
-        assert kpi["lens"]["ci_low"] == pytest.approx(30 * interval[0])
-        assert kpi["lens"]["ci_high"] == pytest.approx(30 * interval[1])
-    orders = novacart.execute(
-        "SELECT month(order_ts) AS m, CAST(gross_revenue AS DOUBLE) AS v FROM vw_order_values "
-        "WHERE order_ts >= TIMESTAMP '2026-10-01'"
-    ).df()
-    october, november = (orders.loc[orders["m"] == m, "v"].to_numpy() for m in (10, 11))
-    lens = kpis["aov"]["lens"]
-    assert lens["p_value"] == pytest.approx(
-        stats.ttest_ind(november, october, equal_var=False).pvalue
-    )
-    assert lens["median"] == pytest.approx(np.median(november))
+# KPI statistics are re-derived from the views in test_api_kpis.py (L-KPI, Wave 5 pin 2).
 
 
 # --- Stat Lab behaviour ---------------------------------------------------------------------
@@ -347,13 +323,6 @@ def test_group_intervals_follow_the_requested_alpha(api_client):
     for group in post(api_client, "/api/statlab/hypothesis", body)["result"]["groups"]:
         low, high = proportion_confint(group["successes"], group["n"], alpha=0.3, method="wilson")
         assert (group["ci_low"], group["ci_high"]) == pytest.approx((100 * low, 100 * high))
-
-
-def test_an_order_value_interval_is_never_negative(api_client):
-    filters = {"dataset": "novacart", "channels": ["Paid Search"], "devices": ["tablet"]}
-    body = {"filters": filters, "lens": "statistical"}
-    kpis = {k["id"]: k for k in post(api_client, "/api/dashboard/kpis", body)["kpis"]}
-    assert kpis["aov"]["lens"]["ci_low"] >= 0
 
 
 def test_logit_regression_reports_auc(api_client):
@@ -571,8 +540,8 @@ def test_aov_without_a_promo_comparison_omits_the_overlay(api_client, monkeypatc
     assert [q["period"] for q in response["data"]["quarters"]] == ["2026-Q2", "2026-Q3"]
 
 
-def test_the_order_value_interval_is_the_latest_months_own(api_client, novacart):
-    # One order in October, three in November: no test, but November has an interval.
+def test_too_few_orders_give_no_order_value_verdict(api_client, novacart):
+    # One order in October, three in November: no test, and no level interval (Wave 5 pin 2).
     filters = {
         "dataset": "novacart",
         "channels": ["Direct"],
@@ -592,9 +561,9 @@ def test_the_order_value_interval_is_the_latest_months_own(api_client, novacart)
             ).fetchall()
         ]
     )
-    low, high = stats.t.interval(0.95, november.size - 1, november.mean(), stats.sem(november))
-    assert (november.size, kpi["lens"]["badge"], kpi["lens"]["p_value"]) == (3, "warning", 1.0)
-    assert (kpi["lens"]["ci_low"], kpi["lens"]["ci_high"]) == pytest.approx((max(low, 0.0), high))
+    assert (november.size, kpi["verdict"]["state"]) == (3, "insufficient_data")
+    assert kpi["verdict"]["ci_low"] is None and "lens" not in kpi
+    assert kpi["value"] == pytest.approx(november.mean())
 
 
 @pytest.mark.parametrize("metric", ["revenue", "aov", "conversion_pct"])

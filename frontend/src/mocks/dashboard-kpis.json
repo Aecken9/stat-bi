@@ -7,7 +7,24 @@
       "unit": "count",
       "previous": 4620,
       "delta_pct": -3.03,
-      "lens": {"ci_low": 4336.95, "ci_high": 4623.05, "p_value": 0.9194, "badge": "noise"}
+      "verdict": {
+        "state": "no_meaningful_change",
+        "estimate": 0.202,
+        "ci_low": -3.898,
+        "ci_high": 4.602,
+        "ci_level": 0.95,
+        "unit": "pct",
+        "threshold": 5.0,
+        "p_value": 0.9194,
+        "tost_p": 0.0135,
+        "method": "Welch t-test on daily values (total ÷ calendar days), delta-method interval on the percent change, 31 vs 30 days. Day-of-week adjusted (OLS with weekday effects): +0.01% [−4.16%, +4.18%], p = 0.9953",
+        "basis": "per_day",
+        "relative_pct": 0.202
+      },
+      "basis": "per_day",
+      "per_day_value": 149.3333,
+      "per_day_previous": 149.0323,
+      "comparison_window": "Nov 2026 vs Oct 2026 · per day"
     },
     {
       "id": "conversion",
@@ -16,7 +33,22 @@
       "unit": "pct",
       "previous": 12.2294,
       "delta_pct": -5.636,
-      "lens": {"ci_low": 10.637, "ci_high": 12.509, "p_value": 0.3098, "badge": "noise"}
+      "verdict": {
+        "state": "inconclusive",
+        "estimate": -0.6893,
+        "ci_low": -1.9772,
+        "ci_high": 0.6245,
+        "ci_level": 0.95,
+        "unit": "pp",
+        "threshold": 0.5,
+        "p_value": 0.3098,
+        "tost_p": 0.6123,
+        "method": "Newcombe hybrid score interval and test, clustered by customer (anonymous sessions count alone): design effect 1.019, 6,352 clusters, effective sessions 4,534 vs 4,397",
+        "basis": "rate",
+        "relative_pct": -5.636
+      },
+      "basis": "rate",
+      "comparison_window": "Nov 2026 vs Oct 2026"
     },
     {
       "id": "revenue",
@@ -25,7 +57,24 @@
       "unit": "usd",
       "previous": 63546.1,
       "delta_pct": -10.152,
-      "lens": {"ci_low": 50731.59, "ci_high": 63458.45, "p_value": 0.3639, "badge": "noise"}
+      "verdict": {
+        "state": "inconclusive",
+        "estimate": -7.1569,
+        "ci_low": -21.3569,
+        "ci_high": 7.9431,
+        "ci_level": 0.95,
+        "unit": "pct",
+        "threshold": 5.0,
+        "p_value": 0.3639,
+        "tost_p": 0.6135,
+        "method": "Welch t-test on daily values (total ÷ calendar days), delta-method interval on the percent change, 31 vs 30 days. Day-of-week adjusted (OLS with weekday effects): −7.98% [−22.22%, +6.25%], p = 0.2843",
+        "basis": "per_day",
+        "relative_pct": -7.1569
+      },
+      "basis": "per_day",
+      "per_day_value": 1903.1673,
+      "per_day_previous": 2049.8742,
+      "comparison_window": "Nov 2026 vs Oct 2026 · per day"
     },
     {
       "id": "aov",
@@ -34,28 +83,70 @@
       "unit": "usd",
       "previous": 112.47,
       "delta_pct": -1.81,
-      "lens": {"ci_low": 103.07, "ci_high": 117.8, "median": 81.35, "p_value": 0.7018, "badge": "noise"}
+      "verdict": {
+        "state": "inconclusive",
+        "estimate": -2.03,
+        "ci_low": -9.15,
+        "ci_high": 5.02,
+        "ci_level": 0.95,
+        "unit": "usd",
+        "threshold": 5.0,
+        "p_value": 0.7018,
+        "tost_p": 0.2057,
+        "method": "BCa bootstrap interval on the difference in mean retail order value (4,000 resamples, seed 20261203); p-value and TOST invert the same interval (floor 0.00025), 600 vs 550 orders",
+        "basis": "mean",
+        "relative_pct": -1.81
+      },
+      "basis": "mean",
+      "median": 81.35,
+      "median_previous": 83.9,
+      "segment_note": "retail orders; no wholesale orders in Oct or Nov 2026",
+      "comparison_window": "Nov 2026 vs Oct 2026"
     },
     {
       "id": "net_margin",
-      "label": "Net margin",
+      "label": "Net profit",
       "value": 23984.0,
       "unit": "usd",
       "previous": 26523.86,
       "delta_pct": -9.576,
-      "lens": {"ci_low": 21512.37, "ci_high": 26455.63, "p_value": 0.3559, "badge": "noise"}
+      "verdict": {
+        "state": "inconclusive",
+        "estimate": -6.5616,
+        "ci_low": -21.5616,
+        "ci_high": 9.7384,
+        "ci_level": 0.95,
+        "unit": "pct",
+        "threshold": 5.0,
+        "p_value": 0.3559,
+        "tost_p": 0.5775,
+        "method": "Welch t-test on daily values (total ÷ calendar days), delta-method interval on the percent change, 31 vs 30 days. Day-of-week adjusted (OLS with weekday effects): −9.77% [−23.45%, +3.91%], p = 0.1780",
+        "basis": "per_day",
+        "relative_pct": -6.5616
+      },
+      "basis": "per_day",
+      "per_day_value": 799.4667,
+      "per_day_previous": 855.6084,
+      "comparison_window": "Nov 2026 vs Oct 2026 · per day"
     }
   ],
   "sql": [
     {
       "label": "Conversion by month: latest vs previous",
       "sql": "SELECT month, sessions, orders, conversion_rate FROM vw_monthly_kpis WHERE month IN (?, ?) ORDER BY month",
-      "params": ["2026-10-01", "2026-11-01"]
+      "params": [
+        "2026-10-01",
+        "2026-11-01"
+      ]
     },
     {
       "label": "Monthly trend",
       "sql": "SELECT month, sessions, orders, conversion_rate, revenue, aov FROM vw_monthly_kpis WHERE month BETWEEN ? AND ? ORDER BY month",
-      "params": ["2025-12-01", "2026-11-01"]
+      "params": [
+        "2025-12-01",
+        "2026-11-01"
+      ]
     }
-  ]
+  ],
+  "comparison_window": "Nov 2026 vs Oct 2026"
 }
