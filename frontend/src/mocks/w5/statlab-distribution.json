@@ -1,0 +1,137 @@
+{
+  "interpretation": {
+    "evidence_level": "descriptive"
+  },
+  "segment": "all",
+  "qq_kind": "lognormal",
+  "fence_method": "medcouple",
+  "clipped_points": [],
+  "concentration": {
+    "top_0_1_pct_share": 10.649,
+    "top_1_pct_share": 21.052
+  },
+  "lorenz": [
+    {
+      "population_pct": 0.0,
+      "value_pct": 0.0
+    },
+    {
+      "population_pct": 5.0,
+      "value_pct": 1.084
+    },
+    {
+      "population_pct": 10.0,
+      "value_pct": 2.498
+    },
+    {
+      "population_pct": 15.0,
+      "value_pct": 4.15
+    },
+    {
+      "population_pct": 20.0,
+      "value_pct": 5.964
+    },
+    {
+      "population_pct": 25.0,
+      "value_pct": 7.974
+    },
+    {
+      "population_pct": 30.0,
+      "value_pct": 10.139
+    },
+    {
+      "population_pct": 35.0,
+      "value_pct": 12.45
+    },
+    {
+      "population_pct": 40.0,
+      "value_pct": 14.949
+    },
+    {
+      "population_pct": 45.0,
+      "value_pct": 17.613
+    },
+    {
+      "population_pct": 50.0,
+      "value_pct": 20.479
+    },
+    {
+      "population_pct": 55.0,
+      "value_pct": 23.578
+    },
+    {
+      "population_pct": 60.0,
+      "value_pct": 26.947
+    },
+    {
+      "population_pct": 65.0,
+      "value_pct": 30.643
+    },
+    {
+      "population_pct": 70.0,
+      "value_pct": 34.687
+    },
+    {
+      "population_pct": 75.0,
+      "value_pct": 39.187
+    },
+    {
+      "population_pct": 80.0,
+      "value_pct": 44.291
+    },
+    {
+      "population_pct": 85.0,
+      "value_pct": 50.312
+    },
+    {
+      "population_pct": 90.0,
+      "value_pct": 57.854
+    },
+    {
+      "population_pct": 95.0,
+      "value_pct": 67.709
+    },
+    {
+      "population_pct": 100.0,
+      "value_pct": 100.0
+    }
+  ],
+  "tail_sensitivity": [
+    {
+      "top_pct": 0.0,
+      "n_removed": 0,
+      "mean": 136.869,
+      "median": 81.23
+    },
+    {
+      "top_pct": 0.1,
+      "n_removed": 3,
+      "mean": 122.476,
+      "median": 81.11
+    },
+    {
+      "top_pct": 0.5,
+      "n_removed": 11,
+      "mean": 111.41,
+      "median": 80.85
+    },
+    {
+      "top_pct": 1.0,
+      "n_removed": 21,
+      "mean": 109.188,
+      "median": 80.53
+    },
+    {
+      "top_pct": 2.0,
+      "n_removed": 41,
+      "mean": 105.602,
+      "median": 80.09
+    },
+    {
+      "top_pct": 5.0,
+      "n_removed": 102,
+      "mean": 97.423,
+      "median": 78.65
+    }
+  ]
+}

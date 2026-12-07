@@ -1,0 +1,42 @@
+{
+  "result": {
+    "power": null
+  },
+  "interpretation": {
+    "details": {
+      "statistics": {
+        "power": null
+      }
+    },
+    "evidence_level": "descriptive"
+  },
+  "design": "before_after",
+  "verdict": {
+    "state": "inconclusive",
+    "estimate": -0.6893,
+    "ci_low": -1.9772,
+    "ci_high": 0.6245,
+    "ci_level": 0.95,
+    "unit": "pp",
+    "threshold": 0.5,
+    "p_value": 0.3098,
+    "tost_p": 0.6121,
+    "method": "Newcombe score CI, clustered by customer",
+    "basis": "rate",
+    "relative_pct": -5.636
+  },
+  "power_at_target": {
+    "target": 0.5,
+    "unit": "pp",
+    "power": 0.1142,
+    "n_needed": 65750
+  },
+  "mde_text": "At this volume a monthly comparison can reliably detect changes of 1.9 pp (about 15%).",
+  "dollar_impact": {
+    "per_month": -3410.31,
+    "ci_low": -9782.19,
+    "ci_high": 3089.71
+  },
+  "clustered_by": "customer_id",
+  "continuous_method": null
+}

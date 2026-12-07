@@ -1,0 +1,87 @@
+{
+  "dashboard-kpis": {
+    "filters": {
+      "dataset": "novacart"
+    },
+    "lens": "statistical",
+    "thresholds": {
+      "conversion": 0.5,
+      "sessions": 5,
+      "revenue": 5,
+      "aov": 5,
+      "net_margin": 5
+    }
+  },
+  "dashboard-chart-aov": {
+    "filters": {
+      "dataset": "novacart"
+    },
+    "lens": "statistical",
+    "options": {
+      "segment": "retail"
+    }
+  },
+  "dashboard-chart-revenue_bridge": {
+    "filters": {
+      "dataset": "novacart"
+    },
+    "lens": "statistical",
+    "options": {
+      "target": "revenue"
+    }
+  },
+  "statlab-hypothesis": {
+    "filters": {
+      "dataset": "novacart"
+    },
+    "metric": "gross_revenue",
+    "group_by": "month",
+    "groups": [
+      "2026-10",
+      "2026-11"
+    ],
+    "threshold": 5,
+    "continuous_method": "welch_bca",
+    "cluster_by": "customer_id"
+  },
+  "statlab-regression": {
+    "filters": {
+      "dataset": "novacart"
+    },
+    "outcome": "net_margin",
+    "predictors": [
+      "promo"
+    ],
+    "controls": [
+      "tenure_days",
+      "tier"
+    ],
+    "family": "ols",
+    "control_roles": {
+      "tenure_days": "pre_treatment",
+      "tier": "pre_treatment"
+    },
+    "outcome_basis": "per_order",
+    "exclude_segment": "wholesale"
+  },
+  "statlab-timeseries": {
+    "filters": {
+      "dataset": "novacart",
+      "devices": [
+        "mobile"
+      ]
+    },
+    "metric": "checkout_latency_ms",
+    "freq": "D",
+    "statistic": "p95"
+  },
+  "statlab-distribution": {
+    "filters": {
+      "dataset": "novacart"
+    },
+    "metric": "gross_revenue",
+    "trim_pct": 0,
+    "segment": "retail",
+    "qq": "lognormal"
+  }
+}
