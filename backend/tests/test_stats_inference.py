@@ -14,17 +14,26 @@ from scipy import optimize, stats
 from statsmodels.stats.power import NormalIndPower
 from statsmodels.stats.proportion import confint_proportions_2indep, power_proportions_2indep
 from statsmodels.stats.rates import test_poisson_2indep as poisson_2indep
+from statsmodels.stats.stattools import medcouple as sm_medcouple
 from statsmodels.stats.weightstats import ttost_ind
 
 from app.services import SEED, InsufficientDataError
 from app.services.inference import (
+    adjusted_boxplot_fences,
     bca_mean,
     bca_mean_difference,
+    block_bootstrap_test,
+    block_length_ar1,
     cluster_ratio,
     cluster_ratio_difference,
+    concentration,
+    cooks_distance,
+    cusum_statistic,
+    e_value,
     mde_sentence,
     mean_mde,
     mean_power,
+    medcouple,
     per_day_change,
     per_day_rate_change,
     proportion_difference,
@@ -510,3 +519,158 @@ def test_revenue_bridge_conversion_interval_matches_day_clustered_delta_method()
     se = math.sqrt(var_log_conversion(a[0], a[1]) + var_log_conversion(b[0], b[1]))
     conversion = bridge.components[2]
     assert (conversion.ci_high - conversion.ci_low) / (2 * 1.96) == pytest.approx(se, rel=0.1)
+
+
+# --- 8. E-value and Cook's distance -----------------------------------------------------------
+
+
+def test_e_value_published_example():
+    # VanderWeele & Ding (2017): smoking and lung cancer, RR 10.73 (8.02, 14.36) -> 20.95, 15.52.
+    result = e_value(10.73, 8.02, 14.36)
+    assert result.e_value == pytest.approx(10.73 + math.sqrt(10.73 * 9.73))
+    assert result.e_value == pytest.approx(20.95, abs=0.01)
+    assert result.e_value_ci == pytest.approx(15.52, abs=0.01)
+
+
+def test_e_value_protective_null_and_continuous_scales():
+    protective = e_value(0.5, 0.3, 0.8)
+    assert protective.e_value == pytest.approx(2 + math.sqrt(2))  # RR 0.5 -> 1/0.5 = 2
+    assert protective.e_value_ci == pytest.approx(1.25 + math.sqrt(1.25 * 0.25))  # 1/0.8
+    assert e_value(1.4, 0.9, 2.1).e_value_ci == 1.0  # interval includes the null
+    # A regression coefficient of -$41.41 on an outcome with SD $120: d = -0.345,
+    # RR = exp(0.91 d) = 0.730, E = 1/0.730 + sqrt(1/0.730 (1/0.730 - 1)).
+    coef = e_value(-41.41, -55.0, -27.8, scale="difference", sd=120.0)
+    rr = math.exp(0.91 * -41.41 / 120)
+    assert coef.rr == pytest.approx(rr)
+    assert coef.e_value == pytest.approx(1 / rr + math.sqrt(1 / rr * (1 / rr - 1)))
+    assert coef.e_value_ci == pytest.approx(_e_by_hand(1 / math.exp(0.91 * -27.8 / 120)))
+    assert e_value(3.0, scale="or_common").rr == pytest.approx(math.sqrt(3.0))
+    hr = e_value(2.0, scale="hr_common").rr
+    assert hr == pytest.approx((1 - 0.5 ** math.sqrt(2)) / (1 - 0.5 ** math.sqrt(0.5)))
+    with pytest.raises(ValueError):
+        e_value(-41.41, scale="difference")
+
+
+def _e_by_hand(rr):
+    return rr + math.sqrt(rr * (rr - 1))
+
+
+def test_cooks_distance_matches_statsmodels():
+    rng = np.random.default_rng(SEED)
+    x = rng.normal(size=(80, 2))
+    y = 1 + x @ np.array([2.0, -1.0]) + rng.normal(size=80)
+    y[7] += 12  # one influential row
+    x[7] = [3.0, 3.0]
+    result = cooks_distance(x, y)
+    fit = sm.OLS(y, sm.add_constant(x)).fit()
+    influence = fit.get_influence()
+    np.testing.assert_allclose(result.distances, influence.cooks_distance[0], rtol=1e-9)
+    np.testing.assert_allclose(result.leverage, influence.hat_matrix_diag, rtol=1e-9)
+    assert result.flagged[0] == 7 and result.threshold == pytest.approx(4 / 80)
+    assert result.p == 3
+    with pytest.raises(ValueError):
+        cooks_distance(np.c_[x, x[:, 0]], y)
+
+
+# --- 9. Skewed data ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "sample",
+    [
+        lambda rng: rng.lognormal(0, 1, 501),
+        lambda rng: rng.lognormal(0, 1, 500),
+        lambda rng: np.round(rng.lognormal(2, 1, 301)),  # ties at the median
+        lambda rng: rng.integers(0, 5, 200).astype(float),
+        lambda rng: -rng.lognormal(0, 1, 400),  # left skew
+        lambda rng: np.r_[np.zeros(5), np.ones(6), 2.0],
+    ],
+)
+def test_medcouple_matches_statsmodels(sample):
+    x = sample(np.random.default_rng(SEED))
+    assert medcouple(x) == pytest.approx(float(sm_medcouple(x)), abs=1e-12)
+
+
+def test_adjusted_fences_by_hand_and_fewer_false_flags_on_skewed_money():
+    x = np.random.default_rng(SEED).lognormal(4, 0.8, 5000)
+    result = adjusted_boxplot_fences(x)
+    mc = float(sm_medcouple(x))
+    q1, q3 = np.quantile(x, [0.25, 0.75])
+    assert result.medcouple == pytest.approx(mc, abs=1e-12)
+    assert result.upper == pytest.approx(q3 + 1.5 * math.exp(3 * mc) * (q3 - q1))
+    assert result.lower == pytest.approx(q1 - 1.5 * math.exp(-4 * mc) * (q3 - q1))
+    assert result.n_above == int(np.sum(x > result.upper))
+    # The classic fences flag several percent of perfectly ordinary log-normal orders.
+    assert result.n_classic_outside > 3 * (result.n_above + result.n_below)
+    left = adjusted_boxplot_fences(-x)
+    assert left.lower == pytest.approx(-result.upper) and left.upper == pytest.approx(-result.lower)
+
+
+def test_concentration_by_hand():
+    result = concentration([1, 1, 1, 1, 6], top_pct=(20, 50))
+    assert result.top[0].n_rows == 1 and result.top[0].share_pct == pytest.approx(60)
+    assert result.top[1].n_rows == 3 and result.top[1].share_pct == pytest.approx(80)
+    assert result.gini == pytest.approx(0.4)  # sum |xi - xj| / (2 n^2 mean) = 40 / 100
+    assert result.lorenz_population[0] == 0 and result.lorenz_value[-1] == pytest.approx(1)
+
+
+def test_concentration_gini_matches_mean_absolute_difference():
+    x = np.random.default_rng(SEED).lognormal(3, 1.2, 800)
+    result = concentration(x, max_points=11)
+    mad = np.abs(x[:, None] - x[None, :]).sum() / (2 * x.size**2 * x.mean())
+    assert result.gini == pytest.approx(mad, rel=1e-10)
+    assert len(result.lorenz_population) == 11
+    s = np.sort(x)
+    assert result.lorenz_value[5] == pytest.approx(s[:400].sum() / s.sum())
+    top = np.sort(x)[::-1][:8].sum() / x.sum()  # top 1% of 800 rows = 8 rows
+    assert result.top[1].share_pct == pytest.approx(100 * top)
+
+
+# --- 10. Moving-block bootstrap ---------------------------------------------------------------
+
+
+def _ar1(rng, n, phi):
+    e = rng.normal(size=n)
+    y = np.empty(n)
+    y[0] = e[0] / math.sqrt(1 - phi**2)
+    for i in range(1, n):
+        y[i] = phi * y[i - 1] + e[i]
+    return y
+
+
+def test_cusum_statistic_and_iid_bootstrap_match_a_direct_simulation():
+    rng = np.random.default_rng(SEED)
+    x = rng.normal(size=300)
+    stat = cusum_statistic(x)
+    by_hand = np.max(np.abs(np.cumsum(x - x.mean()))) / (x.std(ddof=1) * math.sqrt(300))
+    assert stat == pytest.approx(by_hand)
+    # Block length 1 is the iid bootstrap; compare with the statistic's null by simulation.
+    result = block_bootstrap_test(x, block_length=1, n_resamples=3999)
+    null = np.array([cusum_statistic(rng.normal(size=300)) for _ in range(3000)])
+    assert result.p_value == pytest.approx(np.mean(null >= stat), abs=0.03)
+
+
+def test_block_bootstrap_controls_false_positives_under_autocorrelation():
+    """AR(1) with phi = 0.7 and no change: iid resampling rejects most series, blocks do not."""
+    rng = np.random.default_rng(SEED)
+    iid = blocks = 0
+    for i in range(200):
+        y = _ar1(rng, 365, 0.7)
+        iid += block_bootstrap_test(y, block_length=1, n_resamples=199, seed=i).p_value < 0.05
+        blocks += block_bootstrap_test(y, n_resamples=199, seed=i).p_value < 0.05
+    assert iid / 200 > 0.5
+    assert blocks / 200 < 0.12
+    # The AR(1) plug-in rule: (6 rho^2 / (1 - rho^2)^2)^(1/3) n^(1/3) ~ 16 at rho 0.7, n 365.
+    assert 12 <= block_length_ar1(_ar1(rng, 365, 0.7)) <= 21
+
+
+def test_block_bootstrap_floor_is_reported():
+    rng = np.random.default_rng(SEED)
+    step = np.r_[rng.normal(0, 1, 100), rng.normal(3, 1, 100)]
+    result = block_bootstrap_test(step, n_resamples=999)
+    assert result.hit_floor and result.n_exceed == 0
+    assert result.p_value == result.p_floor == pytest.approx(1 / 1000)
+    custom = block_bootstrap_test(step, statistic=lambda v: abs(v[:100].mean() - v[100:].mean()))
+    assert custom.hit_floor
+    with pytest.raises(ValueError):
+        block_bootstrap_test(step, block_length=200)

@@ -12,7 +12,7 @@ those lanes. Conventions:
 """
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -1140,4 +1140,388 @@ def revenue_bridge(
     return RevenueBridge(
         float(ra.sum()), float(rb.sum()), total, float(total_low), float(total_high),
         100 * math.expm1(total), components, int(changes.shape[1]), alpha, seed,
+    )  # fmt: skip
+
+
+# --- 8. Sensitivity and influence for regressions -------------------------------------------
+
+EffectScale = Literal["rr", "or", "or_common", "hr", "hr_common", "smd", "difference"]
+
+
+@dataclass(frozen=True)
+class EValue:
+    """E-value for unmeasured confounding (VanderWeele & Ding 2017).
+
+    The minimum strength of association, on the risk-ratio scale, that an unmeasured confounder
+    would need with both the treatment and the outcome to explain the estimate away (`e_value`)
+    or to move the interval to include the null (`e_value_ci`, 1 when it already does).
+    `rr*` are the inputs converted to the risk-ratio scale.
+    """
+
+    scale: EffectScale
+    rr: float
+    rr_ci_low: float | None
+    rr_ci_high: float | None
+    e_value: float
+    e_value_ci: float | None
+
+
+def _e(rr: float) -> float:
+    """E = RR + sqrt(RR (RR - 1)) for RR >= 1; protective ratios are inverted first."""
+    rr = 1 / rr if rr < 1 else rr
+    return rr + math.sqrt(rr * (rr - 1))
+
+
+def _to_rr(value: float, scale: EffectScale, sd: float | None) -> float:
+    """Approximate risk ratio (VanderWeele & Ding 2017, Table 2; VanderWeele 2017 for HR)."""
+    if scale in ("rr", "or", "hr"):  # odds and hazard ratios approximate RR for rare outcomes
+        if value <= 0:
+            raise ValueError("ratios must be positive")
+        return value
+    if scale == "or_common":
+        if value <= 0:
+            raise ValueError("ratios must be positive")
+        return math.sqrt(value)
+    if scale == "hr_common":
+        if value <= 0:
+            raise ValueError("ratios must be positive")
+        root = math.sqrt(value)
+        return (1 - 0.5**root) / (1 - 0.5 ** (1 / root)) if value != 1 else 1.0
+    d = value if scale == "smd" else value / sd  # type: ignore[operator]
+    return math.exp(0.91 * d)
+
+
+def e_value(
+    estimate: float,
+    ci_low: float | None = None,
+    ci_high: float | None = None,
+    *,
+    scale: EffectScale = "rr",
+    sd: float | None = None,
+) -> EValue:
+    """E-value of an estimate and of its interval (VanderWeele & Ding 2017).
+
+    E = RR + sqrt(RR (RR - 1)), with RR < 1 replaced by 1/RR. For the interval, the limit nearer
+    the null is used; if the interval includes 1, its E-value is 1. Conversions to RR: odds and
+    hazard ratios as-is for rare outcomes; sqrt(OR) and (1 - 0.5^sqrt(HR))/(1 - 0.5^sqrt(1/HR))
+    for common ones; for a continuous outcome, a standardized difference d (`smd`, or
+    `difference` divided by the outcome's `sd`) maps to RR = exp(0.91 d). A regression
+    coefficient on a continuous outcome is a `difference`; pass the outcome's SD.
+    """
+    if scale == "difference" and not (sd is not None and sd > 0):
+        raise ValueError("scale='difference' needs the outcome's standard deviation, sd > 0")
+    values = [v for v in (estimate, ci_low, ci_high) if v is not None]
+    if not all(math.isfinite(v) for v in values):
+        raise ValueError("estimate and interval must be finite")
+    if (ci_low is None) != (ci_high is None):
+        raise ValueError("give both interval limits or neither")
+    rr = _to_rr(estimate, scale, sd)
+    low = high = e_ci = None
+    if ci_low is not None and ci_high is not None:
+        if ci_low > ci_high:
+            raise ValueError("ci_low must not exceed ci_high")
+        low, high = _to_rr(ci_low, scale, sd), _to_rr(ci_high, scale, sd)
+        if low <= 1 <= high:
+            e_ci = 1.0
+        else:
+            e_ci = _e(low if low > 1 else high)
+    return EValue(scale, rr, low, high, _e(rr), e_ci)
+
+
+@dataclass(frozen=True)
+class CooksDistance:
+    """Cook's distance and leverage for every row of an OLS fit, in input order.
+
+    `flagged` lists rows with D > `threshold` (4 / n), largest first.
+    """
+
+    distances: list[float]
+    leverage: list[float]
+    threshold: float
+    flagged: list[int]
+    n: int
+    p: int
+
+
+def cooks_distance(x: Any, y: Any, *, add_intercept: bool = True) -> CooksDistance:
+    """Cook's distance for OLS (Cook 1977): D_i = e_i^2 h_ii / (p s^2 (1 - h_ii)^2).
+
+    e = residuals, h_ii = leverage (diagonal of the hat matrix, from a thin QR), p = number of
+    coefficients, s^2 = e'e / (n - p). The 4/n cut-off is a screening rule, not a test.
+    """
+    design = np.asarray(x, dtype=float)
+    design = design.reshape(-1, 1) if design.ndim == 1 else design
+    target = to_float_array(y, "y")
+    if design.shape[0] != target.size:
+        raise ValueError("x and y must have the same number of rows")
+    if not (np.isfinite(design).all() and np.isfinite(target).all()):
+        raise ValueError("x and y must be complete and finite")
+    if add_intercept:
+        design = np.column_stack([np.ones(target.size), design])
+    n, p = design.shape
+    q, r = np.linalg.qr(design)
+    if np.linalg.matrix_rank(design) < p:
+        raise ValueError("the design matrix is rank deficient")
+    if n <= p:
+        raise InsufficientDataError("Cook's distance needs more rows than coefficients")
+    resid = target - q @ (q.T @ target)
+    hat = np.sum(q**2, axis=1)
+    s2 = float(resid @ resid) / (n - p)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        dist = resid**2 * hat / (p * s2 * (1 - hat) ** 2) if s2 > 0 else np.zeros(n)
+    dist = np.where(np.isfinite(dist), dist, np.inf)
+    threshold = 4 / n
+    order = np.argsort(-dist, kind="stable")
+    flagged = [int(i) for i in order if dist[i] > threshold]
+    return CooksDistance(dist.tolist(), hat.tolist(), threshold, flagged, n, p)
+
+
+# --- 9. Skewed data: medcouple fences, concentration and Lorenz -------------------------------
+
+
+def medcouple(values: Any) -> float:
+    """Medcouple of Brys, Hubert & Struyf (2004): a robust skewness measure in [-1, 1].
+
+    MC = median over x_i <= m <= x_j of h(x_i, x_j) = ((x_j - m) - (m - x_i)) / (x_j - x_i), with
+    m the median; pairs of values tied with m get -1, 0 or +1 by their position (the sign
+    kernel of the paper). Computed without forming the n^2 kernel: for z = x - m < 0 < z', h <= t
+    exactly when z <= z' (t - 1)/(t + 1), so the number of kernel values <= t is a sum of sorted
+    searches, and the order statistics are found by bisection on t.
+    """
+    x = np.sort(finite_values(values, "values", 3))
+    z = x - np.median(x)
+    neg, pos = z[z < 0], z[z > 0]
+    ties = int(np.sum(z == 0))
+    total = (neg.size + ties) * (pos.size + ties)
+    minus_ones = ties * neg.size + ties * (ties - 1) // 2
+
+    def count_le(t: float) -> int:
+        if t >= 1:
+            return total
+        count = minus_ones + (ties if t >= 0 else 0)
+        if neg.size and pos.size and t > -1:  # pairs straddling m have -1 < h < 1
+            threshold = pos * ((t - 1) / (t + 1))
+            count += int(np.searchsorted(neg, threshold, side="right").sum())
+        return count
+
+    def kth(k: int) -> float:
+        if count_le(-1.0) >= k:
+            return -1.0
+        low, high = -1.0, 1.0
+        while True:
+            mid = (low + high) / 2
+            if mid in (low, high):
+                return high
+            if count_le(mid) >= k:
+                high = mid
+            else:
+                low = mid
+
+    if total % 2:
+        return kth(total // 2 + 1)
+    return (kth(total // 2) + kth(total // 2 + 1)) / 2
+
+
+@dataclass(frozen=True)
+class AdjustedFences:
+    """Skewness-adjusted boxplot fences, with the classic 1.5 IQR fences for comparison."""
+
+    medcouple: float
+    q1: float
+    q3: float
+    iqr: float
+    lower: float
+    upper: float
+    n: int
+    n_below: int
+    n_above: int
+    classic_lower: float
+    classic_upper: float
+    n_classic_outside: int
+
+
+def adjusted_boxplot_fences(values: Any, *, k: float = 1.5) -> AdjustedFences:
+    """Adjusted boxplot of Hubert & Vandervieren (2008).
+
+    With MC >= 0 the fences are [Q1 - k e^(-4 MC) IQR, Q3 + k e^(3 MC) IQR]; with MC < 0,
+    [Q1 - k e^(-3 MC) IQR, Q3 + k e^(4 MC) IQR]. For right-skewed money the upper fence moves
+    out, so ordinary large orders are not flagged. Quartiles use numpy's linear definition;
+    points strictly outside a fence count as outside.
+    """
+    if k <= 0:
+        raise ValueError("k must be positive")
+    x = finite_values(values, "values", 3)
+    mc = medcouple(x)
+    q1, q3 = (float(v) for v in np.quantile(x, [0.25, 0.75]))
+    iqr = q3 - q1
+    if mc >= 0:
+        lower, upper = q1 - k * math.exp(-4 * mc) * iqr, q3 + k * math.exp(3 * mc) * iqr
+    else:
+        lower, upper = q1 - k * math.exp(-3 * mc) * iqr, q3 + k * math.exp(4 * mc) * iqr
+    c_low, c_high = q1 - k * iqr, q3 + k * iqr
+    return AdjustedFences(
+        mc, q1, q3, iqr, lower, upper, int(x.size), int(np.sum(x < lower)),
+        int(np.sum(x > upper)), c_low, c_high, int(np.sum((x < c_low) | (x > c_high))),
+    )  # fmt: skip
+
+
+@dataclass(frozen=True)
+class TopShare:
+    top_pct: float
+    n_rows: int
+    share_pct: float
+
+
+@dataclass(frozen=True)
+class Concentration:
+    """How concentrated a non-negative total is (revenue across orders).
+
+    `lorenz_population`/`lorenz_value` are cumulative shares (0 to 1, smallest values first),
+    starting at (0, 0) and ending at (1, 1). `gini` is computed from all rows, not the points.
+    """
+
+    total: float
+    n: int
+    top: list[TopShare]
+    gini: float
+    lorenz_population: list[float]
+    lorenz_value: list[float]
+
+
+def concentration(
+    values: Any,
+    *,
+    top_pct: Sequence[float] = (0.1, 1.0, 10.0),
+    max_points: int = 101,
+) -> Concentration:
+    """Top shares ("top 0.1% of orders = X% of revenue"), the Lorenz curve and the Gini index.
+
+    The top p% is the ceil(p/100 * n) largest rows. Gini G = 2 sum_i i x_(i) / (n sum x)
+    - (n + 1)/n with x ascending (equal to the mean absolute difference over 2 * mean). The
+    Lorenz curve is interpolated at `max_points` evenly spaced population shares.
+    """
+    x = np.sort(finite_values(values, "values", 1))
+    if (x < 0).any():
+        raise ValueError("values must be non-negative")
+    total = float(x.sum())
+    if total <= 0:
+        raise InsufficientDataError("the total is zero: nothing to concentrate")
+    if max_points < 2:
+        raise ValueError("max_points must be at least 2")
+    n = x.size
+    descending = x[::-1].cumsum()
+    top = []
+    for pct in top_pct:
+        if not 0 < pct <= 100:
+            raise ValueError("top_pct entries must lie in (0, 100]")
+        rows = max(1, math.ceil(pct / 100 * n - 1e-9))
+        top.append(TopShare(float(pct), rows, 100 * float(descending[rows - 1]) / total))
+    ranks = np.arange(1, n + 1)
+    gini = float(2 * np.sum(ranks * x) / (n * total) - (n + 1) / n)
+    population = np.linspace(0, 1, max_points)
+    cumulative = np.r_[0.0, x.cumsum() / total]
+    value = np.interp(population, np.arange(n + 1) / n, cumulative)
+    return Concentration(total, n, top, gini, population.tolist(), value.tolist())
+
+
+# --- 10. Moving-block bootstrap for CUSUM-type statistics ------------------------------------
+
+
+@dataclass(frozen=True)
+class BlockBootstrapTest:
+    """Moving-block bootstrap p-value for a change statistic.
+
+    p = (1 + #{T* >= T}) / (1 + n_resamples), so it can never be below `p_floor`; `hit_floor`
+    says no resample reached the observed statistic, to be printed as "p < 0.001, 999
+    resamples" rather than as an exact value.
+    """
+
+    statistic: float
+    p_value: float
+    n_resamples: int
+    n_exceed: int
+    p_floor: float
+    hit_floor: bool
+    block_length: int
+    seed: int
+    method: str
+
+
+def cusum_statistic(values: Any) -> float:
+    """max_k |S_k| / (s sqrt(n)), S_k = sum_{i<=k} (x_i - mean x), s the sample SD.
+
+    Under independence it converges to the supremum of a Brownian bridge (Kolmogorov law).
+    """
+    x = finite_values(values, "values", 3)
+    return float(_cusum_rows(x[None, :])[0])
+
+
+def _cusum_rows(rows: np.ndarray) -> np.ndarray:
+    centred = rows - rows.mean(axis=1, keepdims=True)
+    path = np.abs(np.cumsum(centred, axis=1)).max(axis=1)
+    sd = rows.std(axis=1, ddof=1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(sd > 0, path / (sd * math.sqrt(rows.shape[1])), 0.0)
+
+
+def block_length_ar1(values: Any) -> int:
+    """Block length from the AR(1) plug-in of the Politis & White (2004) rule for the moving
+    block bootstrap (corrected by Patton, Politis & White 2009).
+
+    b = (2 G^2 / D)^(1/3) n^(1/3) with G = sum |k| R(k) and D = 4/3 (sum R(k))^2; for an AR(1)
+    with lag-1 autocorrelation rho this is (6 rho^2 / (1 - rho^2)^2)^(1/3) n^(1/3). rho is
+    estimated from the demeaned series and clipped to [0, 0.95]; b is at least 1 and at most n/3.
+    """
+    x = finite_values(values, "values", 8)
+    centred = x - x.mean()
+    denominator = float(centred @ centred)
+    rho = float(centred[1:] @ centred[:-1]) / denominator if denominator > 0 else 0.0
+    rho = min(max(rho, 0.0), 0.95)
+    b = (6 * rho**2 / (1 - rho**2) ** 2) ** (1 / 3) * x.size ** (1 / 3)
+    return int(min(max(1, math.ceil(b)), x.size // 3))
+
+
+def block_bootstrap_test(
+    values: Any,
+    *,
+    statistic: Callable[[np.ndarray], float] | None = None,
+    block_length: int | None = None,
+    n_resamples: int = 999,
+    seed: int = SEED,
+) -> BlockBootstrapTest:
+    """Moving-block bootstrap (Kunsch 1989) p-value for a CUSUM-type change statistic.
+
+    The null series is x - mean(x) (no change in level); blocks of `block_length` consecutive
+    values, starting anywhere, are concatenated and cut to length n, which keeps the short-range
+    autocorrelation that an iid permutation destroys. The default block length is
+    `block_length_ar1` (1 for a series without positive lag-1 autocorrelation). The default
+    statistic is `cusum_statistic`; any callable on a 1-D array can be passed. A real shift
+    inflates the null series' variance and its autocorrelation, so the test is conservative
+    under the alternative.
+    """
+    x = finite_values(values, "values", 8)
+    n = x.size
+    length = block_length_ar1(x) if block_length is None else int(block_length)
+    if not 1 <= length < n:
+        raise ValueError("block_length must be at least 1 and shorter than the series")
+    if n_resamples < 99:
+        raise ValueError("n_resamples must be at least 99")
+    stat_rows = _cusum_rows if statistic is None else (
+        lambda rows: np.array([statistic(row) for row in rows])
+    )  # fmt: skip
+    observed = float(stat_rows(x[None, :])[0])
+    null = x - x.mean()
+    rng = np.random.default_rng(seed)
+    blocks = math.ceil(n / length)
+    exceed = 0
+    chunk = max(1, _CHUNK_CELLS // (blocks * length))
+    for start in range(0, n_resamples, chunk):
+        size = min(chunk, n_resamples - start)
+        starts = rng.integers(0, n - length + 1, (size, blocks))
+        index = (starts[:, :, None] + np.arange(length)).reshape(size, -1)[:, :n]
+        exceed += int(np.sum(stat_rows(null[index]) >= observed - 1e-12 * abs(observed)))
+    floor = 1 / (n_resamples + 1)
+    return BlockBootstrapTest(
+        observed, (1 + exceed) / (n_resamples + 1), n_resamples, exceed, floor, exceed == 0,
+        length, seed, f"moving-block bootstrap, block length {length}",
     )  # fmt: skip
