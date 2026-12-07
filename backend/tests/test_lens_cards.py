@@ -1,0 +1,293 @@
+"""The Lens cards' statistics (stats-audit D9-D11, D14-D16; API.md Wave 5 pins 1, 4, 5, 10).
+
+Numbers are asserted on the default NovaCart build and re-derived independently where a
+library offers the same method (scipy, statsmodels).
+"""
+
+import datetime as dt
+import re
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import pytest
+from scipy import stats
+from statsmodels.stats.contingency_tables import StratifiedTable
+
+from app import schemas as s
+from app.services import InsufficientDataError
+from app.services import blindspots as b
+
+NOVACART = {"dataset": "novacart"}
+STATISTICAL = {"filters": NOVACART, "lens": "statistical"}
+TRADITIONAL = {"filters": NOVACART, "lens": "traditional"}
+CAUSAL = re.compile(r"\b(caus\w*|drives?|drove|driven|because of|lifted|hurt|due to)\b", re.I)
+
+
+def post(client, url: str, body: dict[str, Any]) -> Any:
+    response = client.post(url, json=body)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.fixture(scope="module")
+def channel(api_client) -> Any:
+    return post(api_client, "/api/dashboard/chart/channel", STATISTICAL)
+
+
+@pytest.fixture(scope="module")
+def campaigns(api_client) -> Any:
+    return post(api_client, "/api/dashboard/chart/campaigns", STATISTICAL)
+
+
+@pytest.fixture(scope="module")
+def trend(api_client) -> Any:
+    return post(api_client, "/api/dashboard/chart/trend", STATISTICAL)
+
+
+def counts(data: dict[str, Any]) -> tuple[np.ndarray, ...]:
+    rows = data["rows"]
+    return tuple(
+        np.array([row[q][field] for row in rows], dtype=float)
+        for q in ("q2", "q3")
+        for field in ("orders", "sessions")
+    )
+
+
+# --- Channel card: Simpson (D9) -------------------------------------------------------------
+
+
+def test_channel_waterfall_runs_from_q2_to_q3_through_rate_and_mix(channel):
+    kitagawa = channel["lens_overlay"]["kitagawa"]
+    assert kitagawa["q2_rate_pct"] == pytest.approx(13.064, abs=1e-3)
+    assert kitagawa["rate_effect_pp"] == pytest.approx(0.589, abs=1e-3)
+    assert kitagawa["mix_effect_pp"] == pytest.approx(-0.982, abs=1e-3)
+    assert kitagawa["q3_rate_pct"] == pytest.approx(12.671, abs=1e-3)
+    assert kitagawa["q2_rate_pct"] + kitagawa["total_change_pp"] == pytest.approx(
+        kitagawa["q3_rate_pct"]
+    )
+    for key in ("total_change", "rate_effect", "mix_effect"):
+        low, high = kitagawa[f"{key}_ci_pp"]
+        assert low < kitagawa[f"{key}_pp"] < high, key
+    # The mix shift is clearly negative; the channels' own rise is not clear on its own.
+    assert kitagawa["mix_effect_ci_pp"][1] < 0
+    assert kitagawa["rate_effect_ci_pp"][0] < 0 < kitagawa["rate_effect_ci_pp"][1]
+    assert kitagawa["total_change_ci_pp"][0] < 0 < kitagawa["total_change_ci_pp"][1]
+    assert channel["lens_overlay"]["resamples"] == 2000
+
+
+def test_channel_rate_mix_intervals_match_an_independent_bootstrap(channel):
+    """The same resampling scheme rebuilt here, with another seed: the 95% limits agree to
+    within bootstrap noise."""
+    k_a, n_a, k_b, n_b = counts(channel["data"])
+    rng = np.random.default_rng(7)
+
+    def draw(k, n):
+        trials = rng.multinomial(int(n.sum()), n / n.sum(), size=4000)
+        return rng.binomial(trials, k / n).astype(float), trials.astype(float)
+
+    bk_a, bn_a = draw(k_a, n_a)
+    bk_b, bn_b = draw(k_b, n_b)
+    r_a, r_b = bk_a / bn_a, bk_b / bn_b
+    s_a = bn_a / bn_a.sum(axis=1, keepdims=True)
+    s_b = bn_b / bn_b.sum(axis=1, keepdims=True)
+    rate = 100 * ((r_b - r_a) * (s_a + s_b) / 2).sum(axis=1)
+    mix = 100 * ((s_b - s_a) * (r_a + r_b) / 2).sum(axis=1)
+    kitagawa = channel["lens_overlay"]["kitagawa"]
+    for draws, key in ((rate, "rate_effect_ci_pp"), (mix, "mix_effect_ci_pp")):
+        expected = np.quantile(draws, [0.025, 0.975])
+        assert kitagawa[key] == pytest.approx(expected, abs=0.06), key
+
+
+def test_channel_changes_are_the_quarter_differences_with_newcombe_intervals(channel):
+    rows = channel["data"]["rows"]
+    overlay = channel["lens_overlay"]
+    for row, lens in zip(rows, overlay["channels"], strict=True):
+        rates = [row[q]["orders"] / row[q]["sessions"] for q in ("q2", "q3")]
+        assert lens["change_pp"] == pytest.approx(100 * (rates[1] - rates[0]))
+        low, high = lens["change_ci_pp"]
+        assert low < lens["change_pp"] < high
+        assert low < 0 < high  # no single channel's rise is clear on its own
+    email = next(c for c in overlay["channels"] if c["channel"] == "Email")
+    assert email["change_pp"] == pytest.approx(1.951, abs=1e-3)
+    assert email["change_ci_pp"] == pytest.approx([-0.179, 4.095], abs=1e-3)
+
+
+def test_channel_sign_test_and_cmh(channel):
+    overlay = channel["lens_overlay"]
+    assert (overlay["channels_up"], overlay["channels_down"]) == (6, 0)
+    assert overlay["sign_test_p"] == pytest.approx(2 * 0.5**6)  # 0.031
+    assert overlay["sign_test_p"] == pytest.approx(stats.binomtest(6, 6).pvalue)
+    k_a, n_a, k_b, n_b = counts(channel["data"])
+    tables = np.stack(
+        [[[b_, nb - b_], [a, na - a]] for a, na, b_, nb in zip(k_a, n_a, k_b, n_b, strict=True)]
+    )
+    reference = StratifiedTable(np.moveaxis(tables, 0, -1))
+    assert overlay["cmh_p"] == pytest.approx(reference.test_null_odds(correction=False).pvalue)
+    assert overlay["cmh_p"] == pytest.approx(0.1270, abs=1e-4)
+    assert overlay["cmh_odds_ratio"] == pytest.approx(reference.oddsratio_pooled)
+
+
+def test_channel_card_verdict_judges_the_blended_rate(channel):
+    verdict = s.Verdict.model_validate(channel["verdict"])
+    data = channel["data"]["overall"]
+    q2, q3 = (data[q]["orders"] / data[q]["sessions"] for q in ("q2", "q3"))
+    assert verdict.estimate == pytest.approx(100 * (q3 - q2))
+    assert verdict.estimate == pytest.approx(-0.393, abs=1e-3)
+    assert verdict.relative_pct == pytest.approx(100 * (q3 / q2 - 1))
+    assert (verdict.unit, verdict.basis, verdict.threshold, verdict.ci_level) == (
+        "pp",
+        "rate",
+        0.5,
+        0.95,
+    )
+    # CI spans 0 and reaches past -0.5 pp: inconclusive (API.md pin 1).
+    assert verdict.ci_low < -0.5 < 0 < verdict.ci_high
+    assert verdict.state == "inconclusive"
+    assert verdict.tost_p >= 0.025 and verdict.p_value >= 0.05
+    assert channel["comparison_window"] == "2026-Q3 vs 2026-Q2"
+    assert channel["evidence_level"] == "descriptive"
+
+
+def test_traditional_cards_keep_the_window_but_carry_no_verdict(api_client):
+    for chart_id, window in (
+        ("channel", "2026-Q3 vs 2026-Q2"),
+        ("trend", "Dec 2025 – Nov 2026 · monthly"),
+        ("campaigns", "Dec 2025 – Nov 2026 · whole range"),
+    ):
+        body = post(api_client, f"/api/dashboard/chart/{chart_id}", TRADITIONAL)
+        assert body["comparison_window"] == window
+        assert "verdict" not in body and "lens_overlay" not in body
+
+
+def test_channel_lens_additions_validate(channel):
+    s.ChannelLensAdditions.model_validate(channel["lens_overlay"])
+
+
+def test_channel_statistics_are_deterministic(api_client, channel):
+    again = post(api_client, "/api/dashboard/chart/channel", STATISTICAL)
+    assert again["lens_overlay"] == channel["lens_overlay"]
+    assert again["verdict"] == channel["verdict"]
+
+
+# --- Campaigns card: within-channel shrinkage (D10) ------------------------------------------
+
+
+def test_campaigns_shrink_within_channel_and_report_tau(campaigns):
+    overlay = campaigns["lens_overlay"]
+    s.CampaignsLensAdditions.model_validate(overlay)
+    hierarchy = overlay["hierarchy"]
+    assert hierarchy["level"] == "channel"
+    # Campaigns within a channel are compatible with no real difference at all.
+    assert hierarchy["tau_pp"] == pytest.approx(0.0012, abs=1e-3)
+    assert hierarchy["tau_ci_pp"][0] == 0.0
+    assert hierarchy["tau_ci_pp"][1] == pytest.approx(1.848, abs=1e-3)
+    assert {c["channel"] for c in hierarchy["channels"]} == {
+        "Email",
+        "Paid Search",
+        "Paid Social",
+        "Referral",
+    }
+    rows = {r["campaign_id"]: r for r in overlay["rows"]}
+    for row in campaigns["data"]["rows"]:
+        lens = rows[row["campaign_id"]]
+        assert lens["cred_low_pct"] < lens["adjusted_pct"] < lens["cred_high_pct"]
+        assert 1 <= lens["rank_low"] <= lens["adjusted_rank"] <= lens["rank_high"] <= 18
+        assert lens["revenue_per_session"] == pytest.approx(row["revenue"] / row["sessions"])
+
+
+def test_campaigns_keep_the_t3_numbers_and_add_the_adjusted_rate(campaigns):
+    rows = {r["campaign_name"]: r for r in campaigns["data"]["rows"]}
+    lens = {r["campaign_id"]: r for r in campaigns["lens_overlay"]["rows"]}
+    alumni = lens[rows["Alumni Pilot"]["campaign_id"]]
+    assert (alumni["raw_rank"], alumni["shrunk_rank"]) == (1, 7)  # trap T3 unchanged
+    assert alumni["shrunk_pct"] == pytest.approx(14.221, abs=1e-3)
+    assert alumni["adjusted_pct"] == pytest.approx(14.754, abs=1e-3)  # Referral's typical rate
+    assert (alumni["rank_low"], alumni["rank_high"]) == (2, 13)
+    assert alumni["revenue_per_session_rank"] == 1
+    top = min(lens.values(), key=lambda r: r["adjusted_rank"])
+    assert next(n for n, r in rows.items() if r["campaign_id"] == top["campaign_id"]) == (
+        "Win-Back Series"
+    )
+    assert top["adjusted_pct"] == pytest.approx(17.825, abs=1e-3)
+
+
+def test_revenue_ranks_share_ties():
+    frame = pd.DataFrame({"revenue": [10.0, 30.0, 30.0, 5.0], "sessions": [1, 2, 2, 1]})
+    per_session, ranks = b.revenue_ranks(frame)
+    assert per_session == [10.0, 15.0, 15.0, 5.0]
+    assert ranks == [3, 1, 1, 4]
+
+
+def test_the_hierarchy_needs_three_campaigns():
+    frame = pd.DataFrame(
+        {"campaign_id": [1, 2], "orders": [3, 4], "sessions": [30, 40], "channel": ["A", "B"]}
+    )
+    with pytest.raises(InsufficientDataError):
+        b.campaign_hierarchy(frame)
+
+
+def test_a_channel_filter_keeps_the_hierarchy(api_client):
+    body = {"filters": NOVACART | {"channels": ["Email"]}, "lens": "statistical"}
+    overlay = post(api_client, "/api/dashboard/chart/campaigns", body)["lens_overlay"]
+    assert [c["channel"] for c in overlay["hierarchy"]["channels"]] == ["Email"]
+    assert all("adjusted_pct" in row for row in overlay["rows"])
+
+
+# --- Trend card: a related event, not a cause (D11) -----------------------------------------
+
+
+def test_trend_marks_the_latency_step_as_a_related_event(trend):
+    (event,) = trend["lens_overlay"]["changepoints"]
+    assert (event["kind"], event["date"]) == ("related_event", "2026-08-12")
+    assert event["label"] == "related event (mobile checkout latency)"
+    assert "expected_range" not in trend["lens_overlay"]  # W6 L-VIZ
+    assert trend["comparison_window"] == "Dec 2025 – Nov 2026 · monthly"
+    assert trend["evidence_level"] == "descriptive"
+    assert "verdict" not in trend
+
+
+# --- Blindspots: evidence levels and associational wording (D16) ----------------------------
+
+
+def test_every_blindspot_has_an_evidence_level_and_no_causal_verb(api_client):
+    spots = post(api_client, "/api/dashboard/blindspots", {"filters": NOVACART})["blindspots"]
+    assert len(spots) == 7
+    levels = {spot["kind"]: spot["evidence_level"] for spot in spots}
+    assert levels.pop("confounding") == "adjusted_association"
+    assert set(levels.values()) == {"descriptive"}
+    for spot in spots:
+        assert not CAUSAL.search(spot["title"] + " " + spot["summary"]), spot["kind"]
+        s.Blindspot.model_validate(spot)
+
+
+def test_the_simpson_blindspot_states_the_sign_test(api_client):
+    spots = post(api_client, "/api/dashboard/blindspots", {"filters": NOVACART})["blindspots"]
+    simpson = next(spot for spot in spots if spot["kind"] == "simpson")
+    assert simpson["title"] == "Conversion rose in every channel while the total fell"
+    assert simpson["evidence"]["channels_up"] == 6
+    assert simpson["evidence"]["sign_test_p_value"] == pytest.approx(0.03125)
+    assert "unlikely by chance alone (p = 0.031)" in simpson["summary"]
+    assert "no single channel's change is clear on its own" in simpson["summary"]
+    assert "−0.982 pp on the mix and +0.589 pp" in simpson["summary"]
+
+
+# --- Labels ----------------------------------------------------------------------------------
+
+
+def test_period_and_range_names():
+    month = b.Period("2026-11", dt.date(2026, 11, 1), dt.date(2026, 11, 30))
+    quarter = b.Period("2026-Q3", dt.date(2026, 7, 1), dt.date(2026, 9, 30))
+    assert (b.period_name(month), b.period_name(quarter)) == ("Nov 2026", "2026-Q3")
+    assert b.range_name(dt.date(2025, 12, 1), dt.date(2026, 11, 30)) == "Dec 2025 – Nov 2026"
+    assert b.range_name(dt.date(2026, 2, 1), dt.date(2026, 2, 28)) == "Feb 2026"
+    assert b.range_name(dt.date(2026, 2, 3), dt.date(2026, 11, 30)) == "2026-02-03 – 2026-11-30"
+
+
+@pytest.mark.parametrize(
+    ("value", "unit", "text"),
+    [(-0.7099, "pp", "−0.71 pp"), (13.86, "pp", "+13.9 pp"), (-5.469, "%", "−5.47%"),
+     (0.0, "pp", "0 pp"), (1234.5, "%", "+1,234%")],
+)  # fmt: skip
+def test_signed_numbers_use_three_significant_figures(value, unit, text):
+    assert b._signed(value, unit) == text
