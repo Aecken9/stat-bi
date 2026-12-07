@@ -38,6 +38,16 @@ def _check_one_sided(alpha: float) -> None:
         raise ValueError("alpha must lie strictly between 0 and 0.5 for a one-sided test")
 
 
+def _snap(diff: float, se: float, scale: float) -> tuple[float, float]:
+    """Treat a difference or SE within rounding of zero (relative to the data's `scale`) as 0.
+
+    An exact fit (constant series, a pure weekday pattern) leaves ~1e-14 noise in both, and
+    their ratio would otherwise be an arbitrary "significant" statistic.
+    """
+    tol = 64 * np.finfo(float).eps * max(scale, np.finfo(float).tiny)
+    return (0.0 if abs(diff) <= tol else diff), (0.0 if se <= tol else se)
+
+
 def _signed_stat(diff: float, se: float) -> float:
     """diff / se; with se = 0, 0 for no difference and +/-inf otherwise (a certain change)."""
     if se > 0:
@@ -315,7 +325,7 @@ def tost_proportions(
         label = "Farrington-Manning score TOST"
     elif method == "newcombe":
         p_lower = _newcombe_tail(ka, na, kb, nb, -delta)
-        p_upper = 1 - _newcombe_tail(ka, na, kb, nb, delta)
+        p_upper = _newcombe_tail(ka, na, kb, nb, delta, complement=True)
         label = "TOST by inverting the Newcombe hybrid score interval"
     else:
         raise ValueError("method must be 'newcombe' or 'score'")
@@ -374,12 +384,15 @@ def _newcombe(ka: int, na: int, kb: int, nb: int, alpha: float) -> tuple[float, 
     return low, high
 
 
-def _newcombe_tail(ka: int, na: int, kb: int, nb: int, value: float) -> float:
+def _newcombe_tail(
+    ka: int, na: int, kb: int, nb: int, value: float, *, complement: bool = False
+) -> float:
     """One-sided p for H1: p_b - p_a > `value`, by inverting the Newcombe interval.
 
     For d > value it is the one-sided level at which the lower bound reaches `value`; for
     d < value, 1 minus the level at which the upper bound does; 0.5 at d = value. So the
     1 - 2*alpha interval's lower bound exceeds `value` exactly when this p is below alpha.
+    `complement=True` returns 1 - p (H1: p_b - p_a < value) without the cancellation of 1 - p.
     """
     d = kb / nb - ka / na
     if d == value:
@@ -396,6 +409,8 @@ def _newcombe_tail(ka: int, na: int, kb: int, nb: int, value: float) -> float:
         # At z = 0 the Wilson bounds collapse to the rates, so gap(0) = d - value: always the
         # opposite sign to gap(top) here, even when d and value differ only by rounding.
         level = float(stats.norm.sf(optimize.brentq(gap, 0.0, top, xtol=1e-12)))
+    if complement:
+        return 1 - level if d > value else level
     return level if d > value else 1 - level
 
 
@@ -1161,8 +1176,10 @@ def per_day_change(
             raise ValueError("dates must have one entry per day")
         if len(set(wa)) == 7 and len(set(wb)) == 7:
             weekdays = np.r_[wa, wb]
+    scale = float(np.max(np.abs(np.r_[a, b])))
     if weekdays is None:
         diff, se, df = _welch(a, b)
+        diff, se = _snap(diff, se, scale)
         q = float(stats.t.isf(alpha / 2, df))
         var_a = a.var(ddof=1) / a.size
         stat = _signed_stat(diff, se)
@@ -1185,7 +1202,7 @@ def per_day_change(
     if df < 1:
         raise InsufficientDataError("too few days to adjust for the day of week")
     cov = float(resid @ resid) / df * np.linalg.inv(design.T @ design)
-    diff, se = float(coef[1]), math.sqrt(cov[1, 1])
+    diff, se = _snap(float(coef[1]), math.sqrt(cov[1, 1]), scale)
     q = float(stats.t.isf(alpha / 2, df))
     # Weekday-balanced level of period a: c'beta with c = (1, 0, 1/7, ..., 1/7).
     c = np.r_[1.0, 0.0, np.full(6, 1 / 7)]

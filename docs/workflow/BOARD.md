@@ -810,3 +810,14 @@ threshold defaults, any generator change).
 - Open questions / follow-ups:
   - statsmodels 0.15 bugs: `score_test_proportions_2indep` with `value ≠ 0` uses `count0*diff` where Miettinen–Nurminen has `nobs0*diff` (wrong restricted MLE); `medcouple(use_fast=True)` is wrong with ties. Do not use either as a reference
   - Known limits, documented in the docstrings: all intervals are conditional on the empirical-Bayes τ and ω; the revenue bridge and rate/mix bootstraps treat days and sessions as independent; per-day OLS ignores autocorrelation; clustering cannot see logged-out sessions of known customers (if anonymous sessions belong to known customers, the SE is understated: 89% coverage in that simulation)
+- Gemini cross-review fix pass (verdict: changes needed): every MUST, SHOULD and NIT is fixed in `f4b158a` and the follow-up commit:
+  - Newcombe TOST no longer fails when d equals the margin up to rounding
+  - a per-day change with zero SE is a certain change (±inf, p = 0), and rounding noise from an exact fit counts as zero
+  - every TOST requires 0 < alpha < 0.5
+  - `proportion_mde` stays finite: `mde_increase`/`mde_decrease` may be None, a new `direction` field says which, and `mde_sentence` reads "increases of …" when only one direction is detectable
+  - clustered ratios use t with G − 1 df (`df` field; `RatioDifference.z` is renamed `statistic`). With 12 strongly clustered customers t covers 88% and normal 86%; at G = 30, 91% and 90%. Treat G < 30 as approximate
+  - CMH, `score_z` and shrinkage validate their counts
+  - edge cases in `_bca_level`, `sample_size`, `_to_rr` and `cooks_distance`
+  - a two-channel closed-form check of the shrinkage posterior (Henderson's prediction-error variance)
+
+  `stats-verifier` re-ran on the changed functions: all correct, apart from the rounding-noise case and an upper-tail precision loss, both now fixed. `uv run pytest -q`: 812 passed; `ruff` clean

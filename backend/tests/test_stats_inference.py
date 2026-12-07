@@ -1093,3 +1093,30 @@ def test_hierarchical_two_channel_posterior_matches_the_mixed_model_formulas():
     low = special.logit(np.array([u.ci_low_pct for u in result.units]) / 100)
     high = special.logit(np.array([u.ci_high_pct for u in result.units]) / 100)
     np.testing.assert_allclose((high - low) / (2 * 1.959964), np.sqrt(np.diag(pev)), rtol=1e-6)
+
+
+def test_per_day_change_ignores_rounding_noise_in_an_exact_fit():
+    d_a, d_b = pd.date_range("2026-10-01", periods=14), pd.date_range("2026-11-01", periods=14)
+    flat = per_day_change([100.0] * 14, [100.0] * 14, dates_a=d_a, dates_b=d_b)
+    assert flat.diff_per_day == 0.0 and flat.p_value == 1.0
+    pattern = 100 + 30 * (d_a.day_of_week >= 5)
+    same = per_day_change(pattern, 100 + 30 * (d_b.day_of_week >= 5), dates_a=d_a, dates_b=d_b)
+    assert same.p_value == 1.0
+    assert per_day_change([0.1] * 3, [0.1] * 4).p_value == 1.0
+
+
+def test_cluster_ratio_interval_uses_t_with_g_minus_1_df():
+    rng = np.random.default_rng(SEED + 11)
+    y, ids, _ = _clustered_sessions(rng, clusters=15, anonymous=0)
+    result = cluster_ratio(y, cluster=ids)
+    q = stats.t.isf(0.025, 14)
+    assert result.df == 14
+    assert (result.ci_low, result.ci_high) == pytest.approx(
+        (result.ratio - q * result.se, result.ratio + q * result.se)
+    )
+
+
+def test_newcombe_tost_keeps_precision_for_tiny_p():
+    result = tost_proportions(72, 73, 190, 344, 0.5)
+    low = confint_proportions_2indep(190, 344, 72, 73, method="newcomb", alpha=2 * result.p_upper)
+    assert 100 * low[1] == pytest.approx(0.5, abs=1e-6)
