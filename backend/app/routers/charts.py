@@ -251,4 +251,25 @@ def aov(queries: Queries, filters: Filters, lens: Lens) -> Chart:
     return data, overlay
 
 
-CHARTS = {"trend": trend, "channel": channel, "campaigns": campaigns, "aov": aov}
+def revenue_bridge(queries: Queries, filters: Filters, lens: Lens) -> Chart:
+    """Stub (API.md Wave 5 pin 3): the pinned shape with nothing computed until L-KPI."""
+    data = {
+        "target": "revenue",
+        "comparison_window": None,
+        "previous_total": None,
+        "current_total": None,
+        "total_usd": None,
+        "total_pct": None,
+        "total_log_change": None,
+        "steps": [],
+    }
+    return data, None
+
+
+CHARTS = {
+    "trend": trend,
+    "channel": channel,
+    "campaigns": campaigns,
+    "aov": aov,
+    "revenue_bridge": revenue_bridge,
+}

@@ -35,12 +35,48 @@ BlindspotKind = Literal[
     "multiple_testing",
 ]
 StatLabModule = Literal["hypothesis", "regression", "timeseries", "distribution"]
-ChartId = Literal["trend", "channel", "campaigns", "aov"]
+ChartId = Literal["trend", "channel", "campaigns", "aov", "revenue_bridge"]
 KpiId = Literal["sessions", "conversion", "revenue", "aov", "net_margin"]
 KpiUnit = Literal["count", "pct", "usd"]
 ErrorCode = Literal["bad_filter", "dataset_not_found", "insufficient_data", "upload_invalid"]
 
 Probability = Annotated[float, Field(ge=0, le=1)]
+
+# --- Wave 5 shared types (API.md "Wave 5 pins" 1 and 4) -------------------------------------
+
+VerdictState = Literal["clear_change", "inconclusive", "no_meaningful_change", "insufficient_data"]
+VerdictUnit = Literal["pp", "pct", "usd", "count", "ms", "units"]
+VerdictBasis = Literal["per_day", "total", "rate", "mean", "median"]
+EvidenceLevel = Literal["randomized", "quasi_experimental", "adjusted_association", "descriptive"]
+Segment = Literal["all", "retail", "wholesale"]
+ContinuousMethod = Literal["welch_bca", "quantile", "mann_whitney"]
+StudyDesign = Literal["randomized", "before_after", "observational_groups"]
+ControlRole = Literal["pre_treatment", "post_treatment"]
+
+
+class Verdict(ApiModel):
+    """The three-state answer to "did it change?", always about the *change*, never a level."""
+
+    state: VerdictState = Field(
+        description="clear_change: the CI excludes 0 · no_meaningful_change: the CI lies inside "
+        "±threshold (TOST) · inconclusive: neither · insufficient_data: too little data to test"
+    )
+    estimate: float | None = Field(description="The change (latest minus previous), in `unit`")
+    ci_low: float | None = Field(description="CI of the change, in `unit`")
+    ci_high: float | None
+    ci_level: Probability = Field(description="Coverage of the interval, e.g. 0.95")
+    relative_pct: float | None = Field(
+        default=None, description="The change relative to the previous value, in percent"
+    )
+    unit: VerdictUnit
+    threshold: float | None = Field(
+        ge=0, description="Smallest change worth acting on, in `unit`; null: none set (no TOST)"
+    )
+    p_value: Probability | None
+    tost_p: Probability | None = Field(description="TOST p against ±threshold; null without one")
+    method: str = Field(description='Short text, e.g. "Newcombe score CI, cluster-robust"')
+    basis: VerdictBasis
+
 
 # Left open on purpose in v1 (see API.md); the Wave 2 lanes pin these down.
 ChartData = dict[str, Any]
@@ -83,6 +119,9 @@ class Blindspot(ApiModel):
     summary: str
     evidence: dict[str, float | str]
     investigate: StatLabPreset
+    evidence_level: EvidenceLevel | None = Field(
+        default=None, description="What the design supports (Wave 5 pin 4); null until filled in"
+    )
 
 
 class ExecutiveSummary(ApiModel):
@@ -107,9 +146,14 @@ class StatDetails(ApiModel):
 class Interpretation(ApiModel):
     executive: ExecutiveSummary
     details: StatDetails
+    evidence_level: EvidenceLevel | None = Field(
+        default=None, description="What the design supports (Wave 5 pin 4); null until filled in"
+    )
 
 
 class KpiLens(ApiModel):
+    """Deprecated by Wave 5 pin 2: L-KPI stops sending `lens` once the strip reads `verdict`."""
+
     ci_low: float
     ci_high: float
     median: float | None = None
@@ -127,6 +171,33 @@ class Kpi(ApiModel):
         description="Relative change from `previous`, in percent; null when `previous` is 0"
     )
     lens: KpiLens | None = None
+    # Wave 5 pin 2. Optional until L-KPI fills them in.
+    verdict: Verdict | None = Field(
+        default=None, description="Statistical lens only: the verdict on the change"
+    )
+    basis: VerdictBasis | None = Field(
+        default=None, description="What the headline change compares: per_day for flows"
+    )
+    per_day_value: float | None = Field(default=None, description="Flows: `value` / days")
+    per_day_previous: float | None = Field(default=None, description="Flows: `previous` / days")
+    median: float | None = Field(default=None, description="AOV: median order value, latest")
+    median_previous: float | None = Field(default=None, description="AOV: median, previous")
+    segment_note: str | None = Field(
+        default=None, description='e.g. "retail orders; 6 wholesale orders shown separately"'
+    )
+    comparison_window: str | None = Field(
+        default=None, description='e.g. "Nov 2026 vs Oct 2026 · per day"'
+    )
+
+
+class KpiThresholds(ApiModel):
+    """Smallest change worth acting on, per KPI, in its verdict unit (Wave 5 pin 2)."""
+
+    sessions: float | None = Field(default=None, gt=0, description="% per day; default 5")
+    conversion: float | None = Field(default=None, gt=0, description="pp; default 0.5")
+    revenue: float | None = Field(default=None, gt=0, description="% per day; default 5")
+    aov: float | None = Field(default=None, gt=0, description="USD; default 5")
+    net_margin: float | None = Field(default=None, gt=0, description="% per day; default 5")
 
 
 class Coef(ApiModel):
@@ -247,6 +318,9 @@ class OverviewCheck(ApiModel):
     investigate: StatLabPreset | None = Field(
         description="Null when no Stat Lab module can run on the table; the message says why"
     )
+    evidence_level: EvidenceLevel | None = Field(
+        default=None, description="What the design supports (Wave 5 pin 4); null until filled in"
+    )
 
 
 class DatasetOverviewResponse(ApiModel):
@@ -276,24 +350,159 @@ class FilterOptionsResponse(ApiModel):
 class KpisRequest(ApiModel):
     filters: Filters
     lens: Lens
+    thresholds: KpiThresholds | None = Field(
+        default=None, description="Per-KPI thresholds; a missing KPI uses its default"
+    )
 
 
 class KpisResponse(ApiModel):
     kpis: list[Kpi]
     sql: SqlTrace
+    comparison_window: str | None = Field(default=None, description='e.g. "Nov 2026 vs Oct 2026"')
+
+
+class ChartOptions(ApiModel):
+    segment: Segment | None = Field(default=None, description="aov chart only; default all")
+    target: Literal["revenue", "net_profit"] | None = Field(
+        default=None, description="revenue_bridge only; default revenue"
+    )
 
 
 class ChartRequest(ApiModel):
     filters: Filters
     lens: Lens
-    options: dict[str, Any] | None = None
+    options: ChartOptions | None = None
+
+
+# --- Revenue bridge (Wave 5 pin 3) ---
+
+BridgeStepId = Literal["calendar_days", "traffic_per_day", "conversion", "aov", "margin_pct"]
+
+
+class RevenueBridgeStep(ApiModel):
+    id: BridgeStepId
+    label: str
+    previous: float = Field(description="The factor in the previous window, in `unit`")
+    current: float
+    unit: Literal["count", "pct", "usd"] = Field(
+        description="days and sessions/day: count; conversion and margin: pct; AOV: usd"
+    )
+    log_change: float = Field(description="ln(current / previous); steps sum to the total")
+    effect_pct: float = Field(description="100 × (exp(log_change) − 1)")
+    effect_usd: float = Field(description="total_usd × log_change / total_log_change (LMDI)")
+
+
+class RevenueBridgeData(ApiModel):
+    target: Literal["revenue", "net_profit"]
+    comparison_window: str | None
+    previous_total: float | None = Field(description="USD; null in the stub")
+    current_total: float | None
+    total_usd: float | None
+    total_pct: float | None
+    total_log_change: float | None
+    steps: list[RevenueBridgeStep] = Field(description="Calendar, traffic, conversion, AOV, margin")
+
+
+class RevenueBridgeStepInterval(ApiModel):
+    id: BridgeStepId
+    ci_low_usd: float | None = Field(description="Null for calendar_days, which is exact")
+    ci_high_usd: float | None
+    ci_low_pct: float | None
+    ci_high_pct: float | None
+
+
+class RevenueBridgeOverlay(ApiModel):
+    method: str
+    resamples: int = Field(ge=0)
+    ci_level: Probability
+    steps: list[RevenueBridgeStepInterval]
 
 
 class ChartResponse(ApiModel):
     chart_id: ChartId
-    data: ChartData
-    lens_overlay: LensOverlay | None = None
+    # The typed members are the revenue bridge's; the other charts stay open (API.md).
+    data: RevenueBridgeData | ChartData
+    lens_overlay: RevenueBridgeOverlay | LensOverlay | None = None
     sql: SqlTrace
+    # Wave 5 pins 4 and 5 (D14, D15, D16). Optional until the W5b lanes fill them in.
+    comparison_window: str | None = Field(
+        default=None, description='Printed on every card, e.g. "2026-Q3 vs 2026-Q2"'
+    )
+    verdict: Verdict | None = Field(
+        default=None, description="Statistical lens only: the card's one verdict pill"
+    )
+    evidence_level: EvidenceLevel | None = None
+
+
+# --- Lens-card additions inside open dicts (Wave 5 pin 10) ---
+# These pin the keys W5b adds inside `data` / `lens_overlay`, which stay open dicts. They are not
+# in the OpenAPI document: builders may `model_dump()` them, and test_schemas validates the
+# examples in frontend/src/mocks/w5/ against them. Other keys pass (`extra="allow"`).
+
+
+class OpenAdditions(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+
+Interval = tuple[float, float]
+
+
+class KitagawaAdditions(OpenAdditions):
+    total_change_ci_pp: Interval | None
+    rate_effect_ci_pp: Interval | None
+    mix_effect_ci_pp: Interval | None
+
+
+class ChannelRowAdditions(OpenAdditions):
+    change_pp: float = Field(description="q3 rate minus q2 rate, in points")
+    change_ci_pp: Interval | None
+
+
+class ChannelLensAdditions(OpenAdditions):
+    kitagawa: KitagawaAdditions
+    channels: list[ChannelRowAdditions]
+    channels_up: int = Field(ge=0)
+    sign_test_p: Probability | None
+    cmh_p: Probability | None = Field(description="Cochran-Mantel-Haenszel, strata = channels")
+    resamples: int = Field(ge=0, description="Bootstrap resamples behind the CIs")
+
+
+class CampaignHierarchy(OpenAdditions):
+    level: Literal["channel"]
+    method: str
+    tau_pp: float = Field(ge=0, description="Between-campaign SD of the true rate, in points")
+    tau_ci_pp: Interval | None
+
+
+class CampaignRowAdditions(OpenAdditions):
+    adjusted_pct: float = Field(description="Within-channel (hierarchical) adjusted rate")
+    cred_low_pct: float
+    cred_high_pct: float
+    rank_low: int = Field(ge=1)
+    rank_high: int = Field(ge=1)
+    revenue_per_session: float = Field(description="USD")
+
+
+class CampaignsLensAdditions(OpenAdditions):
+    hierarchy: CampaignHierarchy
+    rows: list[CampaignRowAdditions]
+
+
+class TrendAnnotationAdditions(OpenAdditions):
+    kind: Literal["related_event", "changepoint"]
+    label: str = Field(description='e.g. "related event (mobile checkout latency)"')
+
+
+class ExpectedRangePoint(ApiModel):
+    period: str
+    metric: str
+    low: float
+    high: float
+
+
+class TrendLensAdditions(OpenAdditions):
+    changepoints: list[TrendAnnotationAdditions]
+    expected_range: list[ExpectedRangePoint] | None
 
 
 class BlindspotsRequest(ApiModel):
@@ -315,6 +524,29 @@ class HypothesisRequest(ApiModel):
     groups: tuple[str, str] | None = None
     # default_factory keeps `default` out of the JSON schema, so the generated TS field is optional.
     alpha: float = Field(default_factory=lambda: 0.05, gt=0, lt=1, description="Default 0.05")
+    # Wave 5 pin 6
+    threshold: float | None = Field(
+        default=None, ge=0, description="Smallest change worth acting on, in the verdict's unit"
+    )
+    continuous_method: ContinuousMethod | None = Field(
+        default=None, description="Continuous metrics only; default welch_bca"
+    )
+    cluster_by: str | None = Field(
+        default=None, description="Uploads: an id column to cluster on; NovaCart: customer_id"
+    )
+
+
+class PowerAtTarget(ApiModel):
+    target: float = Field(description="The effect to detect, in `unit`")
+    unit: VerdictUnit
+    power: Probability = Field(description="Power at this volume to detect `target`")
+    n_needed: int | None = Field(ge=0, description="Per group, for 80% power")
+
+
+class DollarImpact(ApiModel):
+    per_month: float = Field(description="USD per month if the change holds")
+    ci_low: float | None
+    ci_high: float | None
 
 
 class HypothesisResponse(ApiModel):
@@ -322,6 +554,22 @@ class HypothesisResponse(ApiModel):
     interpretation: Interpretation
     charts: Charts
     sql: SqlTrace
+    # Wave 5 pin 6. Optional until L-LAB-TESTS fills them in.
+    design: StudyDesign | None = Field(
+        default=None, description="before_after when the grouping is a date part"
+    )
+    verdict: Verdict | None = Field(default=None, description="Null for the all-groups form")
+    power_at_target: PowerAtTarget | None = None
+    mde_text: str | None = Field(
+        default=None,
+        description='e.g. "At this volume a monthly comparison can reliably '
+        'detect changes of 1.9 pp (about 15%)."',
+    )
+    dollar_impact: DollarImpact | None = None
+    clustered_by: str | None = Field(default=None, description="Null: rows are independent")
+    continuous_method: ContinuousMethod | None = Field(
+        default=None, description="The method used; null for binary metrics"
+    )
 
 
 class RegressionRequest(ApiModel):
@@ -330,6 +578,14 @@ class RegressionRequest(ApiModel):
     predictors: list[str] = Field(min_length=1)
     controls: list[str]
     family: Literal["ols", "logit"]
+    # Wave 5 pin 7
+    control_roles: dict[str, ControlRole] | None = Field(
+        default=None, description="Per control: measured before or after the treatment"
+    )
+    outcome_basis: Literal["per_order", "per_customer"] | None = Field(
+        default=None, description="per_customer: margin per exposed customer, zeros included"
+    )
+    exclude_segment: Literal["wholesale"] | None = None
 
 
 class RegressionFit(ApiModel):
@@ -343,6 +599,40 @@ class Vif(ApiModel):
     vif: float
 
 
+class EValue(ApiModel):
+    estimate: float = Field(ge=1, description="E-value of the point estimate")
+    ci_limit: float | None = Field(ge=1, description="E-value of the CI limit nearer the null")
+
+
+class InfluentialRow(ApiModel):
+    row_id: int | str
+    cooks_d: float = Field(ge=0)
+    leverage: float | None = None
+    outcome: float | None = None
+
+
+class Influence(ApiModel):
+    top_rows: list[InfluentialRow] = Field(description="Largest Cook's distance first")
+    max_cooks_d: float = Field(ge=0)
+    threshold: float = Field(description="The flag line, e.g. 4 / n")
+
+
+class RegressionSensitivity(ApiModel):
+    kind: Literal["main", "robust_huber", "without_wholesale", "per_customer"]
+    label: str
+    estimate: float = Field(description="The treatment coefficient")
+    ci_low: float | None
+    ci_high: float | None
+    p_value: Probability | None
+    n: int = Field(ge=0)
+
+
+class ControlWarning(ApiModel):
+    control: str
+    role: ControlRole
+    message: str = Field(description="Why conditioning on it can bias the estimate")
+
+
 class RegressionResponse(ApiModel):
     naive: list[Coef]
     adjusted: list[Coef]
@@ -351,6 +641,19 @@ class RegressionResponse(ApiModel):
     interpretation: Interpretation
     charts: Charts
     sql: SqlTrace
+    # Wave 5 pin 7. Optional until L-LAB-DRIVER fills them in.
+    wording: Literal["adjusted association"] | None = None
+    treatment: str | None = Field(default=None, description="The term the diagnostics are about")
+    e_value: EValue | None = None
+    treatment_vif: float | None = None
+    rows_dropped: int | None = Field(default=None, ge=0, description="Missing values")
+    standardized: list[Coef] | None = Field(
+        default=None, description="Adjusted model, numeric inputs per 2 SD (Gelman)"
+    )
+    influence: Influence | None = None
+    sensitivity: list[RegressionSensitivity] | None = None
+    plausibility_warning: str | None = None
+    control_warnings: list[ControlWarning] | None = None
 
 
 class TimeseriesRequest(ApiModel):
@@ -358,6 +661,9 @@ class TimeseriesRequest(ApiModel):
     metric: str
     freq: Literal["D", "W"]
     horizon: int = Field(default_factory=lambda: 30, ge=1, le=365, description="Default 30")
+    statistic: Literal["mean", "p75", "p95"] | None = Field(
+        default=None, description="checkout_latency_ms only; default mean"
+    )
 
 
 class StlPoint(ApiModel):
@@ -383,18 +689,64 @@ class ForecastPoint(ApiModel):
     hi95: float
 
 
+class LevelShift(ApiModel):
+    date: dt.date = Field(description="First day of the new level")
+    size: float = Field(description="Signed step (after minus before), metric units")
+    ci_low: float | None
+    ci_high: float | None
+    removed_from_stl: bool = Field(description="True: `stl` decomposes the series minus the step")
+
+
+class CusumP(ApiModel):
+    value: Probability = Field(description="Block-bootstrap p; the floor is 1 / (resamples + 1)")
+    resamples: int = Field(ge=1)
+    floor_hit: bool = Field(description='True: print "p < floor", not the value')
+    block_length: int | None = Field(default=None, ge=1, description="Days per block")
+
+
+class VarianceChange(ApiModel):
+    detected: bool
+    date: dt.date | None
+    ratio: float | None = Field(description="SD after / SD before")
+    p_value: Probability | None
+
+
+class Backtest(ApiModel):
+    coverage_80: float = Field(ge=0, le=1, description="Share of held-out points inside the 80%")
+    coverage_95: float = Field(ge=0, le=1)
+    windows: int = Field(ge=0, description="Rolling origins")
+    horizon: int | None = Field(default=None, ge=1, description="Periods ahead per window")
+
+
 class TimeseriesResponse(ApiModel):
     stl: list[StlPoint]
     changepoints: list[Changepoint]
     forecast: list[ForecastPoint]
     interpretation: Interpretation
     sql: SqlTrace
+    # Wave 5 pin 9. Optional until L-LAB-TS fills them in.
+    statistic: Literal["mean", "p75", "p95"] | None = None
+    level_shift: LevelShift | None = None
+    cusum_p: CusumP | None = None
+    variance_change: VarianceChange | None = None
+    backtest: Backtest | None = None
+    forecast_fit_from: dt.date | None = Field(
+        default=None, description="First date the forecast model is fitted on (post-break)"
+    )
+    forecast_caveats: list[str] | None = Field(
+        default=None, description='e.g. "12 months of data: no annual or holiday seasonality"'
+    )
 
 
 class DistributionRequest(ApiModel):
     filters: Filters
     metric: str
     trim_pct: float = Field(ge=0, le=5)
+    # Wave 5 pin 8
+    segment: Segment | None = Field(default=None, description="NovaCart only; default all")
+    qq: Literal["normal", "lognormal"] | None = Field(
+        default=None, description="Default lognormal for positive money, else normal"
+    )
 
 
 class DistributionSummary(ApiModel):
@@ -416,6 +768,28 @@ class SensitivityPoint(ApiModel):
     mean: float
 
 
+class QqPoint(ApiModel):
+    theoretical: float
+    sample: float
+
+
+class Concentration(ApiModel):
+    top_0_1_pct_share: float = Field(description="Percent of the total held by the top 0.1%")
+    top_1_pct_share: float
+
+
+class LorenzPoint(ApiModel):
+    population_pct: float = Field(ge=0, le=100, description="Smallest values first")
+    value_pct: float
+
+
+class TailSensitivityPoint(ApiModel):
+    top_pct: float = Field(ge=0, description="Share of the largest values removed")
+    n_removed: int = Field(ge=0)
+    mean: float
+    median: float
+
+
 class DistributionResponse(ApiModel):
     summary: DistributionSummary
     histogram: dict[str, Any]
@@ -425,6 +799,18 @@ class DistributionResponse(ApiModel):
     sensitivity: list[SensitivityPoint]
     interpretation: Interpretation
     sql: SqlTrace
+    # Wave 5 pin 8. Optional until L-LAB-DIST fills them in.
+    segment: Segment | None = None
+    qq_kind: Literal["normal", "lognormal"] | None = None
+    fence_method: Literal["iqr", "medcouple", "log_iqr"] | None = None
+    clipped_points: list[QqPoint] | None = Field(
+        default=None, description="Q-Q points outside the drawn range, to annotate"
+    )
+    concentration: Concentration | None = None
+    lorenz: list[LorenzPoint] | None = None
+    tail_sensitivity: list[TailSensitivityPoint] | None = Field(
+        default=None, description='Top tail only: a "robustness check", not an answer'
+    )
 
 
 # --- Stat Lab options (Wave 3) --------------------------------------------------------------
