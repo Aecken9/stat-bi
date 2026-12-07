@@ -1,0 +1,331 @@
+StatLens BI — Statistical Audit & Roadmap
+Dec 7, 2026 · @Aidan
+Executive summary
+The statistical core is better than most commercial BI tools. The arithmetic I could recompute from the screenshots is correct, and the Simpson's paradox, Empirical Bayes and mean-versus-median features are exactly the right instincts. The risks are elsewhere: a few tests answer a different question than the one the UI claims, several displays mix up estimands, and the product turns "not significant" into "noise". That last habit will cause real business mistakes.
+The fixes, ranked by how much damage each would do in production:
+#
+Issue
+Where
+Severity
+1
+"Noise" badge on non-significant results. Nov conversion's CI runs to −2.1 pp (a 16% relative drop), which is not "noise". Use Signal / Inconclusive / Stable, with equivalence testing against a business threshold.
+KPI tiles, Stat Lab
+Critical
+2
+Observed (post-hoc) power, 17.5%, is shown. It is a direct function of p and adds no information. Remove it; keep the MDE.
+Hypothesis & A/B
+Critical
+3
+The promo model conditions on purchase and on self-selected code use. "Use the adjusted estimate" overclaims causality, and −$41 exceeds the plausible face value of SAVE20.
+Driver & Confounding
+Critical
+4
+Conversion treated as independent Bernoulli sessions. Sessions cluster within users, so CIs are too narrow. Use the delta method or user-level analysis.
+Every conversion CI and test
+High
+5
+The tile shows −3.0% sessions while its test compares daily rates (+0.2%/day, p = 0.93). Oct has 31 days, Nov 30. Normalize and label it.
+KPI tiles
+High
+6
+Month-vs-month comparisons run as an "A/B test". Time periods are not randomized arms; seasonality and holidays confound them.
+Hypothesis & A/B
+High
+7
+A latency changepoint is annotated on the conversion chart with no test that conversion moved. This implies causation.
+Monthly trend
+High
+8
+Wholesale orders are handled as "outliers" rather than as a separate segment. A Tukey fence on skewed data flags 533 normal orders, and the Q-Q plot is silently cut at the 99th percentile.
+Order Value, Distribution
+High
+9
+Unlimited slicing and testing with no multiplicity budget turns the Stat Lab into a p-hacking engine.
+Global
+High
+10
+The tile CI covers the level while the p-value covers the change, and CIs on census totals have no stated meaning.
+KPI tiles
+Medium
+11
+STL smears the step change backward. CUSUM p ignores autocorrelation. p = 0.001 is probably a permutation floor.
+Time Series
+Medium
+12
+EB shrinks every campaign toward the global mean, ignoring the channel hierarchy.
+Campaign Leaderboard
+Medium
+13
+Cohen's h benchmarks are meaningless to a business; translate effects into dollars.
+Hypothesis & A/B
+Medium
+The biggest opportunity is a validation harness. You already generate synthetic data, so plant known effects, run every module thousands of times, and prove that the 95% intervals cover 95% of the time and the false-positive rate is 5%. No competitor can show that, and it is the evidence that makes the product trustworthy.
+Verification of displayed numbers
+Every figure I could rebuild from the screenshots matches, which means the computation layer is sound. The problems are in framing and test choice, not arithmetic.
+Displayed
+My recomputation
+Verdict
+Conversion Oct→Nov: z = −1.019, p = 0.308
+600/4,620 vs 550/4,480, pooled two-proportion z: z = −1.019, p = 0.308
+Correct
+95% CI for the change −2.10 to +0.63 pp (bootstrap)
+Wald unpooled: −2.08 to +0.65 pp
+Correct; the methods agree
+"Achieved power" 17.5%
+Power at the observed effect: 17.5%
+Arithmetic is right, but the concept is invalid (see Stat Lab)
+MDE 1.91 pp
+Through Cohen's h with a 12.99% baseline: 1.91 pp. Through the SE directly: 1.95 pp
+Correct; document which method is used
+Sessions p = 0.93
+Daily-rate comparison (4,620/31 days vs 4,480/30 days): z = 0.10, p = 0.92. A raw Poisson count test gives p = 0.14
+Test normalizes per day, but the tile shows the raw −3.0%
+Kitagawa: +0.59 rate, −0.98 mix = −0.39 pp
+Adds up. Paid Social's +13.8 pp share at roughly 7% conversion gives about −0.9 pp of mix
+Plausible
+Alumni Pilot 22.2% → 14.2%
+4/18 sessions; implies a Beta prior worth about 413 pseudo-sessions centred on 13.85%
+Mechanically correct, but the prior is very strong (see Campaigns)
+Revenue p = 0.31
+Identical to conversion p = 0.31
+Coincidence or reuse. Verify that each tile runs its own test
+Three facts in your own numbers change the story the dashboard tells:
+• Nov revenue fell 10.5%, but 29.5% of that drop ($2,301 of $7,810) is the 30-day vs 31-day calendar. Per day, revenue fell 7.6% and traffic rose 0.2%. On a log scale the drop splits into calendar 29.5%, conversion 50.5%, AOV 21.9% and traffic per day −1.8%.
+• Blended conversion fell Q2→Q3 while orders rose. Sessions went from about 14,855 to 15,501 (+4.3%) and orders from 1,940 to 1,964 (+1.2%). The business bought more Paid Social traffic that converts lower. Whether that was a mistake depends on its cost per order, which the dashboard does not show.
+• The Q3 AOV "surge" belongs entirely to 6 wholesale orders. Q3 revenue is about $295k against $248k in Q2. Remove roughly $50–60k of wholesale and Q3's mean is about $120–125, down roughly 4%, in line with the median.
+Metric-by-metric audit
+Not every metric should carry a CI, and the median is useful for exactly two of the five KPIs. What matters is matching each display to the decision it supports.
+What each KPI tile should show
+KPI
+Right estimand
+Interval to show
+Median useful?
+Change needed
+Sessions
+Traffic rate per day
+Prediction band from history (seasonal), not a CI on a count you observed in full
+No
+Show per day; flag weekday mix and holidays
+Conversion rate
+Purchase propensity per user (or session, clustered)
+CI on the change, delta-method SE
+No (binary)
+Cluster by user; show pp and relative change
+Revenue
+Realized total (a fact) plus the underlying run-rate
+"Expected range" for the month from a time-series model
+No; totals are sums
+Add a revenue bridge: days × traffic × CR × AOV
+AOV
+Retail mean order value (wholesale excluded by rule)
+Bootstrap (BCa) CI on the change
+Yes, next to the mean
+Split wholesale out as a segment
+Net margin ($)
+Total contribution
+Expected range, plus a CI on margin %
+No
+Rename: margin is a %, dollars are "Net profit" or "Contribution"
+Five problems on the tiles
+The CI covers the wrong thing. Tiles show a CI around this month's level and a p-value on the change. Executives will compare overlapping CIs by eye, which is a known fallacy: two 95% CIs can overlap while the difference is significant. Show one interval, on the change, because the change is the decision quantity.
+CIs on census data need a stated meaning. You observed every session and every dollar in November. Revenue of $66,336 is not uncertain. A CI only makes sense as uncertainty about the underlying process ("what rate is the business running at?"). Say so in a tooltip. For totals, a prediction interval ("is this month unusual given seasonality?") is the more useful question and avoids the philosophical trap.
+The delta and its test disagree. The sessions tile reads −3.0% while its test compares daily rates (+0.2%). Pick one basis and print it: "−3.0% total · +0.2% per day". Apply calendar normalization to every flow metric (sessions, orders, revenue, margin), and consider same-weekday or year-over-year comparisons.
+Means for money must stay. The median is the right descriptor of a typical customer. But revenue = orders × mean order value, so forecasting, budgeting and margin all need the mean. Trimmed means throw away real dollars. Keep the mean as the headline for totals, fix its interval with a heavy-tail-aware bootstrap, and put the median beside it as context. Never present a trimmed mean as revenue.
+The KPIs are not independent. Revenue = sessions × CR × AOV, so five separate "Noise" badges understate what is going on. Each component is individually inconclusive, yet together they explain the whole revenue drop. Replace the five independent tests with a decomposition (see Visualizations).
+Analytical views
+• Monthly trend. The pointwise 95% ribbon is fine for showing sampling noise. For monitoring, an expected band (a control chart or seasonal model prediction interval) answers the real question: is this month out of line? The Traditional view's axis runs from 12.5% to 13.5%, which turns a 0.7 pp wobble into a cliff. The Lens view's 11–15% scale is better.
+• Channel funnel. Separate CIs on Q2 and Q3 bars do not show whether a channel changed. Plot each channel's change with its own CI. "Every channel improved" needs a qualifier: most individual changes are within noise. Six out of six positive gives a sign-test p of about 0.03, which is worth showing. Bootstrap CIs on the rate and mix effects as well.
+• Campaigns. Conversion rate is the wrong ranking metric for spend decisions. Rank by revenue or margin per session, or by cost per order when spend exists. Show rank intervals.
+• Order value. The mean-vs-median split is the right instinct. The "Exclude top 1%" toggle is the wrong fix (next section).
+• Time grains are inconsistent. Tiles compare months, channels and order value compare Q2 to Q3, campaigns use the full year, and the date filter says Dec 2025–Nov 2026. Print each card's comparison window, and add a global comparison mode (MoM, QoQ, YoY, custom).
+Stat Lab audit
+The four studios compute correctly, but two of them answer a different question than the one they claim to answer. The Driver studio carries the highest risk because its recommendation reads as causal.
+Hypothesis & A/B
+• Time periods are not A/B arms. "Group by Month, Oct vs Nov" is a before-after observational comparison. Seasonality, a different marketing mix and Black Friday (Nov 27, 2026) all differ between the groups. Keep the module, but label period comparisons "Before/after (not randomized)". Default those comparisons to year-over-year or seasonally adjusted baselines, and reserve the "A/B" label for a randomized assignment column.
+• Remove observed power. "Achieved power at observed lift: 17.5%" is a one-to-one function of p = 0.31 (Hoenig & Heisey, 2001). It invites the reading "underpowered, so the effect is probably real". Keep the MDE, which is genuinely useful. Reframe it as: "At this volume, a monthly comparison can only reliably detect changes of 1.9 pp (about 15% relative)". That sentence tells an executive that MoM tests cannot see most real changes, which typically run 2–5%.
+• Sessions are not independent. A returning user contributes several correlated sessions. Two-proportion z, Wilson and the bootstrap all treat sessions as independent draws, so intervals are too narrow, often by 10–30% on e-commerce data. Analyze per user, or keep the session ratio and use a delta-method SE (or a bootstrap that resamples users).
+• Replace Cohen's h benchmarks. "|h| < 0.2 small" tells a CFO nothing. A 0.71 pp drop on about 4,500 sessions a month is roughly 32 orders, or about $3,800 a month at the current AOV. Show the dollar impact with its CI, and let the user set a smallest effect worth acting on.
+• Add an equivalence test (TOST). With that threshold set, the verdict becomes three-way: a real change, no meaningful change (CI inside ±threshold), or inconclusive (CI spans both). Oct vs Nov is inconclusive. It is not "no reliable difference".
+• Make p and CI agree. The p comes from a pooled z-test and the CI from a bootstrap. They can disagree near α. Use a matched pair (Newcombe score CI with the score test, or a permutation p with a bootstrap CI).
+• Check the auto-selection logic. If it chooses a t-test or Mann-Whitney from a normality pretest, stop. Conditional test selection distorts error rates, and Mann-Whitney does not test means or medians: it tests stochastic dominance. For money, use Welch on the mean with a bootstrap CI, and a quantile difference when the median is the question.
+Driver & Confounding
+The promo reversal (naive +$6.47, adjusted −$41.41) is a great demo, but the conclusion does not hold for three reasons.
+1.  Conditioning on purchase. The outcome is margin per order, so only sessions that bought are in the model. A promo changes whether people buy, so this conditions on a post-treatment variable. A promo can lower margin per order and still raise total margin. The business question ("does SAVE20 make money?") needs margin per exposed user, including zeros.
+2.  Self-selection. People who enter a code are people who go looking for codes, and many would have bought anyway. Tenure and tier do not capture intent. "Use the adjusted estimate" claims no unmeasured confounding. Say "adjusted association", add an E-value (how strong a hidden confounder would need to be to erase the effect), and keep the advice to run a randomized holdout.
+3.  Plausibility. A 20% code on an average order of about $132 is worth about $26. An adjusted effect of −$41 per order is larger than the discount itself. That points to misspecification, leverage from wholesale orders ("Wholesale Order" is not among the controls), or a tier interaction. Add a sanity bound and influence diagnostics (Cook's distance), and refit without wholesale.
+Also worth fixing:
+• Control selection. Let users declare a simple DAG, or at least warn when a control may be post-treatment (if tier depends on spend, the promo can move it).
+• Better estimators. Offer propensity weighting or doubly robust (AIPW) estimation, with covariate-balance (SMD) plots and overlap checks.
+• De-emphasize R². R² = 0.114 is shown as the headline "model fit". For causal estimation, R² is irrelevant. Balance, overlap and robustness are what matter.
+• Rescale tenure. tenure_days plots at about zero because of its units. Use years, or standardize.
+• Heavy tails. HC-robust SEs fix inference under heteroskedasticity, not the influence of a $12,600 order on a mean. Report a robust or quantile regression as a sensitivity check.
+Time Series
+• STL smears the step backward. The trend panel starts rising in late July, before the Aug 12 changepoint, because loess smoothing spreads the step over its window. Fit an explicit intervention (a level-shift dummy), or decompose the pre- and post-periods separately.
+• CUSUM p ignores autocorrelation. Daily latency is autocorrelated, so an i.i.d. CUSUM overstates significance. Use a block bootstrap or prewhitening. "p = 0.001" also looks like the floor of a 999-permutation test; print "p < 0.001 (999 permutations)". Use PELT or binary segmentation with a penalty to allow several changepoints.
+• Wrong summary of latency. Daily mean latency hides the tail users feel. Industry practice is p75/p95 (Core Web Vitals uses p75). Residual variance also looks larger after August, so test for a variance change too.
+• The forecast ignores holidays. Black Friday through Christmas will break an ETS model fitted on 60 days. Add holiday regressors, and backtest the coverage of the 80% and 95% intervals.
+• The recommendation is generic. "Review releases, pricing or tracking changes" applies to every metric. Tailor it per metric, and overlay a deploy and event log.
+Distribution
+• Wholesale is a segment, not an outlier. Orders of $6.6k–$12.6k come from a different population. Define them by business rule (B2B flag, quantity) and analyze them separately. Then trimming and the "top 1%" toggle are no longer needed for the headline.
+• Tukey fences assume symmetry. 1.5×IQR on right-skewed money flags 533 orders (7%) that are probably normal. Apply the fence to log(value), or use the medcouple-adjusted boxplot.
+• The Q-Q plot is cut off. Its y-axis stops near $600 while the maximum is $12,600; the overflow is hidden without a note. Plot a log-normal Q-Q (log values against normal quantiles), and add a mean-excess or Hill plot for the tail.
+• Skewness and kurtosis are unstable. Excess kurtosis of 1164.7 is set by one or two orders and is not a stable parameter. Round it, label it "driven by a few orders", and use L-moments if you want a stable shape statistic.
+• Symmetric trimming changes the estimand. On right-skewed data a trimmed mean underestimates the population mean by design. Keep the sensitivity curve (it is a nice feature), but label it as a robustness check, not an alternative answer.
+Cross-cutting issues
+These problems span the whole product. They will matter more with real customers than any single test.
+• Forking paths. Five filters (date, channel, region, device, tier) times four studios times free choice of α creates thousands of possible tests. Someone will find p < 0.05 by slicing. Count the tests run in a session, apply BH-FDR across that session's family, and show it ("7 tests this session; FDR-adjusted"). Write every test to the Audit SQL log, which you already have, so findings can be traced back. Lock α per workspace, not per test.
+• Small-cell protection everywhere. The Alumni Pilot lesson (n = 18) applies to every filter combination. When a slice drops below a minimum n, or its CI is wider than a threshold, grey it out and show the shrunk estimate by default.
+• Repeated monitoring. Testing five KPIs every month at α = 0.05 produces about three false alarms a year by design. For recurring monitoring, use control-chart rules (Western Electric or Nelson) or always-valid sequential tests.
+• Causal language. The insight chips are well written, but some imply cause: "Mobile checkout slowed down in August" sits on a conversion chart. Build a language policy: associational verbs ("coincided with", "is associated with") unless the design is randomized or quasi-experimental, with a badge for the evidence level (Randomized / Quasi-experimental / Observational-adjusted / Descriptive).
+• Campaign shrinkage is too blunt. The implied prior worth about 413 sessions means the between-campaign variance was estimated as almost zero. With only 18 campaigns, a method-of-moments estimate of τ² is noisy and often collapses to zero, which over-shrinks. Paid Social campaigns are also shrunk toward 13.85% when their channel baseline is about 7%. Use a hierarchical model (campaign within channel), and report τ with its uncertainty.
+• Leaderboards need decision metrics. "0/18 significant" is correct and unhelpful. Show P(best), P(beats channel baseline) and expected loss from picking each campaign. Those map straight onto budget decisions.
+• Data quality comes before statistics. None of the tests above protect against bad data. Add checks for freshness, row-count anomalies, duplicate orders, bot traffic (Paid Social's share doubling to 25.6% deserves a bot check), tracking breaks (a changepoint in event volume) and, for experiments, sample-ratio mismatch.
+• Attribution model. "Acquisition channel" and "attributed conversion" depend on whether attribution is last-click, first-click or data-driven. Print the model on the card. Channel comparisons change materially across models.
+What we missed
+The product catches statistical traps well. The next level is answering the three questions executives actually ask: why did it move, is it real, and what is it worth.
+New analyses, ranked by business value
+Addition
+Question it answers
+Method
+Value
+Revenue bridge
+Why did revenue move?
+Log decomposition: days × traffic/day × CR × AOV (× margin %), with bootstrap CIs per component
+Very high: one chart explains every monthly review
+Automated root-cause drill-down
+Which segment drove the change?
+Rate/mix decomposition across every dimension, ranked by contribution, FDR-controlled
+Very high: generalizes your Simpson's feature
+Seasonal expected ranges
+Is this month unusual?
+Seasonal model (ETS or BSTS) prediction intervals on every KPI, with a holiday calendar
+High: replaces most month-over-month tests
+Quasi-experiments for events
+Did the Aug 12 latency change cost conversions?
+Difference-in-differences (mobile vs desktop), interrupted time series, synthetic control
+High: turns an annotation into a dollar figure
+Experimentation studio
+Did our test win?
+User-level randomization, SRM check, CUPED variance reduction, delta method, sequential (always-valid) tests, guardrail metrics, pre-test power planning
+High: where most BI tools fail
+Funnel step analysis
+Where are users lost?
+Step conversion (session → product view → cart → checkout → purchase) with CIs, by device
+High: shows mobile latency lands at checkout
+Cohorts and LTV
+Are new customers worth less?
+Retention heatmap, survival curves, BG/NBD + Gamma-Gamma LTV
+High: makes the "Promo LTV" tab rigorous
+Channel economics
+Is the Paid Social growth profitable?
+CAC, ROAS and margin per session with CIs; marketing mix modeling later
+High: the real question behind the Q2→Q3 mix shift
+Returns and refunds
+What is real revenue?
+Net revenue after returns, return rate by segment, lag-aware
+Medium-high: gross revenue overstates e-commerce
+Forecast accuracy
+Can we trust the forecast?
+Rolling-origin backtests: MAPE and interval coverage
+Medium: builds trust
+The Aug 12 latency event, done properly
+The dashboard flags it on the conversion chart, but no test links the two. Desktop was not affected, so it makes a natural control:
+\text{CR}_{it} = \alpha_i + \lambda_t + \delta \cdot (\text{mobile}_i \times \text{post}_t) + \varepsilon_{it}
+Here δ is the conversion cost of the slowdown, estimated on daily data with standard errors clustered by week. Show pre-period parallel trends (an event-study plot) as the assumption check. Multiply δ by mobile sessions and AOV to get monthly revenue at stake. That figure is what gets an engineering fix prioritized.
+Refinements to existing tests
+• Practical significance everywhere. Every test takes a smallest effect worth acting on, shows TOST alongside the usual test, and reports a dollar impact with its CI.
+• Bayesian option for decisions. Report the posterior probability that a change exceeds the threshold, and expected loss. Executives read "87% chance the drop is real and larger than 0.5 pp" correctly. They read p = 0.31 incorrectly.
+• Ratio metrics. Conversion, AOV and revenue per session are ratios. Use delta-method or user-level bootstrap SEs across the product.
+• Heavy-tailed money. Use a BCa bootstrap for the mean, Hodges-Lehmann or quantile differences for location, and a winsorized mean only as a labeled sensitivity check.
+• Shrinkage for every slice. Apply the campaign EB idea to any filter combination (region × device × tier) through a hierarchical model, so small cells are protected automatically.
+Visualization upgrades
+The single most valuable new chart is a revenue bridge, because it answers "why did revenue move?" in one look. Here it is, built from your own tile numbers. In production, add a bootstrap CI whisker to each step.
+The rest, in priority order:
+• Change-with-CI dot plots. Replace side-by-side bars with separate error bars (channels, KPIs, campaigns) with one dot per item showing the change and its CI, against a zero line and a shaded "no meaningful change" band. This removes the overlapping-CI fallacy.
+• Rate × mix waterfall. Draw the Simpson's panel as 13.06% → +0.59 rate → −0.98 mix → 12.67%, with a per-channel breakdown of each effect. The current red and green bars are hard to read and fail for red-green colourblind users.
+• Expected-range trend. A seasonal prediction band, with points outside it highlighted, plus an annotation layer for deploys, campaigns and holidays. It replaces the pointwise CI ribbon for monitoring.
+• Shift function for order value. Plot the Q3 − Q2 difference at each decile with bootstrap CIs, next to a log-scale ECDF. It shows the change sits only in the extreme top tail, which is the whole wholesale story in one picture.
+• Funnel plot and caterpillar plot for campaigns. Make the funnel plot the default view, so small campaigns visibly sit inside the control limits. Add rank intervals ("Alumni Pilot: rank 1–16").
+• Event-study plot for the latency DiD. Weekly mobile-minus-desktop conversion gap with CIs, before and after Aug 12. Flat pre-trends are the assumption check people can see.
+• Love plot for the Driver studio. Standardized mean differences of each covariate between promo and non-promo, before and after adjustment, with a ±0.1 band.
+• Dollar-impact distribution. Show the bootstrap histogram in dollars per month rather than percentage points, with a shaded share above the action threshold.
+• Small multiples by segment. The same mini-chart per device or region, on a shared axis, instead of filter-flipping.
+• Forecast with backtest coverage. Next to the forecast, a strip showing how often past 80% and 95% intervals contained the actual value.
+Design and UX
+The visual system is clean and credible. The biggest design gain is turning each card into a verdict-first story, then cutting the chip clutter that competes with it.
+Layout and hierarchy
+• Use the full width. Content sits in about 60% of a 1,900 px screen, with wide empty gutters, while the text is 9–11 px. Move to a fluid 12-column grid and raise body text to at least 13 px and tile numbers to about 28 px.
+• Verdict first on every card. Show one plain sentence with a confidence badge ("Conversion: no clear change · Inconclusive"), then the chart, then the statistics on demand. The Stat Lab already has the Executive Summary / Statistical Details tabs; bring the same pattern to dashboard cards.
+• Fewer chips. Cards currently stack a red insight chip, an orange chip, a status chip and a method chip. Keep one insight chip per card, the most important one, and move the rest into a "2 more findings" expander.
+• A "What changed" panel at the top. Lead with the three findings that matter this period, ranked by dollar impact and evidence level, each linked to its evidence. That makes the audit note bar a real briefing.
+• Print the comparison window on every card, in the same place ("Nov vs Oct · per day").
+Colour and encoding
+• Separate direction from certainty. Red currently means both "value fell" and "alert". Use red and green only for direction, and encode certainty separately: solid for a real change, outlined for inconclusive, grey for stable. A −10.5% badge that is inconclusive should not look like an alarm.
+• Colourblind safety. The Kitagawa bars and status pills rely on red against green. Use a blue/orange diverging pair, or add icons and labels.
+• No dual axes. Sessions bars behind a conversion line on two scales invite false correlation. Use two stacked panels with a shared x-axis.
+• Consistent number formatting. Mixed formats ($58.1k next to $66,336) and false precision (kurtosis 1164.7, z = −1.019) add noise. Set a rule: 3 significant figures on tiles, full precision in Statistical Details.
+Trust and explanation
+• Uncertainty language library. One fixed vocabulary everywhere: "Clear change", "Inconclusive", "No meaningful change", each with a hover that defines it in one sentence.
+• "Why should I believe this?" drawer. Per card: method, assumptions checked (pass or warn), sample size, data freshness and the SQL. You have most of this; collect it in one consistent drawer.
+• Explain pp vs %. "−0.71 pp (−5.5%)" confuses non-analysts. Add a tooltip, and always show both forms together.
+• Keep Traditional mode as a teaching view, not a default. A side-by-side "what a normal dashboard would tell you" toggle is a great sales demo, but showing truncated axes and raw rankings as a default view undermines the product's promise.
+• Accessibility. Keyboard focus on chips and charts, text alternatives for charts, and contrast of at least 4.5:1 on the light-grey secondary text, which currently looks below that.
+Roadmap and validation harness
+Fix the claims before adding features. A wrong verdict damages trust more than a missing chart.
+Phase 1: correctness (before any customer sees it)
+[ ] Replace "Noise" with Clear change / Inconclusive / No meaningful change, plus a user-set smallest effect worth acting on and TOST
+[ ] Remove observed power; reword the MDE in plain language
+[ ] Cluster conversion by user (delta method or user-level bootstrap) across all CIs and tests
+[ ] Normalize flow KPIs per day; make the tile delta and its test use the same basis
+[ ] Show the CI of the change on tiles; define what a CI on census data means in a tooltip
+[ ] Relabel period comparisons as not randomized; default to YoY or seasonally adjusted baselines
+[ ] Driver studio: "adjusted association" wording, E-value, plausibility bound, influence diagnostics, wholesale control
+[ ] Make wholesale a rule-defined segment; log-scale outlier fences; un-truncate the Q-Q plot
+[ ] Verify the revenue tile runs its own test (p currently equals conversion's p = 0.31)
+[ ] Causal-language policy and evidence-level badges on every insight chip
+Phase 2: the validation harness (your moat)
+Your synthetic generator is the perfect test bed. For each module, simulate thousands of datasets with a known truth and check the outputs automatically in CI:
+Check
+How
+Pass criterion
+False-positive rate
+Simulate data with no effect (A/A)
+Significant in 4–6% of runs at α = 0.05
+CI coverage
+Plant a known effect; count runs whose CI contains it
+93–97% for a 95% CI
+Power curve
+Plant effects from 0 to 3× MDE
+Matches the planned power within ±3 pts
+Clustering
+Simulate repeat sessions per user
+Coverage holds only with user-level SEs
+Heavy tails
+Inject wholesale-sized orders
+Bootstrap mean CI still covers
+Simpson's detector
+Plant rate and mix effects of known size
+Kitagawa recovers both within tolerance
+Changepoints
+Plant steps under autocorrelated noise
+False detections ≤ 5%; date within ±3 days
+Confounding
+Plant a known causal effect with a known confounder
+Adjusted estimate recovers truth; naive does not
+Forecast
+Rolling-origin backtests
+80% and 95% intervals cover at their nominal rate
+Publish the results as a "Methods validation" page. Few BI tools can show evidence that their statistics are calibrated, and it answers the question a sceptical data team will ask first.
+Phase 3: next-level features
+1.  Revenue bridge with CIs, and an automated root-cause drill-down across all dimensions
+2.  Seasonal expected ranges and anomaly flags on every KPI, with a holiday calendar and an annotation layer
+3.  Difference-in-differences studio, starting with the Aug 12 mobile latency event
+4.  Experimentation studio: SRM, CUPED, sequential testing, guardrails, pre-test power planning
+5.  Channel economics (CAC, ROAS, margin per session), then cohorts, retention and LTV
+6.  Hierarchical shrinkage for any filtered slice, and a session-level multiplicity budget
+7.  Data-quality layer: freshness, duplicates, bots, tracking breaks
+Open questions for the team
+• Is conversion defined per session or per user, and can a session have more than one order?
+• Which attribution model drives "acquisition channel"?
+• How does auto-selection choose a test for continuous metrics?
+• Is there cost data per channel and campaign? Without it, the Paid Social shift cannot be judged.
