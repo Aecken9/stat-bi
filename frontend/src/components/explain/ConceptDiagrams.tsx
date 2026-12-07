@@ -347,7 +347,7 @@ export function ConceptDiagram({ id }: { id: ConceptDiagramId }) {
             fill={s.adjusted.fg}
             fontFamily={theme.typography.fontSans}
           >
-            Adj. −$41.41
+            Adj. assoc. −$41.41
           </text>
           <text
             x="180"

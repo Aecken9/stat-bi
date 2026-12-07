@@ -14,6 +14,29 @@ const TRIGGER_GAP = 8;
 const CLOSE_DELAY_MS = 140;
 const OPEN_EVENT = 'sl-explain-popover-open';
 
+/** Module-level LIFO stack so Escape closes only the innermost open popover. */
+const openPopoverStack: string[] = [];
+
+function pushOpenStack(id: string) {
+  const idx = openPopoverStack.indexOf(id);
+  if (idx !== -1) openPopoverStack.splice(idx, 1);
+  openPopoverStack.push(id);
+}
+
+function removeFromOpenStack(id: string) {
+  const idx = openPopoverStack.indexOf(id);
+  if (idx !== -1) openPopoverStack.splice(idx, 1);
+}
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  const nodes = container.querySelectorAll<HTMLElement>(
+    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+  );
+  return Array.from(nodes).filter(
+    (el) => el.offsetParent !== null || el === document.activeElement,
+  );
+}
+
 export interface PopoverPosition {
   top: number;
   left: number;
@@ -29,6 +52,10 @@ export interface UseFloatingPopoverOptions {
   openOnFocus?: boolean;
   /** Move focus into the dialog container when opened (for click-opened ConceptCards). */
   focusPopoverOnOpen?: boolean;
+  /** Move focus into the dialog container when pinned via click/Enter (for Term). */
+  focusPopoverOnPin?: boolean;
+  /** Keep Tab/Shift+Tab cycling inside the dialog until Escape or Close (for ConceptCard dialogs). */
+  trapFocus?: boolean;
   /** Preferred maximum width in CSS pixels before viewport clamping. */
   preferredWidth: number;
   /** Preferred side relative to the trigger. */
@@ -39,6 +66,8 @@ export function useFloatingPopover({
   openOnHover = true,
   openOnFocus = true,
   focusPopoverOnOpen = false,
+  focusPopoverOnPin = false,
+  trapFocus = false,
   preferredWidth,
   preferredPlacement = 'bottom',
 }: UseFloatingPopoverOptions) {
@@ -63,26 +92,34 @@ export function useFloatingPopover({
     (restoreFocus = false) => {
       clearCloseTimer();
       pinnedRef.current = false;
+      removeFromOpenStack(instanceId);
       setOpen(false);
       if (restoreFocus) {
         triggerRef.current?.focus();
       }
     },
-    [clearCloseTimer],
+    [clearCloseTimer, instanceId],
   );
 
   const openPopover = useCallback(
     (pin = false) => {
       clearCloseTimer();
+      const wasPinned = pinnedRef.current;
       if (pin) pinnedRef.current = true;
+      pushOpenStack(instanceId);
       setOpen(true);
       window.dispatchEvent(
         new CustomEvent<{ id: string; trigger: HTMLElement | null }>(OPEN_EVENT, {
           detail: { id: instanceId, trigger: triggerRef.current },
         }),
       );
+      if (pin && focusPopoverOnPin && !wasPinned) {
+        window.requestAnimationFrame(() => {
+          popoverRef.current?.focus({ preventScroll: true });
+        });
+      }
     },
-    [clearCloseTimer, instanceId],
+    [clearCloseTimer, focusPopoverOnPin, instanceId],
   );
 
   const scheduleClose = useCallback(() => {
@@ -90,9 +127,10 @@ export function useFloatingPopover({
     clearCloseTimer();
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null;
+      removeFromOpenStack(instanceId);
       setOpen(false);
     }, CLOSE_DELAY_MS);
-  }, [clearCloseTimer]);
+  }, [clearCloseTimer, instanceId]);
 
   const computePosition = useCallback(() => {
     const trigger = triggerRef.current;
@@ -166,7 +204,7 @@ export function useFloatingPopover({
     computePosition();
     const raf = window.requestAnimationFrame(() => {
       computePosition();
-      if (focusPopoverOnOpen) {
+      if (focusPopoverOnOpen || (pinnedRef.current && focusPopoverOnPin)) {
         popoverRef.current?.focus({ preventScroll: true });
       }
     });
@@ -182,19 +220,32 @@ export function useFloatingPopover({
       window.cancelAnimationFrame(raf);
       observer?.disconnect();
     };
-  }, [open, computePosition, focusPopoverOnOpen]);
+  }, [open, computePosition, focusPopoverOnOpen, focusPopoverOnPin]);
 
-  // Reposition on scroll/resize while open; close on Escape or outside pointerdown.
+  // Reposition on scroll/resize while open; close innermost popover on Escape or outside pointerdown.
   useEffect(() => {
     if (!open) return;
 
     const handleReposition = () => computePosition();
     const handleKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        suppressedByEscRef.current = true;
-        closePopover(true);
+      if (e.key !== 'Escape') return;
+      // Only the innermost (most recently opened) popover handles Escape.
+      if (
+        openPopoverStack.length > 0 &&
+        openPopoverStack[openPopoverStack.length - 1] !== instanceId
+      ) {
+        return;
       }
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      const active = document.activeElement;
+      const shouldRestoreFocus = Boolean(
+        active &&
+          (active === triggerRef.current ||
+            popoverRef.current?.contains(active)),
+      );
+      suppressedByEscRef.current = shouldRestoreFocus;
+      closePopover(shouldRestoreFocus);
     };
     const handlePointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
@@ -234,7 +285,12 @@ export function useFloatingPopover({
     };
   }, [open, computePosition, closePopover, instanceId]);
 
-  useEffect(() => clearCloseTimer, [clearCloseTimer]);
+  useEffect(() => {
+    return () => {
+      clearCloseTimer();
+      removeFromOpenStack(instanceId);
+    };
+  }, [clearCloseTimer, instanceId]);
 
   const handleTriggerMouseEnter = () => {
     if (!openOnHover) return;
@@ -289,6 +345,27 @@ export function useFloatingPopover({
     scheduleClose();
   };
 
+  const handlePopoverKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!trapFocus || e.key !== 'Tab' || !popoverRef.current) return;
+    const focusables = getFocusableElements(popoverRef.current);
+    if (focusables.length === 0) {
+      e.preventDefault();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    if (e.shiftKey) {
+      if (active === first || active === popoverRef.current) {
+        e.preventDefault();
+        last.focus();
+      }
+    } else if (active === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
+
   const handlePopoverBlur = (e: FocusEvent<HTMLDivElement>) => {
     const next = e.relatedTarget as Node | null;
     if (
@@ -321,6 +398,7 @@ export function useFloatingPopover({
     popoverProps: {
       onMouseEnter: handlePopoverMouseEnter,
       onMouseLeave: handlePopoverMouseLeave,
+      onKeyDown: handlePopoverKeyDown,
       onBlur: handlePopoverBlur,
     },
   };

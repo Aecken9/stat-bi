@@ -28,17 +28,17 @@ const VERDICT_COPY: Record<
   clear_change: {
     label: 'Clear change',
     hover:
-      'The confidence interval sits wholly outside zero, so this move is very unlikely to be chance alone.',
+      'The confidence interval excludes zero and is not entirely inside the smallest change worth acting on: a gap this large would rarely appear by chance alone if nothing had really changed.',
   },
   inconclusive: {
     label: 'Inconclusive',
     hover:
-      'The confidence interval spans both zero and a meaningful change—there is not enough evidence yet to call it real or rule it out.',
+      'The confidence interval includes zero and extends past the smallest change worth acting on—there is not enough evidence yet to call the move real or rule it out.',
   },
   no_meaningful_change: {
     label: 'No meaningful change',
     hover:
-      'The entire confidence interval lies inside the smallest change worth acting on, so any real difference is practically negligible.',
+      'The entire confidence interval lies inside the smallest change worth acting on (even if it excludes zero), so any real difference is practically negligible.',
   },
   insufficient_data: {
     label: 'Insufficient data',
@@ -149,7 +149,6 @@ export function VerdictPill({
         type="button"
         data-verdict-state={state}
         data-verdict-direction={direction}
-        aria-expanded={open}
         aria-describedby={open ? popoverId : undefined}
         {...triggerProps}
         style={{

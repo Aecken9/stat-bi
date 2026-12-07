@@ -34,9 +34,9 @@ export const CONCEPTS = {
       'It measures whether an observed difference between two groups is too big to dismiss as everyday random fluctuation.',
     keyPoints: [
       'Start by assuming nothing truly changed (the "null" baseline) and ask how noisy samples of this size normally are.',
-      'Look at the confidence interval on the difference—not just a single p-value. If the interval sits wholly above or below zero, you have a Clear change.',
-      'If the interval straddles zero and still allows a meaningful move, the honest answer is Inconclusive—not proof that nothing happened.',
-      'To prove a metric is genuinely flat, the whole interval must fall inside the smallest change worth acting on.',
+      'Look at the confidence interval on the difference—not just a single p-value. If the interval excludes zero and extends past the smallest change worth acting on, you have a Clear change.',
+      'If the interval straddles zero and extends past a meaningful move, the honest answer is Inconclusive—not proof that nothing happened.',
+      'If the whole interval sits inside the smallest change worth acting on (even if it excludes zero), the verdict is No meaningful change.',
     ],
     example:
       'NovaCart conversion moved from 12.99% (Oct, 4,620 sessions) to 12.28% (Nov, 4,480 sessions): −0.71 pp (−5.5%), 95% CI [−2.10 pp, +0.63 pp], p = 0.31. Because the interval crosses zero and still allows a −2 pp drop, this volume cannot distinguish the dip from chance.',
@@ -83,12 +83,12 @@ export const CONCEPTS = {
     summary:
       'An overall rate can move for two separate reasons: each channel performed differently (rate), or traffic shifted toward higher- or lower-converting channels (mix).',
     keyPoints: [
-      'Rate effect asks: "If traffic shares had stayed frozen, how much would overall conversion have changed?"',
-      'Mix effect asks: "If each channel’s conversion had stayed frozen, how much did shifting traffic shares move the total?"',
+      'Rate effect holds traffic shares at the two-period average to isolate how much conversion changed within channels.',
+      'Mix effect holds channel conversion rates at the two-period average to isolate how much shifting traffic shares moved the total.',
       'Rate + Mix always equals the total change in percentage points—making Simpson’s paradox immediately transparent.',
     ],
     example:
-      'From Q2 to Q3, every single NovaCart channel improved (+0.59 pp rate effect), yet overall conversion dropped from 13.06% to 12.67% (−0.39 pp) because Paid Social grew from 11.8% to 25.6% of sessions (−0.98 pp mix effect).',
+      'From Q2 to Q3, conversion rose in all 6 NovaCart channels (rate effect +0.59 pp), yet overall conversion moved from 13.06% to 12.67% (−0.39 pp) as Paid Social grew from 11.8% to 25.6% of sessions (mix effect −0.98 pp).',
     diagram: 'rate_vs_mix',
     relatedTerms: ['kitagawa', 'simpsons_paradox', 'pp_vs_pct'],
   },

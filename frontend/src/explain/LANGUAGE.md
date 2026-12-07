@@ -71,9 +71,9 @@ formal statistical name in small print.
 
 Use the three-state verdict everywhere—never call an inconclusive result "Noise":
 
-- `<VerdictPill state="clear_change" direction="up" | "down" />` — **Solid fill** (blue up / orange down) + arrow. CI excludes zero.
-- `<VerdictPill state="inconclusive" direction="up" | "down" | "neutral" />` — **Outlined** + arrow. CI spans zero and a meaningful change.
-- `<VerdictPill state="no_meaningful_change" />` — **Grey** (`≈`). Entire CI sits inside ±threshold (TOST).
+- `<VerdictPill state="clear_change" direction="up" | "down" />` — **Solid fill** (blue up / orange down) + arrow. CI excludes zero and is not entirely inside ±threshold.
+- `<VerdictPill state="inconclusive" direction="up" | "down" | "neutral" />` — **Outlined** + arrow. CI spans zero and extends past ±threshold.
+- `<VerdictPill state="no_meaningful_change" />` — **Grey** (`≈`). Entire CI sits inside ±threshold (TOST), even if it excludes zero.
 - `<VerdictPill state="insufficient_data" />` — **Dashed amber** (`—`). Too few rows/clusters to test.
 
 Semantic colour tokens live in `frontend/src/theme.ts` (`theme.colors.*` and `semanticColors`):

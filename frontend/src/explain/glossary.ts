@@ -20,7 +20,7 @@ export const GLOSSARY = {
       'How often random luck alone would produce a gap at least this big if nothing truly changed.',
     why: 'A high number means the apparent move could easily be everyday noise rather than a real shift in customer behavior.',
     example:
-      'NovaCart conversion fell from 12.99% in Oct to 12.28% in Nov (−0.71 pp, −5.5%), with p = 0.31—meaning chance alone produces a gap that size nearly a third of the time.',
+      'NovaCart conversion moved from 12.99% in Oct to 12.28% in Nov (−0.71 pp, −5.5%), with p = 0.31—meaning if nothing had changed, a gap at least this big would appear about 31% of the time.',
     technical: 'Two-sided null-hypothesis p-value',
   },
   confidence_interval: {
@@ -68,9 +68,9 @@ export const GLOSSARY = {
     label: 'Statistical power',
     plain:
       'The chance that a test will catch a real change of a chosen target size instead of missing it.',
-    why: 'Planning for 80% power before you run a comparison tells you how many sessions or orders you need before expecting a clear answer.',
+    why: 'Planning for 80% power before you run a comparison tells you how many sessions or orders you need before expecting a clear answer. Note: the figure shown here is power at the observed gap, which only restates p.',
     example:
-      'Comparing Oct (4,620 sessions) and Nov (4,480 sessions) has plenty of volume to spot a 2 pp shift, but very low chance of spotting a 0.7 pp dip.',
+      'Comparing Oct (4,620 sessions) and Nov (4,480 sessions) gives about 80% power at a 2 pp shift, but very low power to spot a 0.7 pp dip.',
     technical: 'Statistical power (1 − β) at a target effect size',
   },
   tost: {
@@ -110,7 +110,7 @@ export const GLOSSARY = {
       'Estimating uncertainty by repeatedly re-drawing random samples from your own data instead of assuming a textbook bell curve.',
     why: 'Business metrics like revenue and order value are heavily skewed, so resampling gives a much more trustworthy range than formulas built for bell curves.',
     example:
-      'Resampling NovaCart’s Oct and Nov sessions 1,000 times produces the [−2.10 pp, +0.63 pp] interval around the −0.71 pp conversion difference.',
+      'Resampling NovaCart’s Oct and Nov sessions 5,000 times produces the [−2.10 pp, +0.63 pp] interval around the −0.71 pp conversion difference.',
     technical: 'Non-parametric bootstrap confidence interval',
   },
   bh_fdr: {
@@ -140,7 +140,7 @@ export const GLOSSARY = {
       'Splitting a change in an overall rate into "each group got better or worse" versus "traffic shifted between groups."',
     why: 'An overall metric can drop even when every single team or channel improved, simply because more traffic arrived from a lower-converting source.',
     example:
-      'NovaCart overall conversion fell −0.39 pp from Q2 (13.06%) to Q3 (12.67%): channels actually improved (+0.59 pp rate effect), but a surge in Paid Social traffic dragged the total down (−0.98 pp mix effect).',
+      'NovaCart overall conversion moved −0.39 pp from Q2 (13.06%) to Q3 (12.67%): conversion rose in all 6 channels (rate effect +0.59 pp), while a surge in Paid Social traffic shifted the total down (mix effect −0.98 pp).',
     technical: 'Kitagawa rate–mix decomposition',
   },
   simpsons_paradox: {
@@ -157,10 +157,10 @@ export const GLOSSARY = {
     id: 'confounder',
     label: 'Confounder',
     plain:
-      'A hidden third factor linked to both what you are testing and the outcome, creating a misleading comparison.',
+      'A background factor that influences both who gets the lever and the outcome (a common cause), so comparisons are skewed unless you hold it steady.',
     why: 'If you do not account for who used a feature or promo, you can credit the feature for value those customers already brought.',
     example:
-      'Customer tier confounds SAVE20: VIP buyers use the code on 64.4% of orders vs. 6.0% for Standard buyers, making a margin-losing discount look like +$6.47/order before adjustment.',
+      'Customer tier confounds SAVE20: VIP buyers use the code on 64.4% of orders vs. 6.0% for Standard buyers, so SAVE20 orders show +$6.47/order before adjustment but are associated with lower margin within the same tier.',
     technical: 'Confounding variable',
   },
   driver: {
@@ -187,7 +187,7 @@ export const GLOSSARY = {
     id: 'collider',
     label: 'Collider',
     plain:
-      'A downstream result influenced by both your action and other factors—filtering or controlling on it creates fake patterns.',
+      'A result affected by both your action and the outcome (or something that drives the outcome); filtering or controlling on it creates fake patterns.',
     why: 'Restricting an analysis to a downstream milestone (such as "completed orders only") can distort comparisons between groups.',
     example:
       'Modeling net margin only among buyers conditions on having purchased; a promo can change who buys in the first place.',
@@ -200,7 +200,7 @@ export const GLOSSARY = {
       'The link that remains after holding known background factors steady—still observational, not proof of cause and effect.',
     why: 'Adjusting removes known bias like customer tier, but unmeasured factors can still lurk; only a randomized test proves a causal effect.',
     example:
-      'After holding tier and tenure constant, SAVE20 is associated with −$41.41 lower net margin per order (vs. +$6.47 raw)—strong reason to run a randomized holdout.',
+      'After holding tier and tenure constant, SAVE20 is associated with $41.41 lower net margin per order (vs. +$6.47 raw)—strong reason to run a randomized holdout.',
     technical: 'Covariate-adjusted regression association',
   },
   vif: {
@@ -231,7 +231,17 @@ export const GLOSSARY = {
     why: 'Low values are normal in customer-level data—they mean individual orders vary a lot, not that an association is fake—while high values mean tight prediction.',
     example:
       'NovaCart’s promo + tenure + tier model explains 11.4% (R² = 0.114) of order-to-order net margin variation across 7,634 orders.',
-    technical: 'Coefficient of determination (R²; ROC AUC for binary outcomes)',
+    technical: 'Coefficient of determination (R²)',
+  },
+  roc_auc: {
+    id: 'roc_auc',
+    label: 'Classification ranking score (ROC AUC)',
+    plain:
+      'The chance the model ranks a random converter above a random non-converter; 0.50 equals a coin flip.',
+    why: 'For yes/no outcomes like conversion, it measures how well the model separates the two outcomes without choosing an arbitrary cutoff.',
+    example:
+      'When modeling NovaCart session conversion (0/1) with logistic regression, ROC AUC replaces R² to show how cleanly the predictors separate buyers from non-buyers.',
+    technical: 'Area Under the Receiver Operating Characteristic Curve (ROC AUC)',
   },
   median_vs_mean: {
     id: 'median_vs_mean',
@@ -278,7 +288,7 @@ export const GLOSSARY = {
     label: 'Trend & seasonality split',
     plain:
       'Peeling a time series into its slow direction, repeating calendar rhythm, and leftover day-to-day noise.',
-    why: 'Removing predictable weekly swings lets sudden breaks stand out cleanly instead of hiding behind weekend dips.',
+    why: "Removing predictable weekly swings lets sudden breaks stand out cleanly instead of hiding behind weekend dips. STL's trend spreads a sudden step over several weeks; the break date comes from the changepoint test.",
     example:
       'Splitting NovaCart’s 365 days of mobile checkout latency removes a strong weekly pattern (seasonal strength 0.76) so the August jump stands out.',
     technical: 'STL (Seasonal-Trend decomposition using Loess)',

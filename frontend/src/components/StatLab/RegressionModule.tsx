@@ -731,7 +731,7 @@ export function RegressionModule({
               <div className="text-[11px] font-medium text-ink-muted">
                 {runFamily === 'logit' ? (
                   <>
-                    Model Fit (<Term id="r_squared">ROC AUC</Term>)
+                    Model Fit (<Term id="roc_auc">ROC AUC</Term>)
                   </>
                 ) : (
                   <>

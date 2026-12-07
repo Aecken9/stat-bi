@@ -126,7 +126,7 @@ export const lightTheme: ThemeTokens = {
     accentText: '#3730a3',
     signal: '#047857',
     signalSubtle: '#ecfdf5',
-    noise: '#525e71',
+    noise: '#5a6a80',
     noiseSubtle: '#f1f5f9',
     warning: '#b45309',
     warningSubtle: '#fffbeb',

@@ -28,11 +28,13 @@ export function Term({ id, children, className = '' }: TermProps) {
   } = useFloatingPopover({
     openOnHover: true,
     openOnFocus: true,
+    focusPopoverOnPin: true,
     preferredWidth: POPOVER_WIDTH_PX,
     preferredPlacement: 'bottom',
   });
 
   const display = children ?? entry.label;
+  const bodyId = `${popoverId}-body`;
 
   return (
     <>
@@ -42,10 +44,11 @@ export function Term({ id, children, className = '' }: TermProps) {
         data-term-id={id}
         aria-expanded={open}
         aria-controls={open ? popoverId : undefined}
+        aria-describedby={open ? bodyId : undefined}
         aria-haspopup="dialog"
         {...triggerProps}
         style={{ borderBottomColor: theme.colors.adjusted }}
-        className={`inline cursor-help border-b border-dotted bg-transparent p-0 font-inherit text-inherit align-baseline transition-colors hover:text-accent-ink focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${className}`}
+        className={`inline cursor-help border-b border-dotted bg-transparent p-0 [font:inherit] [text-transform:inherit] [letter-spacing:inherit] text-inherit align-baseline transition-colors hover:text-accent-ink focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${className}`}
       >
         {display}
       </button>
@@ -92,31 +95,33 @@ export function Term({ id, children, className = '' }: TermProps) {
               </button>
             </div>
 
-            <p className="mt-1.5 text-xs font-medium leading-relaxed text-ink">
-              {entry.plain}
-            </p>
+            <div id={bodyId}>
+              <p className="mt-1.5 text-xs font-medium leading-relaxed text-ink">
+                {entry.plain}
+              </p>
 
-            <div className="mt-2.5 space-y-2 text-[11px] leading-relaxed text-ink-secondary">
-              <div>
-                <span className="font-semibold text-ink">Why it matters: </span>
-                {entry.why}
-              </div>
+              <div className="mt-2.5 space-y-2 text-[11px] leading-relaxed text-ink-secondary">
+                <div>
+                  <span className="font-semibold text-ink">Why it matters: </span>
+                  {entry.why}
+                </div>
 
-              <div
-                className="rounded-md border px-2.5 py-2"
-                style={{
-                  backgroundColor: theme.colors.adjustedSubtle,
-                  borderColor: theme.colors.adjustedBorder,
-                  color: theme.colors.textPrimary,
-                }}
-              >
-                <span
-                  className="font-semibold"
-                  style={{ color: theme.colors.adjusted }}
+                <div
+                  className="rounded-md border px-2.5 py-2"
+                  style={{
+                    backgroundColor: theme.colors.adjustedSubtle,
+                    borderColor: theme.colors.adjustedBorder,
+                    color: theme.colors.textPrimary,
+                  }}
                 >
-                  NovaCart example:{' '}
-                </span>
-                <span>{entry.example}</span>
+                  <span
+                    className="font-semibold"
+                    style={{ color: theme.colors.adjusted }}
+                  >
+                    NovaCart example:{' '}
+                  </span>
+                  <span>{entry.example}</span>
+                </div>
               </div>
             </div>
 

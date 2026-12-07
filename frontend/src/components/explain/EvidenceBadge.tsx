@@ -22,7 +22,7 @@ const EVIDENCE_META: Record<
     label: string;
     bars: 1 | 2 | 3 | 4;
     hover: string;
-    role: 'up' | 'adjusted' | 'caution' | 'raw';
+    colors: { fg: string; bg: string; border: string };
   }
 > = {
   randomized: {
@@ -30,28 +30,32 @@ const EVIDENCE_META: Record<
     bars: 4,
     hover:
       'Groups were assigned at random, so differences can be read as a causal effect.',
-    role: 'up',
+    colors: {
+      fg: theme.colors.signal,
+      bg: theme.colors.signalSubtle,
+      border: theme.colors.signal,
+    },
   },
   quasi_experimental: {
     label: 'Quasi-experimental',
     bars: 3,
     hover:
       'Compares a dated event or natural break against a control group over time; stronger than a raw snapshot, but relies on parallel-trends assumptions.',
-    role: 'adjusted',
+    colors: semanticColors.adjusted,
   },
   adjusted_association: {
     label: 'Adjusted association',
     bars: 2,
     hover:
       'Controls for known background factors in a model, but unmeasured confounders can still explain part of the link—do not read as proven cause.',
-    role: 'caution',
+    colors: semanticColors.caution,
   },
   descriptive: {
     label: 'Descriptive',
     bars: 1,
     hover:
       'Summarizes what happened in the observed data without isolating a cause.',
-    role: 'raw',
+    colors: semanticColors.raw,
   },
 };
 
@@ -64,7 +68,7 @@ export function EvidenceBadge({
   className = '',
 }: EvidenceBadgeProps) {
   const meta = EVIDENCE_META[level];
-  const palette = semanticColors[meta.role];
+  const palette = meta.colors;
 
   const {
     id: popoverId,
@@ -92,7 +96,6 @@ export function EvidenceBadge({
         ref={triggerRef}
         type="button"
         data-evidence-level={level}
-        aria-expanded={open}
         aria-describedby={open ? popoverId : undefined}
         {...triggerProps}
         style={{

@@ -196,6 +196,7 @@ export function ConceptButton({
     openOnHover: false,
     openOnFocus: false,
     focusPopoverOnOpen: true,
+    trapFocus: true,
     preferredWidth: CARD_WIDTH_PX,
     preferredPlacement: 'bottom',
   });

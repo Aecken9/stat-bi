@@ -516,7 +516,7 @@ export function TimeSeriesModule({
                 </select>
               </div>
 
-              <div className="w-[145px]">
+              <div className="w-[130px]">
                 <div className="flex items-center gap-1.5">
                   <label
                     htmlFor="timeseries-horizon"
