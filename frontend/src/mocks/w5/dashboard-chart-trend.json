@@ -1,0 +1,55 @@
+{
+  "lens_overlay": {
+    "changepoints": [
+      {
+        "metric": "checkout_latency_ms",
+        "device": "mobile",
+        "date": "2026-08-12",
+        "magnitude": 170.45,
+        "p_value": 0.001,
+        "kind": "related_event",
+        "label": "related event (mobile checkout latency)"
+      }
+    ],
+    "expected_range": [
+      {
+        "period": "2026-06",
+        "metric": "conversion_pct",
+        "low": 12.4999,
+        "high": 13.8613
+      },
+      {
+        "period": "2026-07",
+        "metric": "conversion_pct",
+        "low": 12.5551,
+        "high": 13.7351
+      },
+      {
+        "period": "2026-08",
+        "metric": "conversion_pct",
+        "low": 12.7946,
+        "high": 13.6221
+      },
+      {
+        "period": "2026-09",
+        "metric": "conversion_pct",
+        "low": 12.8938,
+        "high": 13.5722
+      },
+      {
+        "period": "2026-10",
+        "metric": "conversion_pct",
+        "low": 12.8613,
+        "high": 13.5838
+      },
+      {
+        "period": "2026-11",
+        "metric": "conversion_pct",
+        "low": 12.1806,
+        "high": 13.8806
+      }
+    ]
+  },
+  "comparison_window": "Dec 2025 – Nov 2026 · monthly",
+  "evidence_level": "descriptive"
+}

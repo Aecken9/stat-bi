@@ -1,0 +1,104 @@
+{
+  "checks": [
+    {
+      "kind": "skew",
+      "severity": "critical",
+      "column": "deal_value",
+      "title": "The average deal is pulled up by a few large deals",
+      "message": "deal_value is strongly right-skewed (skew 5.84): the mean ($4,820) is about twice the median ($2,310). Report the median, or the mean with the top 1% excluded.",
+      "evidence": {
+        "skew": 5.84,
+        "mean": 4820.5,
+        "median": 2310.0
+      },
+      "investigate": {
+        "module": "distribution",
+        "params": {
+          "metric": "deal_value",
+          "trim_pct": 1
+        },
+        "filters": {
+          "dataset": "upload_7f3a9c"
+        }
+      },
+      "evidence_level": "descriptive"
+    },
+    {
+      "kind": "small_n",
+      "severity": "warn",
+      "column": "source",
+      "title": "One source has too few rows to compare",
+      "message": "source = Partner has only 14 rows; any rate or average for it is very noisy.",
+      "evidence": {
+        "value": "Partner",
+        "n": 14
+      },
+      "investigate": {
+        "module": "hypothesis",
+        "params": {
+          "metric": "deal_value",
+          "group_by": "source",
+          "groups": [
+            "Webinar",
+            "Paid Search"
+          ]
+        },
+        "filters": {
+          "dataset": "upload_7f3a9c"
+        }
+      },
+      "evidence_level": "descriptive"
+    },
+    {
+      "kind": "missing",
+      "severity": "info",
+      "column": "deal_value",
+      "title": "Some deal values are missing",
+      "message": "37 of 1,200 rows (3.1%) have no deal_value; they are left out of its statistics.",
+      "evidence": {
+        "n_missing": 37,
+        "pct_missing": 3.08
+      },
+      "investigate": {
+        "module": "distribution",
+        "params": {
+          "metric": "deal_value",
+          "trim_pct": 0
+        },
+        "filters": {
+          "dataset": "upload_7f3a9c"
+        }
+      },
+      "evidence_level": "descriptive"
+    },
+    {
+      "kind": "multiple_comparisons",
+      "severity": "info",
+      "column": "region",
+      "title": "No region stands out once you account for testing six of them",
+      "message": "Comparing deal_value across 6 regions: the smallest raw p-value is 0.04, but after Benjamini-Hochberg correction none is significant (min q = 0.24).",
+      "evidence": {
+        "groups_tested": 6,
+        "groups_skipped": 0,
+        "significant_after_bh": 0,
+        "min_p_value": 0.04,
+        "min_q_value": 0.24
+      },
+      "investigate": {
+        "module": "hypothesis",
+        "params": {
+          "metric": "deal_value",
+          "group_by": "region",
+          "groups": [
+            "Northeast",
+            "West"
+          ]
+        },
+        "filters": {
+          "dataset": "upload_7f3a9c"
+        }
+      },
+      "evidence_level": "descriptive"
+    }
+  ]
+}

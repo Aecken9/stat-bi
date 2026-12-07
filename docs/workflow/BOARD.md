@@ -44,7 +44,7 @@ From 2026-12-05 (user): lean on Gemini again (quota full): Gemini reviews and fi
 | L-DOCS | W3 | G / Hydrogen | `README.md`, `docs/methodology.md`, `docs/architecture.md`, `docs/img/readme-*.png` | W2 done | `briefs/W3-L-DOCS.md` | done |
 | L-E2E | W3 | C / Sonnet | `frontend/e2e/**`, `frontend/playwright.config.ts`, `frontend/package*.json` (devDep + script), `frontend/tsconfig*.json`, `frontend/eslint.config.js`, `.github/workflows/ci.yml` (e2e job), `.gitignore` | L-CSV-API, L-CSV-UI, L-TOUR | `briefs/W3-L-E2E.md` | done |
 | L-POLISH | W4 | C / Sonnet | `frontend/src/**` (types.ts by regeneration only), `backend/app/**` (`schemas.py` only for API.md Wave 4 pins), `backend/tests/**`, `frontend/e2e/**` (keep green), `README.md`, `docs/architecture.md`, `docs/img/**` | W3 done | `briefs/W4-L-POLISH.md` | done |
-| L-CONTRACT-W5 | W5a | C / Sonnet | `docs/contracts/API.md` (Wave 5 pins), `backend/app/schemas.py`, `backend/tests/test_schemas.py`, `frontend/src/mocks/**`, `frontend/src/api/types.ts` (regenerated), stub-only edits in `backend/app/routers/**` and `frontend/src/**` | W4 done | `briefs/W5-L-CONTRACT-W5.md` | in progress |
+| L-CONTRACT-W5 | W5a | C / Sonnet | `docs/contracts/API.md` (Wave 5 pins), `backend/app/schemas.py`, `backend/tests/test_schemas.py`, `frontend/src/mocks/**`, `frontend/src/api/types.ts` (regenerated), stub-only edits in `backend/app/routers/**` and `frontend/src/**` | W4 done | `briefs/W5-L-CONTRACT-W5.md` | review |
 | L-STATS-CORE | W5a | C / Sonnet | `backend/app/services/inference.py`, `backend/tests/test_stats_inference.py` | W4 done | `briefs/W5-L-STATS-CORE.md` | in progress |
 | L-EXPLAIN | W5a | G / Neon | `frontend/src/components/explain/**`, `frontend/src/explain/**`, `frontend/src/theme.ts`, additive `Term`/ⓘ wrapping in `frontend/src/{components,charts}/**`, `frontend/e2e/**` (keep green), `docs/img/w5-explain-*.png` | W4 done | `briefs/W5-L-EXPLAIN.md` | review |
 
@@ -713,3 +713,63 @@ threshold defaults, any generator change).
 - Open questions / follow-ups:
   - Cross-provider review by Claude is due on the PR.
   - W5b lanes (`L-KPI`, `L-LAB-TESTS`, `L-LAB-DRIVER`, `L-LAB-DIST`, `L-LAB-TS`, `L-LENS-CARDS`) can import `Term`, `ConceptButton`, `VerdictPill`, `EvidenceBadge` from `frontend/src/components/explain`, semantic tokens from `frontend/src/theme.ts`, and follow `frontend/src/explain/LANGUAGE.md`.
+
+### L-CONTRACT-W5 — 2026-12-07 — Claude / Sonnet 5.5
+- Delivered (branch `lane/L-CONTRACT-W5-pins`):
+  - `docs/contracts/API.md` "Wave 5 pins" §0–§11. It covers:
+    - how to use the pins
+    - the shared `Verdict` and its TOST rule
+    - KPI, revenue bridge, evidence level, comparison window and card verdict
+    - hypothesis, regression, distribution and time series
+    - the lens cards
+    - plumbing and ownership
+  - `backend/app/schemas.py`:
+    - `Verdict`, `EvidenceLevel`, `KpiThresholds`, a typed `ChartOptions`, and the `revenue_bridge` chart id with `RevenueBridgeData` and `RevenueBridgeOverlay`
+    - Card fields on `ChartResponse`, and the new request and response fields of all four Stat Lab modules
+    - `*Additions` models for keys that go inside the open lens overlays
+    - Every new field is optional or nullable. The live API leaves the new fields out, and no v1 field changed.
+  - Routers (stub only):
+    - New `routers/bridge.py`: the revenue-bridge stub (empty steps, null totals)
+    - Chart builders now take `options` and may return card fields
+    - `kpis_response()` passes `thresholds` through
+    - As a result, no W5b lane needs to edit `routers/dashboard.py`.
+  - `frontend/src/mocks/w5/`: one example per pinned response (merge patches onto the unchanged main fixtures), plus `requests.json`.
+  - `backend/tests/test_schemas.py`: 44 new tests, covering:
+    - every patched example against its model (strict)
+    - the three-state and TOST rule on every example verdict
+    - numbers derived from the v1 fixtures
+    - the stub route and options plumbing
+    - new 422 cases
+  - `frontend/src/api/types.ts` regenerated (openapi-typescript 7.13.0, the locked version).
+  - `DashboardGrid.tsx`: `ChartId` excludes `revenue_bridge`, so the grid keeps its four cards.
+- Verified:
+  - `uv run pytest -q`: 728 passed
+  - `ruff check` and `ruff format --check`: clean
+  - `npm run lint`, `npm run build`, `VITE_USE_MOCKS=1 npm run build`: green
+  - `npm run test:e2e`: 13 passed. It ran on :8010/:5191 through a temporary, uncommitted config, because :8000 and :5173 were in use.
+- Measured:
+  - The default-filter story numbers are unchanged; all trap tests pass.
+  - The example verdicts follow the D1 rule. For example:
+    - Oct→Nov conversion −0.69 pp [−1.98, +0.62]: inconclusive, TOST p 0.61
+    - Sessions per day +0.2% [−3.9, +4.6]: no meaningful change, TOST p 0.013
+  - Power at 0.5 pp is 0.11, with n ≈ 66k per group.
+- `cross-reviewer` on the first four commits: no blockers and 6 SHOULDs. All fixed in `fbb8af7` and `fb1043c`:
+  - Plumbing so lanes don't share `dashboard.py`
+  - Wrong example TOST p values
+  - The CI level TOST uses, and that clear change wins
+  - Bridge AOV is all orders
+  - Strict bridge validation
+  - An explicit hypothesis threshold map
+  - NITs: dollar-impact formula, concentration rounding, ignored options, LMDI edge case, a duplicate window
+  These fixes were not re-reviewed.
+- Deviations from brief / new deps: no new deps. `routers/bridge.py` is a new file; it gives L-KPI its own module instead of an edit to L-LENS-CARDS' `charts.py`.
+- Decisions for the orchestrator (all written in API.md):
+  - `evidence_level`, not `evidence`, because `Blindspot.evidence` is taken.
+  - `KpiLens` is kept unchanged, not mapped. L-KPI drops `kpi.lens` when `KpiStrip` moves to `verdict`.
+  - Hypothesis fields are top-level response fields, not inside the open `result`. `result.power` is removed by L-LAB-TESTS.
+  - The verdict state reads the reported 95% CI, so TOST runs at 0.025 per side.
+  - The campaign `shrunk_pct` and `shrunk_rank` (T3) stay; the hierarchical estimate is the new `adjusted_pct`.
+  - `changepoints[0].p_value` carries the block-bootstrap p.
+  - W5b lanes may edit their own endpoints' main fixture and `w5/` patch when they fill a field in.
+  - The net-profit label and the retail-only AOV are pinned for L-KPI, not applied here.
+- Open questions / follow-ups: the BOARD row's owned paths don't list `routers/bridge.py` for L-KPI.

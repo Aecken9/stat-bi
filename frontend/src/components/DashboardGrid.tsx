@@ -38,7 +38,8 @@ import {
 } from './lens';
 
 type ChartResponse = components['schemas']['ChartResponse'];
-export type ChartId = ChartResponse['chart_id'];
+// The grid's four cards. The revenue bridge (API.md Wave 5 pin 3) gets its card from L-KPI.
+export type ChartId = Exclude<ChartResponse['chart_id'], 'revenue_bridge'>;
 type Blindspot = components['schemas']['Blindspot'];
 type SqlTraceEntry = components['schemas']['SqlTraceEntry'];
 type StatLabPreset = components['schemas']['StatLabPreset'];

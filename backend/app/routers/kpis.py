@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 
 from app.routers.common import Queries, daily_series, date_range
-from app.schemas import Filters, Lens
+from app.schemas import Filters, KpisRequest, KpiThresholds, Lens
 from app.services import InsufficientDataError, bi_queries
 from app.services.blindspots import ALPHA, MIN_N, Period, last_two_months
 from app.services.hypothesis import ComparisonResult, compare_two_groups, wilson_ci
@@ -45,7 +45,14 @@ def _kpi(
     return kpi
 
 
-def build_kpis(queries: Queries, filters: Filters, lens: Lens) -> list[dict[str, Any]]:
+def kpis_response(queries: Queries, body: KpisRequest) -> dict[str, Any]:
+    """The response without its SQL trace (Wave 5 pin 2 adds `comparison_window` here)."""
+    return {"kpis": build_kpis(queries, body.filters, body.lens, body.thresholds)}
+
+
+def build_kpis(
+    queries: Queries, filters: Filters, lens: Lens, thresholds: KpiThresholds | None = None
+) -> list[dict[str, Any]]:
     months = last_two_months(*date_range(queries, filters))
     if months is None:
         raise InsufficientDataError("the date range needs at least two full calendar months")

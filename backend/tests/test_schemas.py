@@ -1,5 +1,6 @@
 """Contract tests: fixtures parse with their models, stub routes serve them, trap numbers hold."""
 
+import itertools
 import json
 import re
 from datetime import date, timedelta
@@ -240,6 +241,34 @@ def test_cors_allows_the_vite_dev_server():
             {"filters": FULL, "metric": "m", "freq": "D", "horizon": 366},
         ),
         ("/api/statlab/distribution", {"filters": FULL, "metric": "m", "trim_pct": 5.5}),
+        # Wave 5 pins: typed options and thresholds reject typos and impossible values.
+        ("/api/dashboard/chart/aov", DASHBOARD | {"options": {"segmnt": "retail"}}),
+        ("/api/dashboard/chart/aov", DASHBOARD | {"options": {"segment": "vip"}}),
+        ("/api/dashboard/kpis", DASHBOARD | {"thresholds": {"conversion": 0}}),
+        ("/api/dashboard/kpis", DASHBOARD | {"thresholds": {"orders": 5}}),
+        (
+            "/api/statlab/distribution",
+            {"filters": FULL, "metric": "m", "trim_pct": 0, "qq": "weibull"},
+        ),
+        (
+            "/api/statlab/hypothesis",
+            {"filters": FULL, "metric": "m", "group_by": "g", "continuous_method": "t"},
+        ),
+        (
+            "/api/statlab/regression",
+            {
+                "filters": FULL,
+                "outcome": "y",
+                "predictors": ["x"],
+                "controls": ["c"],
+                "family": "ols",
+                "control_roles": {"c": "during"},
+            },
+        ),
+        (
+            "/api/statlab/timeseries",
+            {"filters": FULL, "metric": "m", "freq": "D", "statistic": "p99"},
+        ),
     ],
 )
 def test_invalid_request_returns_the_contract_error(url, body):
@@ -576,3 +605,244 @@ def test_blindspot_evidence_matches_the_other_fixtures():
 
     trend = load("dashboard-chart-trend")["lens_overlay"]["changepoints"]
     assert [c["date"] for c in trend] == [changepoint["date"]]
+
+
+# --- Wave 5 pins (API.md "Wave 5 pins"; examples in frontend/src/mocks/w5/) ------------------
+
+W5_DIR = MOCKS_DIR / "w5"
+BRIDGE = "dashboard-chart-revenue_bridge"
+W5_MODELS: dict[str, Any] = {name: ENDPOINTS[name][0] for name in ENDPOINTS} | {
+    BRIDGE: s.ChartResponse
+}
+W5_REQUESTS: dict[str, type[BaseModel]] = {
+    "dashboard-kpis": s.KpisRequest,
+    "dashboard-chart-aov": s.ChartRequest,
+    BRIDGE: s.ChartRequest,
+    "statlab-hypothesis": s.HypothesisRequest,
+    "statlab-regression": s.RegressionRequest,
+    "statlab-timeseries": s.TimeseriesRequest,
+    "statlab-distribution": s.DistributionRequest,
+}
+CHARTS_V1 = ("trend", "channel", "campaigns", "aov")
+W5_EXAMPLES = sorted(p.stem for p in W5_DIR.glob("*.json") if p.stem != "requests")
+
+
+def merge_patch(target: Any, patch: Any) -> Any:
+    """JSON Merge Patch (RFC 7386), except that a null removes a key only where the fixture has
+    one; anywhere else it is a null value. Objects merge, anything else replaces."""
+    if not isinstance(patch, dict):
+        return patch
+    merged = dict(target) if isinstance(target, dict) else {}
+    for key, value in patch.items():
+        if value is None and key in merged:
+            merged.pop(key)
+        else:
+            merged[key] = merge_patch(merged.get(key), value)
+    return merged
+
+
+def w5(name: str) -> Any:
+    """The example response: the v1 fixture with its Wave 5 patch applied."""
+    patch = json.loads((W5_DIR / f"{name}.json").read_text(encoding="utf-8"))
+    return patch if name == BRIDGE else merge_patch(load(name), patch)
+
+
+def verdicts(payload: Any) -> list[dict[str, Any]]:
+    if isinstance(payload, dict):
+        found = [payload] if {"state", "basis", "ci_level"} <= payload.keys() else []
+        return found + [v for value in payload.values() for v in verdicts(value)]
+    return [v for item in payload for v in verdicts(item)] if isinstance(payload, list) else []
+
+
+def test_w5_examples_cover_the_pinned_fixtures_and_are_listed_in_api_md():
+    assert set(W5_EXAMPLES) <= set(W5_MODELS)
+    assert set(W5_EXAMPLES) >= set(W5_REQUESTS) | {"dashboard-blindspots"}
+    section = API_MD.read_text(encoding="utf-8").split("## Wave 5 pins")[1]
+    for name in [*W5_EXAMPLES, "requests"]:
+        assert f"`w5/{name}.json`" in section, name
+
+
+@pytest.mark.parametrize("name", W5_EXAMPLES)
+def test_w5_example_parses_with_its_model(name):
+    TypeAdapter(W5_MODELS[name]).validate_json(json.dumps(w5(name)), strict=True)
+
+
+@pytest.mark.parametrize("name", W5_EXAMPLES)
+def test_w5_example_changes_its_fixture(name):
+    if name != BRIDGE:
+        assert w5(name) != load(name)
+
+
+def test_w5_request_examples_parse():
+    examples = json.loads((W5_DIR / "requests.json").read_text(encoding="utf-8"))
+    assert set(examples) == set(W5_REQUESTS)
+    for name, body in examples.items():
+        W5_REQUESTS[name].model_validate_json(json.dumps(body), strict=True)
+
+
+def test_every_example_verdict_follows_the_three_state_rule():
+    found = [v for name in W5_EXAMPLES for v in verdicts(w5(name))]
+    assert len(found) >= 8  # five KPIs, the bridge, the channel card, the hypothesis
+    for payload in found:
+        verdict = s.Verdict.model_validate(payload)
+        assert verdict.ci_low is not None and verdict.ci_high is not None
+        assert verdict.ci_low <= verdict.estimate <= verdict.ci_high
+        excludes_zero = verdict.ci_low > 0 or verdict.ci_high < 0
+        inside = verdict.threshold is not None and (
+            -verdict.threshold < verdict.ci_low and verdict.ci_high < verdict.threshold
+        )
+        expected = (
+            "no_meaningful_change"
+            if inside
+            else "clear_change"
+            if excludes_zero
+            else "inconclusive"
+        )
+        assert verdict.state == expected, payload
+        if verdict.threshold is None:
+            assert verdict.tost_p is None
+            continue
+        # API.md Wave 5 pin 1: the state reads the reported CI, so TOST runs at (1 - ci_level) / 2.
+        z = stats.norm.ppf(0.5 + verdict.ci_level / 2)
+        se = (verdict.ci_high - verdict.ci_low) / (2 * z)
+        tost = max(
+            stats.norm.sf((verdict.estimate + verdict.threshold) / se),
+            stats.norm.cdf((verdict.estimate - verdict.threshold) / se),
+        )
+        assert verdict.tost_p == pytest.approx(tost, abs=5e-4), payload
+        if abs(verdict.estimate) >= verdict.threshold:
+            assert verdict.tost_p >= 0.5
+        equivalent = verdict.tost_p < (1 - verdict.ci_level) / 2
+        assert equivalent == (verdict.state == "no_meaningful_change"), payload
+
+
+def test_kpi_example_compares_flows_per_day():
+    kpis = {k["id"]: k for k in w5("dashboard-kpis")["kpis"]}
+    days = {"previous": 31, "value": 30}  # Oct and Nov 2026
+    assert kpis["net_margin"]["label"] == "Net profit"
+    assert all("lens" not in k for k in kpis.values())
+    for kpi_id in ("sessions", "revenue", "net_margin"):
+        kpi = kpis[kpi_id]
+        assert kpi["basis"] == kpi["verdict"]["basis"] == "per_day"
+        assert kpi["per_day_value"] == pytest.approx(kpi["value"] / days["value"], abs=1e-3)
+        previous = kpi["previous"] / days["previous"]
+        assert kpi["per_day_previous"] == pytest.approx(previous, abs=1e-3)
+        change = 100 * (kpi["per_day_value"] / kpi["per_day_previous"] - 1)
+        assert kpi["verdict"]["estimate"] == pytest.approx(change, abs=1e-2)
+    conversion = kpis["conversion"]["verdict"]
+    assert (conversion["unit"], conversion["threshold"]) == ("pp", 0.5)
+    assert conversion["estimate"] == pytest.approx(
+        kpis["conversion"]["value"] - kpis["conversion"]["previous"], abs=1e-3
+    )
+    assert kpis["aov"]["verdict"]["unit"] == "usd"
+    assert kpis["aov"]["median"] is not None and kpis["aov"]["segment_note"]
+
+
+def test_revenue_bridge_example_adds_up():
+    payload = w5(BRIDGE)
+    data = s.RevenueBridgeData.model_validate(payload["data"])
+    overlay = s.RevenueBridgeOverlay.model_validate(payload["lens_overlay"])
+    assert [step.id for step in data.steps] == [
+        "calendar_days",
+        "traffic_per_day",
+        "conversion",
+        "aov",
+    ]
+    assert data.total_usd == pytest.approx(data.current_total - data.previous_total, abs=0.01)
+    assert sum(step.log_change for step in data.steps) == pytest.approx(
+        np.log(data.current_total / data.previous_total), abs=1e-5
+    )
+    assert sum(step.effect_usd for step in data.steps) == pytest.approx(data.total_usd, abs=0.01)
+    log_mean = data.total_usd / np.log(data.current_total / data.previous_total)
+    for step in data.steps:
+        assert step.effect_usd == pytest.approx(log_mean * step.log_change, abs=0.02)
+        assert step.log_change == pytest.approx(np.log(step.current / step.previous), abs=1e-5)
+        assert step.effect_pct == pytest.approx(100 * np.expm1(step.log_change), abs=1e-3)
+    by_id = {step.id: step for step in overlay.steps}
+    assert by_id["calendar_days"].ci_low_usd is None  # the calendar is exact
+    for step in data.steps[1:]:
+        interval = by_id[step.id]
+        assert interval.ci_low_usd <= step.effect_usd <= interval.ci_high_usd
+
+
+def test_lens_card_examples_carry_the_pinned_additions():
+    channel = w5("dashboard-chart-channel")
+    additions = s.ChannelLensAdditions.model_validate(channel["lens_overlay"])
+    rows = channel["data"]["rows"]
+    assert additions.channels_up == sum(row.change_pp > 0 for row in additions.channels)
+    assert additions.sign_test_p == pytest.approx(
+        stats.binomtest(additions.channels_up, len(rows)).pvalue, abs=1e-4
+    )
+    for row, lens in zip(rows, additions.channels, strict=True):
+        rates = [row[q]["orders"] / row[q]["sessions"] for q in ("q2", "q3")]
+        assert lens.change_pp == pytest.approx(100 * (rates[1] - rates[0]), abs=1e-3)
+
+    campaigns = s.CampaignsLensAdditions.model_validate(
+        w5("dashboard-chart-campaigns")["lens_overlay"]
+    )
+    assert len(campaigns.rows) == 18
+    for row in campaigns.rows:
+        assert row.cred_low_pct <= row.adjusted_pct <= row.cred_high_pct
+        assert 1 <= row.rank_low <= row.rank_high <= 18
+
+    trend = s.TrendLensAdditions.model_validate(w5("dashboard-chart-trend")["lens_overlay"])
+    assert [c.kind for c in trend.changepoints] == ["related_event"]
+
+
+def test_every_dashboard_card_example_prints_its_comparison_window():
+    for name in ("dashboard-kpis", BRIDGE, *(f"dashboard-chart-{c}" for c in CHARTS_V1)):
+        assert w5(name)["comparison_window"], name
+
+
+def test_every_example_insight_carries_an_evidence_level():
+    for spot in w5("dashboard-blindspots")["blindspots"]:
+        assert spot["evidence_level"] in s.EvidenceLevel.__args__
+    for check in w5("datasets-upload_7f3a9c-overview")["checks"]:
+        assert check["evidence_level"] in s.EvidenceLevel.__args__
+    for name in ("statlab-hypothesis", "statlab-regression", "statlab-timeseries"):
+        assert w5(name)["interpretation"]["evidence_level"] in s.EvidenceLevel.__args__
+    assert w5("statlab-distribution")["interpretation"]["evidence_level"] == "descriptive"
+
+
+def test_hypothesis_example_drops_observed_power():
+    payload = w5("statlab-hypothesis")
+    assert "power" not in payload["result"]
+    assert "power" not in payload["interpretation"]["details"]["statistics"]
+    assert payload["design"] == "before_after"  # months are not randomized arms
+    assert 0 < payload["power_at_target"]["power"] < 0.8
+    impact = payload["dollar_impact"]
+    assert impact["ci_low"] <= impact["per_month"] <= impact["ci_high"]
+
+
+def test_distribution_example_describes_the_q3_orders():
+    q3 = np.sort(load("dashboard-chart-aov")["lens_overlay"]["distributions"][1]["values"])
+    payload = w5("statlab-distribution")
+    top_1pct = q3[-int(np.ceil(0.01 * q3.size)) :]
+    assert payload["concentration"]["top_1_pct_share"] == pytest.approx(
+        100 * top_1pct.sum() / q3.sum(), abs=1e-3
+    )
+    lorenz = payload["lorenz"]
+    assert (lorenz[0]["value_pct"], lorenz[-1]["value_pct"]) == (0.0, 100.0)
+    assert all(a["value_pct"] <= b["value_pct"] for a, b in itertools.pairwise(lorenz))
+    first = payload["tail_sensitivity"][0]
+    assert (first["n_removed"], first["mean"]) == (0, pytest.approx(q3.mean(), abs=1e-3))
+
+
+def test_w5_example_sql_traces_bind_their_placeholders():
+    for name in W5_EXAMPLES:
+        payload = w5(name)
+        for entry in payload.get("sql", []) if isinstance(payload, dict) else []:
+            assert entry["sql"].count("?") == len(entry["params"]), (name, entry["label"])
+
+
+def test_revenue_bridge_stub_answers_with_the_pinned_shape(api_client):
+    # Stub until L-KPI: the pinned shape, nothing computed, no overlay (API.md Wave 5 pin 3).
+    response = api_client.post("/api/dashboard/chart/revenue_bridge", json=DASHBOARD)
+    assert response.status_code == 200, response.text
+    body = s.ChartResponse.model_validate(response.json())
+    assert isinstance(body.data, s.RevenueBridgeData)
+    assert body.data.steps == [] and body.lens_overlay is None
+    # The request's options reach the builder (Wave 5 pins 3 and 8).
+    options = DASHBOARD | {"options": {"target": "net_profit"}}
+    response = api_client.post("/api/dashboard/chart/revenue_bridge", json=options)
+    assert response.json()["data"]["target"] == "net_profit"

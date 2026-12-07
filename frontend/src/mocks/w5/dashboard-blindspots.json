@@ -1,0 +1,203 @@
+{
+  "blindspots": [
+    {
+      "id": "bs-phantom-crisis",
+      "kind": "phantom_crisis",
+      "severity": "info",
+      "target": "kpi",
+      "title": "The conversion drop is within normal noise",
+      "summary": "Conversion fell 5.6% from October to November, but a gap this size appears by chance about three times in ten.",
+      "evidence": {
+        "p_value": 0.3098,
+        "z": -1.016,
+        "delta_pct": -5.636
+      },
+      "investigate": {
+        "module": "hypothesis",
+        "params": {
+          "metric": "converted",
+          "group_by": "month",
+          "groups": [
+            "2026-10",
+            "2026-11"
+          ],
+          "alpha": 0.05
+        },
+        "filters": {
+          "dataset": "novacart",
+          "date_from": "2026-10-01",
+          "date_to": "2026-11-30"
+        }
+      },
+      "evidence_level": "descriptive"
+    },
+    {
+      "id": "bs-simpson",
+      "kind": "simpson",
+      "severity": "critical",
+      "target": "channel",
+      "title": "Every channel improved while the total fell",
+      "summary": "Conversion rose in all six channels from Q2 to Q3. The overall rate fell because traffic shifted toward lower-converting Paid Social.",
+      "evidence": {
+        "rate_effect_pp": 0.4042,
+        "mix_effect_pp": -0.7333,
+        "paid_social_share_change_pp": 11.0
+      },
+      "investigate": {
+        "module": "hypothesis",
+        "params": {
+          "metric": "converted",
+          "group_by": "quarter",
+          "groups": [
+            "2026-Q2",
+            "2026-Q3"
+          ]
+        },
+        "filters": {
+          "dataset": "novacart",
+          "date_from": "2026-04-01",
+          "date_to": "2026-09-30"
+        }
+      },
+      "evidence_level": "descriptive"
+    },
+    {
+      "id": "bs-small-sample",
+      "kind": "small_sample",
+      "severity": "warn",
+      "target": "campaigns",
+      "title": "The top campaign is a small-sample mirage",
+      "summary": "Alumni Pilot leads on 18 sessions. After shrinkage toward the portfolio average it ranks 7 of 18.",
+      "evidence": {
+        "campaign": "Alumni Pilot",
+        "n_sessions": 18,
+        "raw_pct": 27.778,
+        "shrunk_pct": 13.343,
+        "shrunk_rank": 7
+      },
+      "investigate": {
+        "module": "hypothesis",
+        "params": {
+          "metric": "converted",
+          "group_by": "campaign_name"
+        },
+        "filters": {
+          "dataset": "novacart"
+        }
+      },
+      "evidence_level": "descriptive"
+    },
+    {
+      "id": "bs-whale-skew",
+      "kind": "whale_skew",
+      "severity": "warn",
+      "target": "aov",
+      "title": "A few wholesale orders drive the AOV surge",
+      "summary": "Mean order value rose 18% in Q3 while the median fell 4%. Six wholesale orders account for the gap.",
+      "evidence": {
+        "mean_change_pct": 18.0,
+        "median_change_pct": -3.995,
+        "skew": 18.52,
+        "wholesale_orders": 6
+      },
+      "investigate": {
+        "module": "distribution",
+        "params": {
+          "metric": "gross_revenue",
+          "trim_pct": 5
+        },
+        "filters": {
+          "dataset": "novacart",
+          "date_from": "2026-07-01",
+          "date_to": "2026-09-30"
+        }
+      },
+      "evidence_level": "descriptive"
+    },
+    {
+      "id": "bs-confounding",
+      "kind": "confounding",
+      "severity": "critical",
+      "target": "aov",
+      "title": "The promo looks profitable only because VIPs use it",
+      "summary": "SAVE20 users are worth more, but at the same tier and tenure the code lowers net margin per order.",
+      "evidence": {
+        "naive_effect_usd": 5.5541,
+        "adjusted_effect_usd": -29.8655,
+        "adjusted_p_value": 1.353e-51
+      },
+      "investigate": {
+        "module": "regression",
+        "params": {
+          "outcome": "net_margin",
+          "predictors": [
+            "promo"
+          ],
+          "controls": [
+            "tenure_days",
+            "tier"
+          ],
+          "family": "ols"
+        },
+        "filters": {
+          "dataset": "novacart"
+        }
+      },
+      "evidence_level": "adjusted_association"
+    },
+    {
+      "id": "bs-changepoint",
+      "kind": "changepoint",
+      "severity": "critical",
+      "target": "trend",
+      "title": "Mobile checkout slowed down in August",
+      "summary": "Mobile checkout latency stepped up 21% around 2026-08-12 and has not recovered.",
+      "evidence": {
+        "date": "2026-08-12",
+        "shift_ms": 170.45,
+        "shift_pct": 20.76,
+        "p_value": 0.001
+      },
+      "investigate": {
+        "module": "timeseries",
+        "params": {
+          "metric": "checkout_latency_ms",
+          "freq": "D",
+          "horizon": 30
+        },
+        "filters": {
+          "dataset": "novacart",
+          "devices": [
+            "mobile"
+          ]
+        }
+      },
+      "evidence_level": "descriptive"
+    },
+    {
+      "id": "bs-multiple-testing",
+      "kind": "multiple_testing",
+      "severity": "info",
+      "target": "campaigns",
+      "title": "No campaign survives multiple-testing correction",
+      "summary": "With 18 campaigns compared at once, apparent winners are expected by chance. None differs from the pooled rate after Benjamini-Hochberg correction.",
+      "evidence": {
+        "campaigns_tested": 18,
+        "significant_after_bh": 0,
+        "min_q_value": 0.4027
+      },
+      "investigate": {
+        "module": "hypothesis",
+        "params": {
+          "metric": "converted",
+          "group_by": "campaign_name",
+          "alpha": 0.05
+        },
+        "filters": {
+          "dataset": "novacart"
+        }
+      },
+      "evidence_level": "descriptive"
+    }
+  ]
+}
