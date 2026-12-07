@@ -464,7 +464,7 @@ export interface components {
             floor_hit: boolean;
             /**
              * Block Length
-             * @description Days per block
+             * @description Periods per block
              */
             block_length?: number | null;
         };
@@ -755,6 +755,11 @@ export interface components {
             metrics: components["schemas"]["MetricOption"][];
             /** Group By */
             group_by: components["schemas"]["GroupOption"][];
+            /**
+             * Cluster Columns
+             * @description Candidate `cluster_by` columns (id-role columns of an upload)
+             */
+            cluster_columns?: string[] | null;
         };
         /** HypothesisRequest */
         HypothesisRequest: {
@@ -1264,6 +1269,21 @@ export interface components {
             plausibility_warning?: string | null;
             /** Control Warnings */
             control_warnings?: components["schemas"]["ControlWarning"][] | null;
+            /**
+             * Outcome Basis
+             * @description Echo of the request; null: per_order
+             */
+            outcome_basis?: ("per_order" | "per_customer") | null;
+            /**
+             * Exclude Segment
+             * @description Echo of the request; null: nothing excluded
+             */
+            exclude_segment?: "wholesale" | null;
+            /**
+             * Clustered By
+             * @description Null: unclustered SEs
+             */
+            clustered_by?: string | null;
         };
         /** RegressionSensitivity */
         RegressionSensitivity: {
@@ -1313,6 +1333,11 @@ export interface components {
              * @description Calendar, traffic, conversion, AOV, margin
              */
             steps: components["schemas"]["RevenueBridgeStep"][];
+            /**
+             * Segment Note
+             * @description e.g. "includes 6 wholesale orders" (the AOV tile is retail only)
+             */
+            segment_note?: string | null;
         };
         /** RevenueBridgeOverlay */
         RevenueBridgeOverlay: {
@@ -1554,7 +1579,7 @@ export interface components {
         Verdict: {
             /**
              * State
-             * @description clear_change: the CI excludes 0 · no_meaningful_change: the CI lies inside ±threshold (TOST) · inconclusive: neither · insufficient_data: too little data to test
+             * @description no_meaningful_change: the CI lies inside ±threshold (TOST; wins even when the CI excludes 0) · clear_change: otherwise, the CI excludes 0 · inconclusive: neither · insufficient_data: too little data to test
              * @enum {string}
              */
             state: "clear_change" | "inconclusive" | "no_meaningful_change" | "insufficient_data";

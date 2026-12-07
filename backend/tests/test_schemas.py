@@ -712,9 +712,8 @@ def test_every_example_verdict_follows_the_three_state_rule():
         assert verdict.tost_p == pytest.approx(tost, abs=5e-4), payload
         if abs(verdict.estimate) >= verdict.threshold:
             assert verdict.tost_p >= 0.5
-        if verdict.state != "clear_change":
-            equivalent = verdict.tost_p < (1 - verdict.ci_level) / 2
-            assert equivalent == (verdict.state == "no_meaningful_change"), payload
+        equivalent = verdict.tost_p < (1 - verdict.ci_level) / 2
+        assert equivalent == (verdict.state == "no_meaningful_change"), payload
 
 
 def test_kpi_example_compares_flows_per_day():

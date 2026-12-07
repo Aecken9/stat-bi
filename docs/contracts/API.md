@@ -320,11 +320,13 @@ itself is `ChartResponse.comparison_window` (pin 5).
   conversion %, AOV USD, margin %). `log_change` = ln(current / previous), and the steps' `log_change` sum exactly to
   `total_log_change` = ln(current_total / previous_total). `effect_pct` = 100 × (exp(log_change) − 1). `effect_usd` =
   L(current_total, previous_total) × `log_change`, with the log mean L(a, b) = (a − b) / (ln a − ln b) and L(a, a) = a
-  (LMDI), so the steps sum to `total_usd` and an unchanged total still splits. A factor of 0 in either window cannot
-  be logged: the route answers 422 `insufficient_data`.
+  (LMDI), so the steps sum to `total_usd` and an unchanged total still splits. A non-positive factor (≤ 0, e.g. a
+  negative margin % on a filtered slice) in either window cannot be logged: the route answers 422 `insufficient_data`.
+- `segment_note` (optional): says when the bridge's all-order AOV differs from the retail AOV tile, e.g. "includes 6
+  wholesale orders".
 - `lens_overlay: RevenueBridgeOverlay` (statistical lens) = `{ method, resamples, ci_level, steps: {id, ci_low_usd,
   ci_high_usd, ci_low_pct, ci_high_pct}[] }`. `calendar_days` is exact, so its interval is null.
-- The card's `verdict` (pin 5) is the revenue KPI's per-day verdict.
+- The card's `verdict` (pin 5) is the revenue KPI's per-day verdict (the net profit KPI's when `target` is `net_profit`).
 - **Build both with the models** (`RevenueBridgeData(...).model_dump(mode="json")`, likewise the overlay): `data` is an
   untagged union with the open `ChartData`, so a mistyped key would otherwise pass route validation as a plain dict.
   L-KPI's API test validates both strictly.
@@ -355,6 +357,8 @@ assignment column. Wording follows the level: associational verbs ("coincided wi
   `"welch_bca"` (default: Welch on the mean with a BCa bootstrap CI) · `"quantile"` (median difference with a bootstrap
   CI) · `"mann_whitney"` (explicit only; it tests whether one group tends to be larger, not medians);
   `cluster_by` (uploads: an id column; NovaCart clusters by `customer_id`, anonymous sessions are singletons).
+  The options response (`GET /api/statlab/options/{dataset}`) gets optional `hypothesis.cluster_columns: string[]`, the
+  upload's id-role columns, to fill the cluster picker.
   No pretest picks the method any more.
 - **Response (new, top level, optional):** `design` (`before_after` when `group_by` is a date part: `month`, `quarter`,
   `<date>:month`, `<date>:quarter`; `randomized` only for an assignment column (W6); else `observational_groups`);
@@ -378,12 +382,15 @@ assignment column. Wording follows the level: associational verbs ("coincided wi
 - **Response (new, optional):** `wording: "adjusted association"` (fixed); `treatment` (the first predictor's term, which
   every diagnostic below is about); `e_value {estimate, ci_limit}` (VanderWeele & Ding; for a continuous outcome via
   d = estimate / SD(outcome) and RR ≈ exp(0.91 d); `ci_limit` is the E-value of the CI bound nearer the null, 1 when the CI
-  spans it); `treatment_vif`; `rows_dropped` (missing values); `standardized: Coef[]` (the adjusted model with numeric
+  spans it); `treatment_vif`; `vif` entries for multi-level factors report GVIF^(1/(2·df)) squared, so the `< 5` rule
+  applies uniformly; `rows_dropped` (missing values); `standardized: Coef[]` (the adjusted model with numeric
   inputs per 2 SD, Gelman 2008); `influence {top_rows: {row_id, cooks_d, leverage?, outcome?}[], max_cooks_d, threshold}`
   (threshold 4/n); `sensitivity: {kind: "main" | "robust_huber" | "without_wholesale" | "per_customer", label, estimate,
   ci_low, ci_high, p_value, n}[]` with the treatment estimate of each refit, `main` first; `plausibility_warning`
   (e.g. an effect larger than the code's face value); `control_warnings: {control, role, message}[]` for each
   `post_treatment` control (a mediator or collider). The `interpretation` gets `evidence_level: "adjusted_association"`.
+  Echoes (optional): `outcome_basis`, `exclude_segment`, `clustered_by` (null: unclustered SEs), so the UI says which
+  model is shown.
 
 ### 8. Distribution and the Order value card (§4.4, D13; L-LAB-DIST)
 - **Request (new, optional):** `segment: "all" | "retail" | "wholesale"` (NovaCart, by `is_wholesale`; default `all`;

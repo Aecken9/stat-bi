@@ -72,7 +72,7 @@ class Verdict(ApiModel):
     )
     unit: VerdictUnit
     threshold: float | None = Field(
-        ge=0, description="Smallest change worth acting on, in `unit`; null: none set (no TOST)"
+        gt=0, description="Smallest change worth acting on, in `unit`; null: none set (no TOST)"
     )
     p_value: Probability | None
     tost_p: Probability | None = Field(description="TOST p against ±threshold; null without one")
@@ -404,6 +404,9 @@ class RevenueBridgeData(ApiModel):
     total_pct: float | None
     total_log_change: float | None
     steps: list[RevenueBridgeStep] = Field(description="Calendar, traffic, conversion, AOV, margin")
+    segment_note: str | None = Field(
+        default=None, description='e.g. "includes 6 wholesale orders" (the AOV tile is retail only)'
+    )
 
 
 class RevenueBridgeStepInterval(ApiModel):
@@ -657,6 +660,13 @@ class RegressionResponse(ApiModel):
     sensitivity: list[RegressionSensitivity] | None = None
     plausibility_warning: str | None = None
     control_warnings: list[ControlWarning] | None = None
+    outcome_basis: Literal["per_order", "per_customer"] | None = Field(
+        default=None, description="Echo of the request; null: per_order"
+    )
+    exclude_segment: Literal["wholesale"] | None = Field(
+        default=None, description="Echo of the request; null: nothing excluded"
+    )
+    clustered_by: str | None = Field(default=None, description="Null: unclustered SEs")
 
 
 class TimeseriesRequest(ApiModel):
@@ -704,7 +714,7 @@ class CusumP(ApiModel):
     value: Probability = Field(description="Block-bootstrap p; the floor is 1 / (resamples + 1)")
     resamples: int = Field(ge=1)
     floor_hit: bool = Field(description='True: print "p < floor", not the value')
-    block_length: int | None = Field(default=None, ge=1, description="Days per block")
+    block_length: int | None = Field(default=None, ge=1, description="Periods per block")
 
 
 class VarianceChange(ApiModel):
@@ -845,6 +855,9 @@ class OutcomeOption(ApiModel):
 class HypothesisOptions(ApiModel):
     metrics: list[MetricOption]
     group_by: list[GroupOption]
+    cluster_columns: list[str] | None = Field(
+        default=None, description="Candidate `cluster_by` columns (id-role columns of an upload)"
+    )
 
 
 class RegressionOptions(ApiModel):
