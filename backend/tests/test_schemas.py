@@ -840,13 +840,16 @@ def test_w5_example_sql_traces_bind_their_placeholders():
             assert entry["sql"].count("?") == len(entry["params"]), (name, entry["label"])
 
 
-def test_revenue_bridge_stub_answers_with_the_pinned_shape(api_client):
-    # Stub until L-KPI: the pinned shape, nothing computed, no overlay (API.md Wave 5 pin 3).
+def test_revenue_bridge_answers_with_the_pinned_models(api_client):
+    # L-KPI serves real numbers (Wave 5 pin 3); test_api_kpis.py checks them.
     response = api_client.post("/api/dashboard/chart/revenue_bridge", json=DASHBOARD)
     assert response.status_code == 200, response.text
     body = s.ChartResponse.model_validate(response.json())
-    assert isinstance(body.data, s.RevenueBridgeData)
-    assert body.data.steps == [] and body.lens_overlay is None
+    TypeAdapter(s.RevenueBridgeData).validate_python(response.json()["data"], strict=True)
+    TypeAdapter(s.RevenueBridgeOverlay).validate_python(
+        response.json()["lens_overlay"], strict=True
+    )
+    assert isinstance(body.data, s.RevenueBridgeData) and body.data.steps
     # The request's options reach the builder (Wave 5 pins 3 and 8).
     options = DASHBOARD | {"options": {"target": "net_profit"}}
     response = api_client.post("/api/dashboard/chart/revenue_bridge", json=options)
