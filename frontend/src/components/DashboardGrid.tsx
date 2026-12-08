@@ -1056,7 +1056,6 @@ export function DashboardGrid({
               <>
                 <Term id="kitagawa">Rate vs. mix breakdown</Term> and each channel&apos;s
                 change with its <Term id="confidence_interval">95% CI</Term>
-                {channelPeriods}
               </>
             ) : (
               `Acquisition channel conversion rate${channelPeriods}`

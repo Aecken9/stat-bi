@@ -255,7 +255,7 @@ export function BlindspotPanel({
         onClick={() =>
           setExpandedId((prev) => (prev === bs.id ? null : bs.id))
         }
-        className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-all hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+        className={`${hidden ? 'hidden' : 'inline-flex'} max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-all hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
           meta.badgeClasses
         } ${isExpanded ? 'ring-1 ring-current' : ''}`}
       >
@@ -300,7 +300,12 @@ export function BlindspotPanel({
         )}
       </div>
       {hiddenCount > 0 && (
-        <div id={moreId} hidden={!showMore} className="flex flex-wrap items-center gap-1.5">
+        <div
+          id={moreId}
+          hidden={!showMore}
+          // The class, not only the attribute: Tailwind's `flex` would override `hidden`.
+          className={showMore ? 'flex flex-wrap items-center gap-1.5' : 'hidden'}
+        >
           {ordered.slice(shownCount).map((bs) => renderPill(bs, !showMore))}
         </div>
       )}

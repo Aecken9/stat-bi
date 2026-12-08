@@ -148,6 +148,10 @@ export function buildTrendLensChart(
 } {
   const points = data.points;
   const periods = points.map((p) => p.period);
+  // Each monthly mark sits mid-month, so a dated event lands inside its own month's bar.
+  const monthly = (/^\d{4}-\d{2}$/.test(periods[0] ?? '')
+    ? { xperiod: 'M1', xperiodalignment: 'middle' }
+    : {}) as object;
   const conversion = points.map((p) => p.conversion_pct);
   const sessions = points.map((p) => p.sessions);
 
@@ -161,9 +165,10 @@ export function buildTrendLensChart(
       type: 'bar',
       name: 'Sessions',
       x: periods,
+      ...monthly,
       y: sessions,
       yaxis: 'y',
-      marker: { color: theme.colors.raw, opacity: 0.55 },
+      marker: { color: hexToRgba(theme.colors.raw, 0.55) },
       hovertemplate: '<b>%{x}</b><br>Sessions: %{y:,}<extra></extra>',
     },
   ];
@@ -177,6 +182,7 @@ export function buildTrendLensChart(
         mode: 'lines',
         name: '95% CI upper',
         x: ciPeriods,
+        ...monthly,
         y: ciRows.map((c) => c.ci_high),
         yaxis: 'y2',
         line: { width: 0, color: theme.colors.transparent },
@@ -188,6 +194,7 @@ export function buildTrendLensChart(
         mode: 'lines',
         name: '95% CI',
         x: ciPeriods,
+        ...monthly,
         y: ciRows.map((c) => c.ci_low),
         yaxis: 'y2',
         fill: 'tonexty',
@@ -215,6 +222,7 @@ export function buildTrendLensChart(
     mode: 'lines+markers',
     name: 'Conversion rate',
     x: periods,
+      ...monthly,
     y: conversion,
     yaxis: 'y2',
     customdata,
@@ -457,7 +465,7 @@ function buildChannelBreakdownChart(
       name: 'Blended rate',
       x: [first, second],
       y: [k.q2_rate_pct, k.q3_rate_pct],
-      text: [`${k.q2_rate_pct.toFixed(2)}%`, `${k.q3_rate_pct.toFixed(2)}%`],
+      text: [`\u2003${k.q2_rate_pct.toFixed(2)}%`, `\u2003${k.q3_rate_pct.toFixed(2)}%`],
       textposition: 'middle right',
       textfont: { size: 10, color: theme.colors.textSecondary },
       marker: {
