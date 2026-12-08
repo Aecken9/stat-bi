@@ -14,6 +14,7 @@ from app.schemas import (
     DatasetOverviewRequest,
     DatasetOverviewResponse,
     DatasetUploadResponse,
+    EventImpactOptions,
     StatLabOptionsResponse,
 )
 from app.services import bi_queries, profiler, upload_queries
@@ -96,7 +97,37 @@ def _upload_group_values(queries: Queries, table: profiler.TableProfile) -> dict
 )
 def statlab_options(dataset: str, db: Db) -> Any:
     if dataset == NOVACART_DATASET:
-        return profiler.novacart_options(_novacart_group_values(Queries(db.open(dataset))))
+        queries = Queries(db.open(dataset))
+        values = _novacart_group_values(queries)
+        options = profiler.novacart_options(values)
+        options.event_impact = _novacart_event_impact(queries, values)
+        return options
     conn, profile = db.open_upload(dataset)
-    values = _upload_group_values(Queries(conn, profile), profile)
-    return profiler.statlab_options(dataset, profile, values)
+    queries = Queries(conn, profile)
+    values = _upload_group_values(queries, profile)
+    options = profiler.statlab_options(dataset, profile, values)
+    options.event_impact = _upload_event_impact(queries, dataset, profile, values)
+    return options
+
+
+# --- Event Impact options (L-DID; API.md Wave 6 pin 3) --------------------------------------
+
+
+def _novacart_event_impact(
+    queries: Queries, values: dict[str, list[str]]
+) -> EventImpactOptions | None:
+    date_min, date_max = queries.bounds()
+    return profiler.novacart_event_impact_options(values, date_min, date_max)
+
+
+def _upload_event_impact(
+    queries: Queries, dataset: str, profile: profiler.TableProfile, values: dict[str, list[str]]
+) -> EventImpactOptions | None:
+    if profile.date_column is None:
+        return None
+    bounds = queries.run(upload_queries.get_date_bounds, profile).iloc[0]
+    date_min, date_max = (
+        upload_queries.as_day(bounds["date_min"]),
+        upload_queries.as_day(bounds["date_max"]),
+    )
+    return profiler.upload_event_impact_options(dataset, profile, values, date_min, date_max)
