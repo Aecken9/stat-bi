@@ -104,7 +104,49 @@ function unitAxis(unit: Unit): string {
 
 /** The arm level a gap is built from: rates read in percent, not points. */
 function levelAxis(unit: Unit): string {
-  return unit === 'pp' ? '%' : unitAxis(unit);
+  return unit === 'pp' ? 'rate (%)' : unitAxis(unit);
+}
+
+/** Readable names for the engine's statistics (the card shows keys it does not know as-is). */
+const STAT_NAMES: Record<string, string> = {
+  t_stat: 't-statistic',
+  gap_lag1_autocorr: 'Lag-1 autocorrelation of weekly gaps',
+};
+
+function statName(key: string): string {
+  if (STAT_NAMES[key]) return STAT_NAMES[key];
+  const unitMatch = /^(att|se|gap_resid_sd|pre_trend_slope)_(.+?)(_per_wk)?$/.exec(key);
+  if (!unitMatch) return key;
+  const [, stem, unit] = unitMatch;
+  const names: Record<string, string> = {
+    att: 'DiD estimate (ATT)',
+    se: 'Standard error',
+    gap_resid_sd: 'Weekly gap residual SD',
+    pre_trend_slope: 'Pre-trend slope per week',
+  };
+  return `${names[stem]} (${unit})`;
+}
+
+function readableInterpretation(
+  interpretation: EventImpactResponse['interpretation'],
+): EventImpactResponse['interpretation'] {
+  const statistics = Object.fromEntries(
+    Object.entries(interpretation.details.statistics ?? {}).map(([k, v]) => [statName(k), v]),
+  );
+  return { ...interpretation, details: { ...interpretation.details, statistics } };
+}
+
+/** Trailing 7-day mean within one side of the event (never across it). */
+function rollingWeek(values: number[], post: boolean[]): (number | null)[] {
+  return values.map((_, i) => {
+    let sum = 0;
+    let count = 0;
+    for (let j = i; j >= 0 && j > i - 7 && post[j] === post[i]; j -= 1) {
+      sum += values[j];
+      count += 1;
+    }
+    return count === 7 ? sum / count : null;
+  });
 }
 
 function formatUsdCompact(value: number, signed = false): string {
@@ -183,8 +225,9 @@ export function EventImpactModule({
 
   const pre = Number.parseInt(preWeeks, 10);
   const postN = Number.parseInt(postWeeks, 10);
-  const weeksValid =
-    Number.isInteger(pre) && Number.isInteger(postN) && pre >= 2 && pre <= 52 && postN >= 2 && postN <= 52;
+  const preValid = Number.isInteger(pre) && pre >= 2 && pre <= 52;
+  const postValid = Number.isInteger(postN) && postN >= 2 && postN <= 52;
+  const weeksValid = preValid && postValid;
   const threshold = thresholdInput.trim() === '' ? null : Number(thresholdInput);
   const thresholdValid = threshold === null || (Number.isFinite(threshold) && threshold > 0);
   const armsValid = treated !== '' && control !== '' && treated !== control;
@@ -207,7 +250,15 @@ export function EventImpactModule({
       .catch((err: unknown) => {
         if (isAbortError(err) || controller.signal.aborted) return;
         setResponse(null);
-        setError(toModuleError(err));
+        const moduleError = toModuleError(err);
+        setError(
+          moduleError.code === 'insufficient_data'
+            ? {
+                ...moduleError,
+                message: `${moduleError.message}. Move the event date or use fewer weeks before/after: the event window, not the global date range, sets the data used here.`,
+              }
+            : moduleError,
+        );
         setLoading(false);
       });
     return controller;
@@ -246,16 +297,19 @@ export function EventImpactModule({
     setControl(values[1] ?? '');
   };
 
+  const invalidReason = !armsValid
+    ? 'Pick two different segments for the treated and control arms.'
+    : !weeksValid
+      ? 'Weeks before and after must be whole numbers from 2 to 52.'
+      : !thresholdValid
+        ? 'The action threshold must be a positive number (or left blank).'
+        : eventDate === ''
+          ? 'Pick an event date.'
+          : null;
+
   const handleSubmit = () => {
     if (!formValid) {
-      setError({
-        code: 'bad_filter',
-        message: !armsValid
-          ? 'Pick two different segments for the treated and control arms.'
-          : !weeksValid
-            ? 'Weeks before and after must be whole numbers from 2 to 52.'
-            : 'The action threshold must be a positive number (or left blank).',
-      });
+      setError({ code: 'bad_filter', message: invalidReason ?? 'Check the form.' });
       return;
     }
     executeRun({
@@ -406,8 +460,8 @@ export function EventImpactModule({
                 max={52}
                 value={preWeeks}
                 onChange={(e) => setPreWeeks(e.target.value)}
-                className={`${CONTROL} tabular-nums ${weeksValid ? '' : 'border-critical'}`}
-                aria-invalid={!weeksValid}
+                className={`${CONTROL} tabular-nums ${preValid ? '' : 'border-critical'}`}
+                aria-invalid={!preValid}
               />
             </div>
             <div className="min-w-0">
@@ -422,8 +476,8 @@ export function EventImpactModule({
                 max={52}
                 value={postWeeks}
                 onChange={(e) => setPostWeeks(e.target.value)}
-                className={`${CONTROL} tabular-nums ${weeksValid ? '' : 'border-critical'}`}
-                aria-invalid={!weeksValid}
+                className={`${CONTROL} tabular-nums ${postValid ? '' : 'border-critical'}`}
+                aria-invalid={!postValid}
               />
             </div>
           </div>
@@ -480,6 +534,11 @@ export function EventImpactModule({
         </div>
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-3">
+          {invalidReason && (
+            <p className="w-full text-[13px] font-medium text-critical" data-testid="event-impact-invalid">
+              {invalidReason}
+            </p>
+          )}
           <p className="text-[13px] text-ink-muted" data-testid="event-impact-filter-note">
             {droppedValues && droppedValues.length > 0
               ? `The global ${segmentLabel(segmentBy).toLowerCase()} filter (${droppedValues.join(', ')}) is set aside here so both arms are compared; other filters still apply.`
@@ -641,7 +700,7 @@ function EventImpactResult({
       <GroupMeansTable response={response} segmentLabel={segmentLabel} />
 
       <InterpretationCard
-        interpretation={response.interpretation}
+        interpretation={readableInterpretation(response.interpretation)}
         sql={response.sql}
         sqlTitle="Stat Lab · Event Impact"
         onInspectSql={onInspectSql}
@@ -767,9 +826,9 @@ function EventStudyChart({ response }: { response: EventImpactResponse }) {
       },
     ];
     const layout: Partial<Layout> = {
-      margin: { l: 60, r: 16, t: 28, b: 48 },
+      margin: { l: 60, r: 16, t: 28, b: 64 },
       showlegend: true,
-      legend: { orientation: 'h', y: -0.22, font: AXIS_FONT },
+      legend: { orientation: 'h', y: -0.3, font: AXIS_FONT },
       xaxis: {
         title: { text: 'Weeks relative to the event', font: AXIS_FONT },
         tickfont: AXIS_FONT,
@@ -829,6 +888,54 @@ function EventStudyChart({ response }: { response: EventImpactResponse }) {
   );
 }
 
+function trendLayout(first: string, eventDate: string, axis: string): Partial<Layout> {
+  const shapes: Partial<Shape>[] = [
+    {
+      type: 'rect',
+      xref: 'x',
+      yref: 'paper',
+      x0: first,
+      x1: eventDate,
+      y0: 0,
+      y1: 1,
+      fillcolor: rgba(theme.colors.neutral, 0.07),
+      line: { width: 0 },
+      layer: 'below',
+    },
+    {
+      type: 'line',
+      xref: 'x',
+      yref: 'paper',
+      x0: eventDate,
+      x1: eventDate,
+      y0: 0,
+      y1: 1,
+      line: { color: theme.colors.critical, width: 1.75, dash: 'dash' },
+    },
+  ];
+  return {
+    margin: { l: 60, r: 16, t: 28, b: 64 },
+    showlegend: true,
+    legend: { orientation: 'h', y: -0.3, font: AXIS_FONT },
+    xaxis: { type: 'date', tickfont: AXIS_FONT },
+    yaxis: { title: { text: axis, font: AXIS_FONT }, tickfont: AXIS_FONT },
+    shapes,
+    annotations: [
+      {
+        // Left of the line, over the pre-event period, clear of the step after it.
+        x: eventDate,
+        y: 1.07,
+        xref: 'x',
+        yref: 'paper',
+        xanchor: 'right',
+        text: `Event ${eventDate} ▸`,
+        showarrow: false,
+        font: { size: 13, color: theme.colors.critical },
+      },
+    ],
+  };
+}
+
 function ParallelTrendsChart({
   response,
   metricLabel,
@@ -844,6 +951,52 @@ function ParallelTrendsChart({
     const x = points.map((p) => (weekly ? addDays(p.period_start, 3) : p.period_start));
     const [treatedColor, controlColor] = theme.colors.divergingPair;
     const axis = levelAxis(response.unit);
+    if (!weekly) {
+      const post = points.map((p) => p.period_start >= response.event_date);
+      const arm = (
+        name: string,
+        color: string,
+        values: number[],
+        counts: number[],
+        dash: 'solid' | 'dot',
+        symbol: 'circle' | 'square',
+      ): Data[] => [
+        {
+          type: 'scatter',
+          mode: 'markers',
+          name: `${name} (daily)`,
+          x,
+          y: values,
+          marker: { color: rgba(color, 0.3), size: 4, symbol },
+          customdata: counts,
+          hovertemplate: `%{x}<br>%{y:.2f} ${axis} · n = %{customdata}<extra>${name}</extra>`,
+          showlegend: false,
+        },
+        {
+          type: 'scatter',
+          mode: 'lines',
+          name: `${name} (7-day mean)`,
+          x,
+          y: rollingWeek(values, post),
+          line: { color, width: 2.25, dash },
+          connectgaps: false,
+          hovertemplate: `%{x}<br>7-day mean %{y:.2f} ${axis}<extra>${name}</extra>`,
+        },
+      ];
+      return {
+        data: [
+          ...arm(
+            `${response.treated} (treated)`, treatedColor,
+            points.map((p) => p.treated_value), points.map((p) => p.treated_n), 'solid', 'circle',
+          ),
+          ...arm(
+            `${response.control} (control)`, controlColor,
+            points.map((p) => p.control_value), points.map((p) => p.control_n), 'dot', 'square',
+          ),
+        ],
+        layout: trendLayout(points[0].period_start, response.event_date, axis),
+      };
+    }
     const data: Data[] = [
       {
         type: 'scatter',
@@ -868,50 +1021,7 @@ function ParallelTrendsChart({
         hovertemplate: `%{x}<br>%{y:.2f} ${axis} · n = %{customdata}<extra>${response.control}</extra>`,
       },
     ];
-    const first = points[0].period_start;
-    const shapes: Partial<Shape>[] = [
-      {
-        type: 'rect',
-        xref: 'x',
-        yref: 'paper',
-        x0: first,
-        x1: response.event_date,
-        y0: 0,
-        y1: 1,
-        fillcolor: rgba(theme.colors.neutral, 0.07),
-        line: { width: 0 },
-        layer: 'below',
-      },
-      {
-        type: 'line',
-        xref: 'x',
-        yref: 'paper',
-        x0: response.event_date,
-        x1: response.event_date,
-        y0: 0,
-        y1: 1,
-        line: { color: theme.colors.critical, width: 1.75, dash: 'dash' },
-      },
-    ];
-    const layout: Partial<Layout> = {
-      margin: { l: 60, r: 16, t: 28, b: 48 },
-      showlegend: true,
-      legend: { orientation: 'h', y: -0.22, font: AXIS_FONT },
-      xaxis: { type: 'date', tickfont: AXIS_FONT },
-      yaxis: { title: { text: axis, font: AXIS_FONT }, tickfont: AXIS_FONT },
-      shapes,
-      annotations: [
-        {
-          x: response.event_date,
-          y: 1.06,
-          xref: 'x',
-          yref: 'paper',
-          text: `Event ${response.event_date}`,
-          showarrow: false,
-          font: { size: 13, color: theme.colors.critical },
-        },
-      ],
-    };
+    const layout = trendLayout(points[0].period_start, response.event_date, axis);
     return { data, layout };
   }, [response]);
 
@@ -924,7 +1034,9 @@ function ParallelTrendsChart({
         <Term id="parallel_trends">Parallel trends</Term>: {metricLabel}
       </h4>
       <p className="mt-0.5 text-[13px] text-ink-muted">
-        Both segments {response.freq === 'W' ? 'by relative week' : 'by day'} across the event.
+        {response.freq === 'W'
+          ? 'Both segments week by week (each point is a relative week, dated by its first day).'
+          : 'Both segments by day (faint dots) with a 7-day mean on each side of the event.'}{' '}
         The comparison is credible when the lines move together in the shaded pre-event period.
       </p>
       {chart ? (
