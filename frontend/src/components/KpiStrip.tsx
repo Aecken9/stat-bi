@@ -66,7 +66,7 @@ function formatKpiValue(value: number, unit: Kpi['unit'], compact = false): stri
 
 function formatDeltaPct(deltaPct: number): string {
   const sign = deltaPct > 0 ? '+' : '';
-  return `${sign}${deltaPct.toFixed(1)}%`;
+  return `${sign}${deltaPct.toFixed(1)}%`.replace('-', '−');
 }
 
 /** The change chip. Without a previous value there is no percentage and no direction. */
@@ -140,7 +140,15 @@ function changeLine(kpi: Kpi): string | null {
   return null;
 }
 
-function KpiDetails({ kpi, verdict }: { kpi: Kpi; verdict: Verdict }) {
+function KpiDetails({
+  kpi,
+  verdict,
+  alignRight,
+}: {
+  kpi: Kpi;
+  verdict: Verdict;
+  alignRight: boolean;
+}) {
   const unit = verdict.unit === 'pp' ? ' pp' : verdict.unit === 'pct' ? '%' : verdict.unit === 'usd' ? ' USD' : '';
   const rows: [string, string][] = [
     ['Estimate', verdict.estimate == null ? 'n/a' : `${fmtFull(verdict.estimate)}${unit}`],
@@ -166,7 +174,12 @@ function KpiDetails({ kpi, verdict }: { kpi: Kpi; verdict: Verdict }) {
       <summary className="cursor-pointer select-none font-medium text-ink-secondary hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
         Statistical details
       </summary>
-      <div className="absolute -left-4 -right-4 top-full z-20 mt-1.5 rounded-md border border-border bg-surface p-3 shadow-card">
+      {/* At 1024 px a tile is ~170 px wide: keep a readable minimum width, and open the last tile leftwards. */}
+      <div
+        className={`absolute top-full z-20 mt-1.5 min-w-[240px] rounded-md border border-border bg-surface p-3 shadow-card ${
+          alignRight ? '-right-4' : '-left-4'
+        }`}
+      >
         <dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 tabular-nums">
           {rows.map(([name, value]) => (
             <div key={name} className="contents">
@@ -181,7 +194,15 @@ function KpiDetails({ kpi, verdict }: { kpi: Kpi; verdict: Verdict }) {
   );
 }
 
-function LensFooter({ kpi, verdict }: { kpi: Kpi; verdict: Verdict }) {
+function LensFooter({
+  kpi,
+  verdict,
+  alignRight,
+}: {
+  kpi: Kpi;
+  verdict: Verdict;
+  alignRight: boolean;
+}) {
   const perDay = verdict.basis === 'per_day';
   const tested = verdict.estimate != null && verdict.ci_low != null && verdict.ci_high != null;
   return (
@@ -219,7 +240,7 @@ function LensFooter({ kpi, verdict }: { kpi: Kpi; verdict: Verdict }) {
           {perDay ? ' per day' : ''}
         </div>
       )}
-      {tested && <KpiDetails kpi={kpi} verdict={verdict} />}
+      {tested && <KpiDetails kpi={kpi} verdict={verdict} alignRight={alignRight} />}
     </div>
   );
 }
@@ -352,7 +373,7 @@ export function KpiStrip({
             isRefetching ? 'opacity-65' : 'opacity-100'
           }`}
         >
-          {kpis.map((kpi) => {
+          {kpis.map((kpi, index) => {
             const isPositive = (kpi.delta_pct ?? 0) > 0;
             const isNegative = (kpi.delta_pct ?? 0) < 0;
             const delta = deltaMeta(kpi);
@@ -441,7 +462,7 @@ export function KpiStrip({
                 </div>
 
                 {isStatistical && verdict ? (
-                  <LensFooter kpi={kpi} verdict={verdict} />
+                  <LensFooter kpi={kpi} verdict={verdict} alignRight={index === kpis.length - 1} />
                 ) : (
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-x-2 border-t border-border pt-2.5 text-[11px] text-ink-muted">
                     <span>vs. prior month</span>

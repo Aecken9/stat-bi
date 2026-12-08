@@ -14,9 +14,10 @@ const MINUS = '−';
 export function sig(value: number, digits = 3): string {
   if (!Number.isFinite(value)) return 'n/a';
   if (value === 0) return '0';
-  const magnitude = Math.floor(Math.log10(Math.abs(value)));
-  const decimals = Math.max(0, digits - 1 - magnitude);
+  // Round first: 9.996 rounds to 10, whose magnitude (not 9.996's) sets the decimals ("10.0").
   const rounded = Number(value.toPrecision(digits));
+  const magnitude = Math.floor(Math.log10(Math.abs(rounded)));
+  const decimals = Math.max(0, digits - 1 - magnitude);
   return rounded.toFixed(Math.min(decimals, 20));
 }
 
@@ -40,9 +41,11 @@ export function fmtPp(value: number, signed = true): string {
 /** "$66.3k", "$121", "−$2.30k". */
 export function fmtUsd(value: number, signed = false): string {
   const abs = Math.abs(value);
+  // Pick the suffix from the rounded value, so $999.6 reads "$1.00k", not "$1000".
+  const shown = Number(abs.toPrecision(3));
   let body: string;
-  if (abs >= 1e6) body = `${sig(abs / 1e6)}M`;
-  else if (abs >= 1e3) body = `${sig(abs / 1e3)}k`;
+  if (shown >= 1e6) body = `${sig(abs / 1e6)}M`;
+  else if (shown >= 1e3) body = `${sig(abs / 1e3)}k`;
   else body = sig(abs);
   if (value < 0 && Number(sig(abs)) !== 0) return `${MINUS}$${body}`;
   if (signed && value > 0) return `+$${body}`;
