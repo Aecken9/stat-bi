@@ -726,8 +726,9 @@ First flagship NovaCart case: the **2026-08-12** mobile checkout latency step (`
     2. *Enough clusters* (`n_clusters >= 12`; when `G < 12`, uses `t(G - 1)` and fails this assumption with a caveat —
        wild cluster bootstrap is deferred to W7).
     3. *No serial correlation across relative weeks* (weekly gap inference handles arbitrary within-week correlation and
-       shared shocks, but assumes week-to-week gap residuals are approximately uncorrelated; note lag-1 residual
-       autocorrelation when `|r_1| > 0.4`).
+       shared shocks, but assumes week-to-week gap residuals are approximately uncorrelated). One-sided (orchestrator,
+       2026-12-09): `passed = false` only when the lag-1 residual autocorrelation `r_1 > 0.4` (positive correlation makes
+       the SE too small); when `r_1 < -0.4` it passes with a note that the SE is conservative; otherwise it passes.
     4. *No concurrent control shock* (reports `control_diff`).
 - **Response (`EventImpactResponse`):**
   - Echoes: `metric`, `event_date`, `segment_by`, `treated`, `control`, `freq`.
