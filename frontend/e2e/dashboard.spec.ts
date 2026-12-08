@@ -76,9 +76,11 @@ test('Investigate hands the phantom crisis to the Stat Lab', async ({ page }) =>
   await expect(page.getByTestId('statlab-preset-banner')).toContainText('2026-10, 2026-11');
   await expect(page.getByTestId('statlab-tab-hypothesis')).toHaveAttribute('aria-selected', 'true');
   const panel = await expectModuleResult(page);
-  await expect(panel).toContainText('Within Sampling Noise (α = 0.05)');
-  await expect(panel).toContainText('p = 0.308');
-  await expect(panel).toContainText('Relative lift: -5.5%');
+  await expect(panel).toContainText('Inconclusive');
+  await expect(panel).toContainText('Before/after (not randomized)');
+  await expect(panel).toContainText(/p = 0\.31\d/);
+  await expect(panel).toContainText(/[−-]5\.5%/);
+  await expect(panel).not.toContainText('Achieved power');
 });
 
 test('the SQL Inspector shows the query on a governed view', async ({ page }) => {

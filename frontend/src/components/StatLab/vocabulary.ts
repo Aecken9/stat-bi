@@ -173,6 +173,9 @@ const PRESET_PARAM_LABELS: Record<string, string> = {
   group_by: 'Group by',
   groups: 'Groups',
   alpha: 'α',
+  threshold: 'Action threshold',
+  continuous_method: 'Method',
+  cluster_by: 'Clustered by',
   outcome: 'Outcome',
   predictors: 'Predictor',
   controls: 'Controls',
@@ -185,6 +188,11 @@ const PRESET_PARAM_LABELS: Record<string, string> = {
 const PRESET_VALUE_LABELS: Record<string, Record<string, string>> = {
   family: { ols: 'linear (OLS)', logit: 'logistic' },
   freq: { D: 'daily', W: 'weekly', M: 'monthly' },
+  continuous_method: {
+    welch_bca: 'Mean (Welch + BCa)',
+    quantile: 'Median difference',
+    mann_whitney: 'Mann–Whitney rank',
+  },
 };
 
 /** A preset's parameters in words; an upload's column names stay as they are. */
@@ -349,3 +357,22 @@ export function getDefaultGroupPair(
 }
 
 export type HypothesisMetric = StatLabOptionsResponse['hypothesis']['metrics'][number];
+
+/** Whether a hypothesis `group_by` value splits rows by a calendar date part. */
+export function isDatePartGroupBy(dataset: string, groupBy: string): boolean {
+  if (isNovaCart(dataset)) {
+    return groupBy === 'month' || groupBy === 'quarter';
+  }
+  return /:(month|quarter)$/.test(groupBy);
+}
+
+/**
+ * Default practical-significance threshold (in the verdict's unit) for the
+ * hypothesis form. Mirrors `DEFAULT_THRESHOLDS` on the backend.
+ */
+export function defaultHypothesisThreshold(dataset: string, metric: string): string {
+  if (!isNovaCart(dataset)) return '';
+  if (metric === 'converted') return '0.5';
+  if (metric === 'gross_revenue') return '5';
+  return '';
+}

@@ -2,10 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Data, Layout, Shape } from 'plotly.js';
 import { post } from '../../api/client';
 import { theme } from '../../theme';
-import { ConceptButton, Term } from '../explain';
+import {
+  ConceptButton,
+  EvidenceBadge,
+  Term,
+  VerdictPill,
+  type VerdictDirection,
+} from '../explain';
 import { ChannelBreakdown } from './ChannelBreakdown';
 import { ChartFrame } from './ChartFrame';
 import {
+  formatCompactUsd,
   formatInt,
   formatInterval,
   formatMetricValue,
@@ -14,6 +21,7 @@ import {
   formatPercent,
   formatPower,
   formatPp,
+  formatSignedMinus,
   isAbortError,
   isFiniteNumber,
   toModuleError,
@@ -26,7 +34,9 @@ import {
   narrowHypothesisResult,
   type BinaryHypothesisResult,
   type ContinuousHypothesisResult,
+  type ContinuousMethod,
   type DatasetOverviewResponse,
+  type DollarImpact,
   type Filters,
   type HistogramPayload,
   type HypothesisChartsPayload,
@@ -34,14 +44,19 @@ import {
   type HypothesisResponse,
   type ModuleErrorState,
   type MultiGroupHypothesisResult,
+  type PowerAtTarget,
   type SqlTraceEntry,
   type StatLabOptionsResponse,
   type StatLabPreset,
+  type StudyDesign,
+  type Verdict,
 } from './types';
 import {
+  defaultHypothesisThreshold,
   getDefaultGroupPair,
   getGroupChoices,
   groupByLabel,
+  isDatePartGroupBy,
   isNovaCart,
   metricUnit,
   pickDefault,
@@ -64,19 +79,103 @@ export interface HypothesisModuleProps {
 
 type CompareMode = 'two' | 'all';
 
-function testDisplayName(test: string): string {
+const CONTINUOUS_METHOD_OPTIONS: readonly {
+  value: ContinuousMethod;
+  label: string;
+}[] = [
+  { value: 'welch_bca', label: 'Mean (Welch + BCa CI)' },
+  { value: 'quantile', label: 'Median difference (Quantile)' },
+  { value: 'mann_whitney', label: 'Rank tendency (Mann–Whitney)' },
+];
+
+function testDisplayName(test: string, clusteredBy?: string | null): string {
   switch (test) {
     case 'two_proportion_z':
-      return 'Two-Proportion z-Test';
+      return clusteredBy ? 'Cluster-Robust Rate Test' : 'Two-Proportion Rate Test';
     case 'welch_t':
-      return "Welch's t-Test";
+      return clusteredBy ? 'Welch Mean + Cluster BCa CI' : 'Welch Mean + BCa CI';
+    case 'quantile_diff':
+      return 'Median Difference (Quantile)';
     case 'mann_whitney_u':
-      return 'Mann-Whitney U Rank Test';
+      return 'Mann–Whitney Rank Test';
     case 'bh_fdr_vs_pooled':
       return 'Multi-Group BH-FDR vs. Pooled Rate';
     default:
       return test;
   }
+}
+
+function designDisplayLabel(design: StudyDesign | null | undefined): string {
+  switch (design) {
+    case 'before_after':
+      return 'Before/after (not randomized)';
+    case 'randomized':
+      return 'Randomized A/B test';
+    case 'observational_groups':
+    default:
+      return 'Observational groups (not randomized)';
+  }
+}
+
+function verdictDirection(verdict: Verdict | null | undefined): VerdictDirection {
+  if (!verdict || !isFiniteNumber(verdict.estimate) || verdict.estimate === 0) {
+    return 'neutral';
+  }
+  return verdict.estimate > 0 ? 'up' : 'down';
+}
+
+function formatVerdictUnit(
+  value: number,
+  unit: Verdict['unit'],
+  signed = false,
+): string {
+  switch (unit) {
+    case 'pp':
+      return formatSignedMinus(formatPp(value, 2, signed));
+    case 'pct':
+      return formatSignedMinus(formatPercent(value, 1, signed));
+    case 'usd':
+      return formatSignedMinus(formatMetricValue(value, 'usd', signed));
+    case 'ms':
+      return formatSignedMinus(formatMetricValue(value, 'ms', signed));
+    case 'count':
+      return formatSignedMinus(formatMetricValue(value, 'count', signed));
+    case 'units':
+    default:
+      return formatSignedMinus(formatMetricValue(value, 'number', signed));
+  }
+}
+
+function verdictDetailText(verdict: Verdict | null | undefined): string | undefined {
+  if (!verdict) return undefined;
+  const parts: string[] = [];
+  if (isFiniteNumber(verdict.ci_low) && isFiniteNumber(verdict.ci_high)) {
+    const pct = Math.round(verdict.ci_level * 100);
+    parts.push(
+      `${pct}% CI ${formatInterval(verdict.ci_low, verdict.ci_high, (v) =>
+        formatVerdictUnit(v, verdict.unit, true),
+      )}`,
+    );
+  }
+  if (isFiniteNumber(verdict.threshold)) {
+    parts.push(`action threshold ±${formatVerdictUnit(verdict.threshold, verdict.unit)}`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : undefined;
+}
+
+function MdeCallout({ mdeText }: { mdeText: string | null | undefined }) {
+  if (!mdeText) return null;
+  return (
+    <div
+      data-testid="hypothesis-mde-callout"
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-border bg-surface-subtle px-4 py-2.5 text-xs text-ink-secondary"
+    >
+      <span className="font-semibold text-ink">
+        <Term id="mde">Detectable change</Term>:
+      </span>
+      <span>{mdeText}</span>
+    </div>
+  );
 }
 
 function buildBootstrapHistogram(
@@ -234,17 +333,29 @@ function BinaryResultView({
   charts,
   rateLabel,
   countLabel,
+  verdict,
+  powerAtTarget,
+  mdeText,
+  dollarImpact,
+  clusteredBy,
 }: {
   result: BinaryHypothesisResult;
   charts: HypothesisChartsPayload;
   rateLabel: string;
   countLabel: string;
+  verdict: Verdict | null | undefined;
+  powerAtTarget: PowerAtTarget | null | undefined;
+  mdeText: string | null | undefined;
+  dollarImpact: DollarImpact | null | undefined;
+  clusteredBy: string | null | undefined;
 }) {
   const groups = useMemo(
     () => result.groups ?? charts.group_rates ?? [],
     [result.groups, charts.group_rates],
   );
   const ciLevel = `${Math.round((1 - result.alpha) * 100)}%`;
+  const isClustered = Boolean(clusteredBy);
+  const statLabel = isClustered ? 't' : 'z';
 
   const groupPlot = useMemo(() => {
     const names = groups.map((g) => g.name);
@@ -306,14 +417,16 @@ function BinaryResultView({
             Difference (B − A)
           </div>
           <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
-            {formatPp(result.diff_pp)}
+            {formatSignedMinus(formatPp(result.diff_pp))}
           </div>
           <div className="mt-1 tabular-nums text-xs text-ink-secondary">
             <Term id="confidence_interval">{ciLevel} CI</Term>:{' '}
-            {formatInterval(result.ci_low, result.ci_high, (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)} pp`)}
+            {formatInterval(result.ci_low, result.ci_high, (v) =>
+              formatSignedMinus(`${v >= 0 ? '+' : ''}${v.toFixed(2)} pp`),
+            )}
           </div>
           <div className="mt-0.5 tabular-nums text-[11px] text-ink-muted">
-            Relative lift: {formatPercent(result.relative_lift_pct, 1, true)} (
+            Relative: {formatSignedMinus(formatPercent(result.relative_lift_pct, 1, true))} (
             <Term id="pp_vs_pct">pp vs. %</Term>)
           </div>
         </div>
@@ -326,41 +439,105 @@ function BinaryResultView({
             p = {formatPValue(result.p_value)}
           </div>
           <div className="mt-1 tabular-nums text-xs text-ink-secondary">
-            z = {formatNum(result.z, 3)}
+            {statLabel} = {formatSignedMinus(formatNum(result.z, 3))}
+            {isClustered && isFiniteNumber(result.df)
+              ? ` · df = ${formatInt(result.df)}`
+              : ''}
           </div>
           <div className="mt-0.5 tabular-nums text-[11px] text-ink-muted">
-            Threshold <Term id="alpha">α</Term> = {result.alpha}
+            {isFiniteNumber(verdict?.tost_p) && isFiniteNumber(verdict?.threshold) ? (
+              <>
+                <Term id="tost">TOST</Term> p = {formatPValue(verdict.tost_p)} (±
+                {formatVerdictUnit(verdict.threshold, verdict.unit)})
+              </>
+            ) : (
+              <>
+                Threshold <Term id="alpha">α</Term> = {result.alpha}
+              </>
+            )}
           </div>
         </div>
 
-        <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
-          <div className="text-[11px] font-medium text-ink-muted">
-            <Term id="effect_size">Effect Size</Term>
-          </div>
-          <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
-            {formatNum(result.cohens_h, 3)}
-          </div>
-          <div className="mt-1 text-xs text-ink-secondary">Cohen&apos;s h</div>
-          <div className="mt-0.5 text-[11px] text-ink-muted">
-            |h| &lt; 0.2 small · ≥ 0.5 medium
-          </div>
+        <div
+          data-testid="hypothesis-impact-card"
+          className="rounded-lg border border-border bg-surface p-4 shadow-card"
+        >
+          {dollarImpact ? (
+            <>
+              <div className="text-[11px] font-medium text-ink-muted">
+                Est. Monthly Impact
+              </div>
+              <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
+                {formatCompactUsd(dollarImpact.per_month, true)}/mo
+              </div>
+              <div className="mt-1 tabular-nums text-xs text-ink-secondary">
+                {ciLevel} CI:{' '}
+                {formatInterval(dollarImpact.ci_low, dollarImpact.ci_high, (v) =>
+                  formatCompactUsd(v, true),
+                )}
+              </div>
+              <div className="mt-0.5 text-[11px] text-ink-muted">
+                If observed change held at this volume
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="text-[11px] font-medium text-ink-muted">
+                <Term id="effect_size">Standardized Effect</Term>
+              </div>
+              <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
+                {formatSignedMinus(formatNum(result.cohens_h, 3, true))}
+              </div>
+              <div className="mt-1 text-xs text-ink-secondary">Cohen&apos;s h</div>
+              <div className="mt-0.5 text-[11px] text-ink-muted">
+                Unit-free magnitude (judge in pp)
+              </div>
+            </>
+          )}
         </div>
 
-        <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
-          <div className="text-[11px] font-medium text-ink-muted">
-            <Term id="power">Power</Term> &amp; <Term id="mde">MDE</Term> (80% Power)
-          </div>
-          <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
-            {formatPower(result.power)}
-          </div>
-          <div className="mt-1 tabular-nums text-xs text-ink-secondary">
-            <Term id="mde">MDE</Term>: {formatPp(result.mde_pp, 2, false)}
-          </div>
-          <div className="mt-0.5 text-[11px] text-ink-muted">
-            Achieved power at observed lift
-          </div>
+        <div
+          data-testid="hypothesis-mde-card"
+          className="rounded-lg border border-border bg-surface p-4 shadow-card"
+        >
+          {powerAtTarget ? (
+            <>
+              <div className="text-[11px] font-medium text-ink-muted">
+                <Term id="power">Power at Target</Term> &amp; <Term id="mde">MDE</Term>
+              </div>
+              <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
+                {formatPower(powerAtTarget.power)}
+              </div>
+              <div className="mt-1 tabular-nums text-xs text-ink-secondary">
+                At ±{formatVerdictUnit(powerAtTarget.target, powerAtTarget.unit)} · 80% MDE:{' '}
+                {formatPp(result.mde_pp, 2, false)}
+              </div>
+              <div className="mt-0.5 tabular-nums text-[11px] text-ink-muted">
+                {isFiniteNumber(powerAtTarget.n_needed)
+                  ? `~${formatInt(powerAtTarget.n_needed)}/group for 80% power`
+                  : 'Planning power at your action threshold'}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="text-[11px] font-medium text-ink-muted">
+                <Term id="mde">Minimum Detectable Change</Term>
+              </div>
+              <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
+                {formatPp(result.mde_pp, 2, false)}
+              </div>
+              <div className="mt-1 tabular-nums text-xs text-ink-secondary">
+                80% power at <Term id="alpha">α</Term> = {result.alpha}
+              </div>
+              <div className="mt-0.5 text-[11px] text-ink-muted">
+                Set an action threshold for target power
+              </div>
+            </>
+          )}
         </div>
       </div>
+
+      <MdeCallout mdeText={mdeText} />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
@@ -379,10 +556,15 @@ function BinaryResultView({
 
         <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+            {isClustered ? 'Cluster ' : ''}
             <Term id="bootstrap">Bootstrap</Term> Difference Distribution
           </h4>
           <BootstrapLegend
-            observed={isFiniteNumber(result.diff_pp) ? formatPp(result.diff_pp) : null}
+            observed={
+              isFiniteNumber(result.diff_pp)
+                ? formatSignedMinus(formatPp(result.diff_pp))
+                : null
+            }
             hasInterval={isFiniteNumber(result.ci_low) && isFiniteNumber(result.ci_high)}
             ciLevel={ciLevel}
           />
@@ -445,11 +627,21 @@ function ContinuousResultView({
   charts,
   metric,
   dataset,
+  verdict,
+  powerAtTarget,
+  mdeText,
+  dollarImpact,
+  clusteredBy,
 }: {
   result: ContinuousHypothesisResult;
   charts: HypothesisChartsPayload;
   metric: string;
   dataset: string;
+  verdict: Verdict | null | undefined;
+  powerAtTarget: PowerAtTarget | null | undefined;
+  mdeText: string | null | undefined;
+  dollarImpact: DollarImpact | null | undefined;
+  clusteredBy: string | null | undefined;
 }) {
   const unit = metricUnit(dataset, metric);
   const groups = useMemo(
@@ -458,12 +650,15 @@ function ContinuousResultView({
   );
   const ciLevel = `${Math.round((1 - result.alpha) * 100)}%`;
   const isRankTest = result.test === 'mann_whitney_u';
-  const estimandLabel =
-    result.estimand === 'median_difference' || isRankTest
+  const isMedianTest = result.test === 'quantile_diff';
+  const isClustered = Boolean(clusteredBy);
+  const plotMedian = isMedianTest || isRankTest;
+
+  const estimandLabel = isRankTest
+    ? 'Rank tendency P(B > A)'
+    : isMedianTest
       ? 'Median diff (B − A)'
       : 'Mean diff (B − A)';
-  const statLabel = isRankTest ? 'U' : 't';
-  const statValue = isRankTest ? result.u : result.t;
   const effectLabel = isRankTest ? 'Rank-biserial r' : "Cohen's d";
   const effectValue = isRankTest ? result.rank_biserial : result.cohens_d;
 
@@ -481,7 +676,7 @@ function ContinuousResultView({
     const plottable = groups
       .map((g) => ({
         group: g,
-        point: isRankTest ? g.median : g.mean,
+        point: plotMedian ? g.median : g.mean,
       }))
       .filter((entry): entry is { group: (typeof groups)[number]; point: number } =>
         isFiniteNumber(entry.point),
@@ -530,7 +725,7 @@ function ContinuousResultView({
               },
             }
           : {}),
-        hovertemplate: `<b>%{x}</b><br>${isRankTest ? 'Median' : 'Mean'}: %{y:.2f}<extra></extra>`,
+        hovertemplate: `<b>%{x}</b><br>${plotMedian ? 'Median' : 'Mean'}: %{y:.2f}<extra></extra>`,
       },
     ];
     const layout: Partial<Layout> = {
@@ -538,22 +733,33 @@ function ContinuousResultView({
       margin: { l: 54, r: 16, t: 18, b: 40 },
       xaxis: { title: { text: 'Group' }, type: 'category' },
       yaxis: {
-        title: { text: `${isRankTest ? 'Median' : 'Mean'} (${unitLabel})` },
+        title: { text: `${plotMedian ? 'Median' : 'Mean'} (${unitLabel})` },
       },
     };
     return { data, layout };
-  }, [groups, isRankTest, unitLabel]);
+  }, [groups, plotMedian, unitLabel]);
 
   const bootstrapPlot = useMemo(
     () =>
       buildBootstrapHistogram(
         charts.bootstrap_diff,
-        result.diff,
+        isRankTest ? (result.rank_biserial ?? null) : result.diff,
         result.ci_low,
         result.ci_high,
-        `Bootstrap ${isRankTest ? 'median' : 'mean'} difference (${unitLabel})`,
+        isRankTest
+          ? 'Bootstrap rank-biserial r'
+          : `Bootstrap ${isMedianTest ? 'median' : 'mean'} difference (${unitLabel})`,
       ),
-    [charts.bootstrap_diff, result.diff, result.ci_low, result.ci_high, isRankTest, unitLabel],
+    [
+      charts.bootstrap_diff,
+      isRankTest,
+      isMedianTest,
+      result.rank_biserial,
+      result.diff,
+      result.ci_low,
+      result.ci_high,
+      unitLabel,
+    ],
   );
 
   return (
@@ -563,18 +769,40 @@ function ContinuousResultView({
           <div className="text-[11px] font-medium text-ink-muted">
             {estimandLabel}
           </div>
-          <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
-            {formatMetricValue(result.diff, unit, true)}
-          </div>
-          <div className="mt-1 tabular-nums text-xs text-ink-secondary">
-            <Term id="confidence_interval">{ciLevel} CI</Term>:{' '}
-            {formatInterval(result.ci_low, result.ci_high, (v) =>
-              formatMetricValue(v, unit, true),
-            )}
-          </div>
-          <div className="mt-0.5 tabular-nums text-[11px] text-ink-muted">
-            Relative lift: {formatPercent(result.relative_lift_pct, 1, true)}
-          </div>
+          {isRankTest ? (
+            <>
+              <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
+                {isFiniteNumber(result.prob_superiority)
+                  ? formatPower(result.prob_superiority)
+                  : formatSignedMinus(formatNum(result.rank_biserial, 3, true))}
+              </div>
+              <div className="mt-1 tabular-nums text-xs text-ink-secondary">
+                r = {formatSignedMinus(formatNum(result.rank_biserial, 3, true))} ·{' '}
+                <Term id="confidence_interval">{ciLevel} CI</Term>{' '}
+                {formatInterval(result.ci_low, result.ci_high, (v) =>
+                  formatSignedMinus(formatNum(v, 3, true)),
+                )}
+              </div>
+              <div className="mt-0.5 text-[11px] text-ink-muted">
+                Chance a B row tends to exceed A (not medians)
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
+                {formatSignedMinus(formatMetricValue(result.diff, unit, true))}
+              </div>
+              <div className="mt-1 tabular-nums text-xs text-ink-secondary">
+                <Term id="confidence_interval">{ciLevel} CI</Term>:{' '}
+                {formatInterval(result.ci_low, result.ci_high, (v) =>
+                  formatSignedMinus(formatMetricValue(v, unit, true)),
+                )}
+              </div>
+              <div className="mt-0.5 tabular-nums text-[11px] text-ink-muted">
+                Relative: {formatSignedMinus(formatPercent(result.relative_lift_pct, 1, true))}
+              </div>
+            </>
+          )}
         </div>
 
         <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
@@ -585,51 +813,127 @@ function ContinuousResultView({
             p = {formatPValue(result.p_value)}
           </div>
           <div className="mt-1 tabular-nums text-xs text-ink-secondary">
-            {statLabel} = {formatNum(statValue, 3)}
-            {isFiniteNumber(result.df) ? ` · df = ${result.df.toFixed(1)}` : ''}
+            {isRankTest
+              ? `U = ${formatInt(result.u)}`
+              : isMedianTest
+                ? 'Bootstrap median difference'
+                : `t = ${formatSignedMinus(formatNum(result.t, 3))}${
+                    isFiniteNumber(result.df) ? ` · df = ${result.df.toFixed(1)}` : ''
+                  }`}
           </div>
           <div className="mt-0.5 tabular-nums text-[11px] text-ink-muted">
-            Threshold <Term id="alpha">α</Term> = {result.alpha}
+            {isFiniteNumber(verdict?.tost_p) && isFiniteNumber(verdict?.threshold) ? (
+              <>
+                <Term id="tost">TOST</Term> p = {formatPValue(verdict.tost_p)} (±
+                {formatVerdictUnit(verdict.threshold, verdict.unit)})
+              </>
+            ) : (
+              <>
+                Threshold <Term id="alpha">α</Term> = {result.alpha}
+              </>
+            )}
           </div>
         </div>
 
-        <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
-          <div className="text-[11px] font-medium text-ink-muted">
-            <Term id="effect_size">Effect Size</Term>
-          </div>
-          <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
-            {formatNum(effectValue, 3)}
-          </div>
-          <div className="mt-1 text-xs text-ink-secondary">{effectLabel}</div>
-          <div className="mt-0.5 text-[11px] text-ink-muted">
-            {isRankTest ? 'Range −1 to +1' : '|d| < 0.2 small · ≥ 0.5 medium'}
-          </div>
+        <div
+          data-testid="hypothesis-impact-card"
+          className="rounded-lg border border-border bg-surface p-4 shadow-card"
+        >
+          {dollarImpact ? (
+            <>
+              <div className="text-[11px] font-medium text-ink-muted">
+                Est. Monthly Impact
+              </div>
+              <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
+                {formatCompactUsd(dollarImpact.per_month, true)}/mo
+              </div>
+              <div className="mt-1 tabular-nums text-xs text-ink-secondary">
+                {ciLevel} CI:{' '}
+                {formatInterval(dollarImpact.ci_low, dollarImpact.ci_high, (v) =>
+                  formatCompactUsd(v, true),
+                )}
+              </div>
+              <div className="mt-0.5 text-[11px] text-ink-muted">
+                If observed change held at this volume
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="text-[11px] font-medium text-ink-muted">
+                <Term id="effect_size">
+                  {isRankTest ? 'Rank Effect Size' : 'Standardized Effect'}
+                </Term>
+              </div>
+              <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
+                {formatSignedMinus(formatNum(effectValue, 3, true))}
+              </div>
+              <div className="mt-1 text-xs text-ink-secondary">{effectLabel}</div>
+              <div className="mt-0.5 text-[11px] text-ink-muted">
+                {isRankTest
+                  ? 'Range −1 to +1 (ordering tendency)'
+                  : 'Unit-free magnitude (judge in metric units)'}
+              </div>
+            </>
+          )}
         </div>
 
-        <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
-          <div className="text-[11px] font-medium text-ink-muted">
-            <Term id="power">Power</Term> &amp; <Term id="mde">MDE</Term> (80% Power)
-          </div>
-          <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
-            {formatPower(result.power)}
-          </div>
-          <div className="mt-1 tabular-nums text-xs text-ink-secondary">
-            <Term id="mde">MDE</Term>: {formatMde()}
-          </div>
-          <div className="mt-0.5 text-[11px] text-ink-muted">
-            {isFiniteNumber(result.power)
-              ? 'Achieved power at observed effect'
-              : 'Power not defined for this test'}
-          </div>
+        <div
+          data-testid="hypothesis-mde-card"
+          className="rounded-lg border border-border bg-surface p-4 shadow-card"
+        >
+          {powerAtTarget ? (
+            <>
+              <div className="text-[11px] font-medium text-ink-muted">
+                <Term id="power">Power at Target</Term> &amp; <Term id="mde">MDE</Term>
+              </div>
+              <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
+                {formatPower(powerAtTarget.power)}
+              </div>
+              <div className="mt-1 tabular-nums text-xs text-ink-secondary">
+                At ±{formatVerdictUnit(powerAtTarget.target, powerAtTarget.unit)} · 80% MDE:{' '}
+                {formatMde()}
+              </div>
+              <div className="mt-0.5 tabular-nums text-[11px] text-ink-muted">
+                {isFiniteNumber(powerAtTarget.n_needed)
+                  ? `~${formatInt(powerAtTarget.n_needed)}/group for 80% power`
+                  : 'Planning power at your action threshold'}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="text-[11px] font-medium text-ink-muted">
+                <Term id="mde">Minimum Detectable Change</Term>
+              </div>
+              <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
+                {formatMde()}
+              </div>
+              <div className="mt-1 tabular-nums text-xs text-ink-secondary">
+                80% power at <Term id="alpha">α</Term> = {result.alpha}
+              </div>
+              <div className="mt-0.5 text-[11px] text-ink-muted">
+                {isRankTest
+                  ? 'Rank-biserial effect size at 80% power'
+                  : 'Set an action threshold for target power'}
+              </div>
+            </>
+          )}
         </div>
       </div>
+
+      <MdeCallout mdeText={mdeText} />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-            Group {isRankTest ? 'Medians' : 'Means'} &amp;{' '}
+            Group {plotMedian ? 'Medians' : 'Means'} &amp;{' '}
             <Term id="confidence_interval">{ciLevel} CIs</Term>
           </h4>
+          {isRankTest && (
+            <p className="mt-0.5 text-[11px] text-ink-muted">
+              Shown for context; Mann–Whitney tests rank ordering (whether values tend to
+              be larger), not medians.
+            </p>
+          )}
           <div className="mt-2">
             {groupPlot ? (
               <ChartFrame
@@ -647,11 +951,23 @@ function ContinuousResultView({
 
         <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-            <Term id="bootstrap">Bootstrap</Term> Difference Distribution
+            {isRankTest
+              ? 'Rank-Biserial Bootstrap Distribution'
+              : isMedianTest
+                ? 'Bootstrap Median Difference Distribution'
+                : isClustered
+                  ? 'Cluster BCa Bootstrap Distribution'
+                  : 'BCa Bootstrap Difference Distribution'}
           </h4>
           <BootstrapLegend
             observed={
-              isFiniteNumber(result.diff) ? formatMetricValue(result.diff, unit, true) : null
+              isRankTest
+                ? isFiniteNumber(result.rank_biserial)
+                  ? formatSignedMinus(formatNum(result.rank_biserial, 3, true))
+                  : null
+                : isFiniteNumber(result.diff)
+                  ? formatSignedMinus(formatMetricValue(result.diff, unit, true))
+                  : null
             }
             hasInterval={isFiniteNumber(result.ci_low) && isFiniteNumber(result.ci_high)}
             ciLevel={ciLevel}
@@ -665,7 +981,9 @@ function ContinuousResultView({
               />
             ) : (
               <div className="flex h-[250px] items-center justify-center text-xs text-ink-muted">
-                Bootstrap histogram unavailable for this response.
+                {isRankTest
+                  ? 'Rank-ordering test reports rank-biserial r and P(B > A) rather than a mean/median bootstrap histogram.'
+                  : 'Bootstrap histogram unavailable for this response.'}
               </div>
             )}
           </div>
@@ -1003,7 +1321,7 @@ function MultiGroupResultView({
                     }`}
                   >
                     <span aria-hidden="true">{g.significant ? '●' : '○'}</span>
-                    {g.significant ? 'Signal' : 'Noise'}
+                    {g.significant ? 'Flagged' : 'Within chance'}
                   </span>
                 </td>
               </tr>
@@ -1065,6 +1383,19 @@ export function HypothesisModule({
   // an upload's row counts per period come with its overview).
   const [pickedPair, setPickedPair] = useState<[string, string] | null>(null);
   const [alpha, setAlpha] = useState<number>(0.05);
+  const [thresholdInput, setThresholdInput] = useState<string>(() =>
+    defaultHypothesisThreshold(
+      dataset,
+      pickDefault(
+        dataset,
+        metricOptions.map((m) => m.name),
+        'converted',
+      ),
+    ),
+  );
+  const [continuousMethod, setContinuousMethod] =
+    useState<ContinuousMethod>('welch_bca');
+  const [clusterBy, setClusterBy] = useState<string>('');
 
   const [response, setResponse] = useState<HypothesisResponse | null>(null);
   const [runMetric, setRunMetric] = useState<string>(metric);
@@ -1077,6 +1408,12 @@ export function HypothesisModule({
   const activeMetricMeta = metricOptions.find((m) => m.name === metric) ?? null;
   const binaryMetric = activeMetricMeta?.kind === 'binary';
   const mode: CompareMode = binaryMetric ? compareMode : 'two';
+  const clusterColumns = options.hypothesis.cluster_columns ?? [];
+  const formIsBeforeAfter = isDatePartGroupBy(dataset, groupBy);
+  const thresholdUnit = binaryMetric
+    ? 'pp'
+    : unitText(metricUnit(dataset, metric)) || 'units';
+  const thresholdDisabled = !binaryMetric && continuousMethod === 'mann_whitney';
 
   const groupSource = useMemo(
     () => ({ options, filters, overview }),
@@ -1137,12 +1474,24 @@ export function HypothesisModule({
     if (!preset) return;
 
     const p = preset.params;
-    if (typeof p.metric === 'string') setMetric(p.metric);
+    const nextMetric = typeof p.metric === 'string' ? p.metric : '';
+    if (nextMetric) setMetric(nextMetric);
     if (typeof p.group_by === 'string') setGroupBy(p.group_by);
     const pair = asGroupPair(p.groups);
     setPickedPair(pair);
     setCompareMode(pair ? 'two' : 'all');
     setAlpha(typeof p.alpha === 'number' ? p.alpha : 0.05);
+    setThresholdInput(
+      typeof p.threshold === 'number' && Number.isFinite(p.threshold)
+        ? String(p.threshold)
+        : defaultHypothesisThreshold(dataset, nextMetric),
+    );
+    setContinuousMethod(
+      p.continuous_method === 'quantile' || p.continuous_method === 'mann_whitney'
+        ? p.continuous_method
+        : 'welch_bca',
+    );
+    setClusterBy(typeof p.cluster_by === 'string' ? p.cluster_by : '');
 
     const controller = executeRun(presetRequest<HypothesisRequest>(preset));
     return () => {
@@ -1152,10 +1501,11 @@ export function HypothesisModule({
         setLoading(false);
       }
     };
-  }, [preset, executeRun]);
+  }, [preset, executeRun, dataset]);
 
   const handleMetricChange = (nextMetric: string) => {
     setMetric(nextMetric);
+    setThresholdInput(defaultHypothesisThreshold(dataset, nextMetric));
     const next = metricOptions.find((m) => m.name === nextMetric);
     if (next?.kind !== 'binary') setCompareMode('two');
     const current = groupByOptions.find((g) => g.name === groupBy);
@@ -1187,9 +1537,24 @@ export function HypothesisModule({
     if (sameGroupSelected || missingGroups) {
       setError({
         code: 'bad_filter',
-        message: 'Choose two different groups for Group A and Group B.',
+        message: formIsBeforeAfter
+          ? 'Choose two different periods for Period A and Period B.'
+          : 'Choose two different groups for Group A and Group B.',
       });
       return;
+    }
+    const trimmedThreshold = thresholdInput.trim();
+    let parsedThreshold: number | undefined;
+    if (mode === 'two' && !thresholdDisabled && trimmedThreshold !== '') {
+      const value = Number(trimmedThreshold);
+      if (!Number.isFinite(value) || value <= 0) {
+        setError({
+          code: 'bad_filter',
+          message: 'Action threshold must be a positive number (or leave blank).',
+        });
+        return;
+      }
+      parsedThreshold = value;
     }
     executeRun({
       filters,
@@ -1197,6 +1562,11 @@ export function HypothesisModule({
       group_by: groupBy,
       alpha,
       ...(mode === 'two' ? { groups: [groupA, groupB] } : {}),
+      ...(parsedThreshold !== undefined ? { threshold: parsedThreshold } : {}),
+      ...(!binaryMetric ? { continuous_method: continuousMethod } : {}),
+      ...(mode === 'two' && !isNovaCart(dataset) && clusterBy
+        ? { cluster_by: clusterBy }
+        : {}),
     });
   };
 
@@ -1355,11 +1725,11 @@ export function HypothesisModule({
                       htmlFor="hypothesis-group-a"
                       className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
                     >
-                      Group A (Baseline)
+                      {formIsBeforeAfter ? 'Period A (Earlier)' : 'Group A'}
                     </label>
                     <ConceptButton
                       id="before_after_vs_ab"
-                      label="Explain Baseline vs Variant"
+                      label="Explain before/after vs A/B test"
                     />
                   </div>
                   <select
@@ -1386,7 +1756,7 @@ export function HypothesisModule({
                       htmlFor="hypothesis-group-b"
                       className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
                     >
-                      Group B (Variant)
+                      {formIsBeforeAfter ? 'Period B (Later)' : 'Group B'}
                     </label>
                     <ConceptButton
                       id="before_after_vs_ab"
@@ -1411,6 +1781,97 @@ export function HypothesisModule({
                   </select>
                 </div>
               </>
+            )}
+
+            {!binaryMetric && (
+              <div className="min-w-[195px]">
+                <div className="flex items-center gap-1.5">
+                  <label
+                    htmlFor="hypothesis-continuous-method"
+                    className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                  >
+                    Method
+                  </label>
+                  <ConceptButton
+                    id="mean_vs_median"
+                    label="Explain mean vs. median methods"
+                  />
+                </div>
+                <select
+                  id="hypothesis-continuous-method"
+                  data-testid="hypothesis-continuous-method"
+                  value={continuousMethod}
+                  onChange={(e) =>
+                    setContinuousMethod(e.target.value as ContinuousMethod)
+                  }
+                  className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  {CONTINUOUS_METHOD_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {mode === 'two' && (
+              <div className="w-[155px]">
+                <div className="flex items-center gap-1.5">
+                  <label
+                    htmlFor="hypothesis-threshold"
+                    className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                  >
+                    <Term id="tost">Action Threshold</Term>
+                  </label>
+                </div>
+                <div className="relative mt-1.5">
+                  <input
+                    id="hypothesis-threshold"
+                    data-testid="hypothesis-threshold"
+                    type="number"
+                    min="0"
+                    step="any"
+                    disabled={thresholdDisabled}
+                    value={thresholdDisabled ? '' : thresholdInput}
+                    placeholder={thresholdDisabled ? 'N/A (rank)' : 'Optional'}
+                    onChange={(e) => setThresholdInput(e.target.value)}
+                    className="w-full rounded-md border border-border bg-surface-subtle py-2 pl-3 pr-11 text-xs font-medium tabular-nums text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
+                  />
+                  {!thresholdDisabled && (
+                    <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-medium text-ink-muted">
+                      {thresholdUnit}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {mode === 'two' && !isNovaCart(dataset) && clusterColumns.length > 0 && (
+              <div className="min-w-[165px]">
+                <div className="flex items-center gap-1.5">
+                  <label
+                    htmlFor="hypothesis-cluster-by"
+                    className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                  >
+                    Cluster By
+                  </label>
+                </div>
+                <select
+                  id="hypothesis-cluster-by"
+                  data-testid="hypothesis-cluster-by"
+                  value={clusterBy}
+                  onChange={(e) => setClusterBy(e.target.value)}
+                  className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <option value="">None (independent rows)</option>
+                  {clusterColumns.map((col) => (
+                    <option key={col} value={col}>
+                      {col}
+                    </option>
+                  ))}
+                </select>
+              </div>
             )}
 
             <div className="w-[125px]">
@@ -1479,12 +1940,33 @@ export function HypothesisModule({
           </p>
         )}
 
-        {hasValidVocabulary && !binaryMetric && !sameGroupSelected && (
-          <p className="mt-2.5 text-[11px] text-ink-muted">
-            Auto-selection evaluates sample size, skewness, and normality to pick between
-            Welch&apos;s t-test and Mann-Whitney U. Multi-group BH-FDR is available for
-            binary metrics.
-          </p>
+        {hasValidVocabulary && !sameGroupSelected && !tooFewGroups && (
+          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border pt-2.5 text-[11px] text-ink-muted">
+            <span className="inline-flex items-center gap-1">
+              Design:{' '}
+              <span className="font-medium text-ink-secondary">
+                {formIsBeforeAfter
+                  ? 'Before/after (not randomized)'
+                  : 'Observational groups (not randomized)'}
+              </span>
+            </span>
+            {mode === 'two' && isNovaCart(dataset) && (
+              <span>
+                · Clustering:{' '}
+                <span className="font-medium text-ink-secondary">
+                  {!binaryMetric && continuousMethod !== 'welch_bca'
+                    ? 'Row-level (customer clustering applies to rate and mean tests)'
+                    : 'Clustered by customer_id (anonymous sessions as singletons)'}
+                </span>
+              </span>
+            )}
+            {!binaryMetric && continuousMethod === 'mann_whitney' && (
+              <span>
+                · Tests whether Group B values tend to exceed Group A (rank ordering, not
+                medians).
+              </span>
+            )}
+          </div>
         )}
       </form>
 
@@ -1534,40 +2016,66 @@ export function HypothesisModule({
 
       {response && narrowed && (
         <div className="space-y-4">
-          {/* Test Selection & Verdict Banner */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface px-5 py-3.5 shadow-card">
-            <div className="min-w-0 flex-1 space-y-1">
+          {/* Study Design, Verdict & Method Banner */}
+          <div
+            data-testid="hypothesis-verdict-banner"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface px-5 py-3.5 shadow-card"
+          >
+            <div className="min-w-0 flex-1 space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[11px] font-semibold text-accent-ink">
-                  {testDisplayName(narrowed.test)}
-                </span>
                 {'significant' in narrowed ? (
-                  <span
-                    className={`inline-flex items-center gap-1 rounded-sm border px-2 py-0.5 text-[11px] font-semibold ${
-                      narrowed.significant
-                        ? 'border-signal/25 bg-signal-subtle text-signal'
-                        : 'border-border-strong bg-noise-subtle text-noise'
-                    }`}
-                  >
-                    <span aria-hidden="true">
-                      {narrowed.significant ? '●' : '○'}
-                    </span>
-                    {narrowed.significant
-                      ? `Statistically Significant (α = ${narrowed.alpha})`
-                      : `Within Sampling Noise (α = ${narrowed.alpha})`}
-                  </span>
+                  response.verdict ? (
+                    <VerdictPill
+                      state={response.verdict.state}
+                      direction={verdictDirection(response.verdict)}
+                      detail={verdictDetailText(response.verdict)}
+                      size="md"
+                    />
+                  ) : (
+                    <VerdictPill
+                      state={narrowed.significant ? 'clear_change' : 'inconclusive'}
+                      size="md"
+                    />
+                  )
                 ) : (
                   <span
-                    className={`inline-flex items-center gap-1 rounded-sm border px-2 py-0.5 text-[11px] font-semibold ${
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
                       narrowed.n_significant > 0
                         ? 'border-signal/25 bg-signal-subtle text-signal'
-                        : 'border-border-strong bg-noise-subtle text-noise'
+                        : 'border-border-strong bg-surface-subtle text-ink-secondary'
                     }`}
                   >
                     <span aria-hidden="true">
                       {narrowed.n_significant > 0 ? '●' : '○'}
                     </span>
-                    {narrowed.n_significant} of {narrowed.groups.length} significant after BH-FDR
+                    {narrowed.n_significant} of {narrowed.groups.length} flagged after{' '}
+                    <Term id="bh_fdr">BH-FDR</Term>
+                  </span>
+                )}
+
+                <span
+                  data-testid="hypothesis-design-badge"
+                  className="inline-flex items-center rounded-sm border border-border bg-surface-subtle px-2 py-0.5 text-[11px] font-medium text-ink-secondary"
+                >
+                  {designDisplayLabel(response.design)}
+                </span>
+
+                <EvidenceBadge
+                  level={response.interpretation.evidence_level ?? 'descriptive'}
+                />
+
+                <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[11px] font-semibold text-accent-ink">
+                  {testDisplayName(narrowed.test, response.clustered_by)}
+                </span>
+
+                {'significant' in narrowed && (
+                  <span
+                    data-testid="hypothesis-cluster-badge"
+                    className="rounded-sm border border-border bg-surface px-2 py-0.5 text-[11px] text-ink-muted"
+                  >
+                    {response.clustered_by
+                      ? `Clustered by ${response.clustered_by}`
+                      : 'Independent rows'}
                   </span>
                 )}
               </div>
@@ -1614,15 +2122,27 @@ export function HypothesisModule({
                   : `Rate of ${runMetric} = 1 (%)`
               }
               countLabel={isNovaCart(dataset) ? 'Sessions (n)' : 'Rows (n)'}
+              verdict={response.verdict}
+              powerAtTarget={response.power_at_target}
+              mdeText={response.mde_text}
+              dollarImpact={response.dollar_impact}
+              clusteredBy={response.clustered_by}
             />
           )}
 
-          {(narrowed.test === 'welch_t' || narrowed.test === 'mann_whitney_u') && (
+          {(narrowed.test === 'welch_t' ||
+            narrowed.test === 'quantile_diff' ||
+            narrowed.test === 'mann_whitney_u') && (
             <ContinuousResultView
               result={narrowed}
               charts={charts}
               metric={runMetric}
               dataset={dataset}
+              verdict={response.verdict}
+              powerAtTarget={response.power_at_target}
+              mdeText={response.mde_text}
+              dollarImpact={response.dollar_impact}
+              clusteredBy={response.clustered_by}
             />
           )}
 
