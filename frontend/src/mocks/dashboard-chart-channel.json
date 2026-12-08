@@ -17,15 +17,21 @@
   },
   "lens_overlay": {
     "simpson_detected": true,
-    "kitagawa": {"total_change_pp": -0.3291, "rate_effect_pp": 0.4042, "mix_effect_pp": -0.7333},
+    "kitagawa": {"total_change_pp": -0.3291, "rate_effect_pp": 0.4042, "mix_effect_pp": -0.7333, "total_change_ci_pp": [-1.0707, 0.4252], "rate_effect_ci_pp": [-0.3523, 1.1652], "mix_effect_ci_pp": [-0.8446, -0.6159], "q2_rate_pct": 13.3872, "q3_rate_pct": 13.0581},
     "channels": [
-      {"channel": "Organic Search", "q2_share_pct": 26.0, "q3_share_pct": 23.0, "q2_ci_pct": [12.552, 14.715], "q3_ci_pct": [12.897, 15.175], "rate_effect_pp": 0.0979, "mix_effect_pp": -0.4139},
-      {"channel": "Paid Search", "q2_share_pct": 18.997, "q3_share_pct": 17.0, "q2_ci_pct": [12.192, 14.706], "q3_ci_pct": [12.549, 15.184], "rate_effect_pp": 0.0746, "mix_effect_pp": -0.2717},
-      {"channel": "Paid Social", "q2_share_pct": 12.0, "q3_share_pct": 23.0, "q2_ci_pct": [6.385, 8.837], "q3_ci_pct": [7.069, 8.842], "rate_effect_pp": 0.0684, "mix_effect_pp": 0.8486},
-      {"channel": "Email", "q2_share_pct": 16.997, "q3_share_pct": 15.0, "q2_ci_pct": [15.773, 18.717], "q3_ci_pct": [16.098, 19.192], "rate_effect_pp": 0.0634, "mix_effect_pp": -0.3473},
-      {"channel": "Referral", "q2_share_pct": 11.003, "q3_share_pct": 9.0, "q2_ci_pct": [12.59, 15.975], "q3_ci_pct": [12.867, 16.575], "rate_effect_pp": 0.0425, "mix_effect_pp": -0.2887},
-      {"channel": "Direct", "q2_share_pct": 15.003, "q3_share_pct": 13.0, "q2_ci_pct": [11.469, 14.243], "q3_ci_pct": [11.793, 14.749], "rate_effect_pp": 0.0573, "mix_effect_pp": -0.2604}
-    ]
+      {"channel": "Organic Search", "q2_share_pct": 26.0, "q3_share_pct": 23.0, "q2_ci_pct": [12.552, 14.715], "q3_ci_pct": [12.897, 15.175], "rate_effect_pp": 0.0979, "mix_effect_pp": -0.4139, "change_pp": 0.3997, "change_ci_pp": [-1.1685, 1.9742]},
+      {"channel": "Paid Search", "q2_share_pct": 18.997, "q3_share_pct": 17.0, "q2_ci_pct": [12.192, 14.706], "q3_ci_pct": [12.549, 15.184], "rate_effect_pp": 0.0746, "mix_effect_pp": -0.2717, "change_pp": 0.4145, "change_ci_pp": [-1.4043, 2.2408]},
+      {"channel": "Paid Social", "q2_share_pct": 12.0, "q3_share_pct": 23.0, "q2_ci_pct": [6.385, 8.837], "q3_ci_pct": [7.069, 8.842], "rate_effect_pp": 0.0684, "mix_effect_pp": 0.8486, "change_pp": 0.3906, "change_ci_pp": [-1.1729, 1.8593]},
+      {"channel": "Email", "q2_share_pct": 16.997, "q3_share_pct": 15.0, "q2_ci_pct": [15.773, 18.717], "q3_ci_pct": [16.098, 19.192], "rate_effect_pp": 0.0634, "mix_effect_pp": -0.3473, "change_pp": 0.3965, "change_ci_pp": [-1.7359, 2.5376]},
+      {"channel": "Referral", "q2_share_pct": 11.003, "q3_share_pct": 9.0, "q2_ci_pct": [12.59, 15.975], "q3_ci_pct": [12.867, 16.575], "rate_effect_pp": 0.0425, "mix_effect_pp": -0.2887, "change_pp": 0.4254, "change_ci_pp": [-2.0732, 2.9542]},
+      {"channel": "Direct", "q2_share_pct": 15.003, "q3_share_pct": 13.0, "q2_ci_pct": [11.469, 14.243], "q3_ci_pct": [11.793, 14.749], "rate_effect_pp": 0.0573, "mix_effect_pp": -0.2604, "change_pp": 0.4093, "change_ci_pp": [-1.6129, 2.4458]}
+    ],
+    "channels_up": 6,
+    "channels_down": 0,
+    "sign_test_p": 0.03125,
+    "cmh_p": 0.3036,
+    "cmh_odds_ratio": 1.0359,
+    "resamples": 2000
   },
   "sql": [
     {
@@ -33,5 +39,8 @@
       "sql": "SELECT channel, quarter(month) AS qtr, sum(sessions) AS sessions, sum(orders) AS orders, sum(spend) AS spend FROM vw_channel_funnel WHERE month BETWEEN ? AND ? GROUP BY ALL ORDER BY channel, qtr",
       "params": ["2026-04-01", "2026-09-01"]
     }
-  ]
+  ],
+  "comparison_window": "2026-Q3 vs 2026-Q2",
+  "verdict": {"state": "inconclusive", "estimate": -0.3291, "ci_low": -1.0921, "ci_high": 0.433, "ci_level": 0.95, "unit": "pp", "threshold": 0.5, "p_value": 0.3974, "tost_p": 0.3303, "method": "Newcombe score CI on the blended rate (sessions independent)", "basis": "rate", "relative_pct": -2.4586},
+  "evidence_level": "descriptive"
 }

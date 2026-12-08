@@ -368,7 +368,7 @@ def test_phantom_crisis_rule(sessions, orders, fires):
     spot = b.phantom_crisis(monthly(sessions, orders), MONTHS, NOVACART)
     assert (spot is not None) == fires
     if spot is not None:
-        assert "95% interval for the change runs from -" in spot["summary"]
+        assert "95% interval for the change runs from −" in spot["summary"]
         assert "test" not in spot["evidence"]
 
 
@@ -396,7 +396,7 @@ def test_campaign_rules_need_a_tiny_leader_and_no_survivor():
     noisy = campaigns([500, 500, 500, 500, 500, 15], [50, 62, 40, 55, 45, 4])
     spot = b.small_sample(noisy, NOVACART)
     assert spot["evidence"]["campaign"] == "C6"
-    assert spot["summary"].startswith("C6 leads on 15 sessions.")
+    assert spot["summary"].startswith("C6 leads on 15 sessions (")
     many = b.multiple_testing(noisy, NOVACART)
     assert many["evidence"]["campaigns_tested"] == 6
     assert many["title"] == "No campaign stands out from the pooled rate"
@@ -423,7 +423,7 @@ def test_small_sample_discloses_a_tie_for_the_lead():
     tied = campaigns([500, 500, 500, 500, 500, 4, 2], [50, 80, 30, 65, 40, 2, 1])
     spot = b.small_sample(tied, NOVACART)
     assert spot["evidence"]["campaign"] == "C7"  # the smaller of the two
-    assert spot["summary"].startswith("C7 ties with 1 other campaign for the lead on 2 sessions.")
+    assert spot["summary"].startswith("C7 ties with 1 other campaign for the lead on 2 sessions (")
 
 
 def quarter_orders(later: np.ndarray) -> pd.DataFrame:
@@ -443,7 +443,7 @@ def test_whale_rule_needs_the_surge_to_come_from_the_tail():
     base = rng.normal(98, 10, 500)
     whales = quarter_orders(np.r_[base, [4000, 4000, 4000]])
     spot = b.whale_skew(whales, QUARTERS, NOVACART)
-    assert spot["title"] == "A few very large orders drive the AOV surge"
+    assert spot["title"] == "The AOV surge rests on a few very large orders"
     assert spot["evidence"]["wholesale_orders"] == 0
     assert b.whale_skew(quarter_orders(base + 25), QUARTERS, NOVACART) is None  # everyone rose
     assert b.whale_skew(quarter_orders(base), QUARTERS, NOVACART) is None  # no surge
@@ -453,13 +453,13 @@ def test_whale_rule_needs_the_surge_to_come_from_the_tail():
 @pytest.mark.parametrize(
     ("extra", "flagged", "title"),
     [
-        ([4000, 4000, 4000], [True, True, True], "A few wholesale orders drive the AOV surge"),
-        ([12000], [True], "One wholesale order drives the AOV surge"),
+        ([4000, 4000, 4000], [True, True, True], "The AOV surge rests on a few wholesale orders"),
+        ([12000], [True], "The AOV surge rests on one wholesale order"),
         # An ordinary-sized wholesale order is not what moved the mean.
         (
             [100, 4000, 4000, 4000],
             [True, False, False, False],
-            "A few very large orders drive the AOV surge",
+            "The AOV surge rests on a few very large orders",
         ),
     ],
 )

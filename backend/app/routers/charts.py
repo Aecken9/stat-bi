@@ -24,17 +24,25 @@ from app.services import InsufficientDataError, bi_queries
 from app.services.blindspots import (
     ChannelQuarter,
     Period,
+    RevenuePerSession,
+    campaign_hierarchy,
     campaign_shrinkage,
+    channel_changes,
     channel_decomposition,
     last_two_quarters,
     latency_shifts,
     mean_excluding_top,
+    period_name,
     promo_models,
+    range_name,
+    revenue_per_session,
+    tied_ranks,
 )
 from app.services.distributions import describe
 from app.services.hypothesis import wilson_ci
 
 Card = dict[str, Any]
+TAU_FLOOR = 1e-3  # logit-scale SD; the REML optimizer's lower bound is 1e-4
 Chart = (
     tuple[dict[str, Any], dict[str, Any] | None]
     | tuple[dict[str, Any], dict[str, Any] | None, Card]
@@ -58,8 +66,12 @@ def trend(
         for r in monthly.itertuples()
     ]
     data = {"granularity": "month", "points": points}
+    card: Card = {
+        "comparison_window": _trend_window(queries, filters),
+        "evidence_level": "descriptive",
+    }
     if lens == "traditional":
-        return data, None
+        return data, None, _present(card)
     intervals = [(p["period"], wilson_ci(p["orders"], p["sessions"])) for p in points]
     latency, span, since = latency_history(queries, filters)
     shifts = latency_shifts(latency, span, since)
@@ -75,11 +87,25 @@ def trend(
                 "date": s.date.isoformat(),
                 "magnitude": s.magnitude,
                 "p_value": s.p_value,
+                # Another metric's step: shown beside conversion, never as its cause (D11).
+                "kind": "related_event",
+                "label": f"related event ({s.device} checkout latency)",
             }
             for s in shifts
         ],
     }
-    return data, overlay
+    return data, overlay, _present(card)
+
+
+def _present(card: Card) -> Card:
+    """The card fields that have a value (API.md Wave 5 pin 11)."""
+    return {key: value for key, value in card.items() if value is not None}
+
+
+def _trend_window(queries: Queries, filters: Filters) -> str | None:
+    """ "Dec 2025 – Nov 2026 · monthly" (API.md Wave 5 pin 5); None for an empty range."""
+    start, end = date_range(queries, filters)
+    return None if start > end else f"{range_name(start, end)} · monthly"
 
 
 def _quarters(queries: Queries, filters: Filters) -> tuple[Period, Period]:
@@ -113,15 +139,27 @@ def channel(
         ],
         "overall": {"q2": _funnel_cell(split.overall[0]), "q3": _funnel_cell(split.overall[1])},
     }
+    card: Card = {
+        "comparison_window": f"{period_name(quarters[1])} vs {period_name(quarters[0])}",
+        "evidence_level": "descriptive",
+    }
     if lens == "traditional":
-        return data, None
+        return data, None, card
     result = split.kitagawa
+    stats = channel_changes(split)
+    breakdown = stats.breakdown
     overlay = {
         "simpson_detected": result.simpson_detected,
         "kitagawa": {
             "total_change_pp": result.total_change_pp,
             "rate_effect_pp": result.rate_effect_pp,
             "mix_effect_pp": result.mix_effect_pp,
+            # Bootstrap intervals (sessions resampled within each quarter), D9.
+            "total_change_ci_pp": [breakdown.change_ci_low_pp, breakdown.change_ci_high_pp],
+            "rate_effect_ci_pp": [breakdown.rate_ci_low_pp, breakdown.rate_ci_high_pp],
+            "mix_effect_ci_pp": [breakdown.mix_ci_low_pp, breakdown.mix_ci_high_pp],
+            "q2_rate_pct": breakdown.rate_a_pct,
+            "q3_rate_pct": breakdown.rate_b_pct,
         },
         "channels": [
             {
@@ -132,11 +170,32 @@ def channel(
                 "q3_ci_pct": [b.ci_low_pct, b.ci_high_pct],
                 "rate_effect_pp": segment.rate_effect_pp,
                 "mix_effect_pp": segment.mix_effect_pp,
+                **_channel_change(change),
             }
-            for segment, (a, b) in zip(result.segments, split.cells, strict=True)
+            for segment, (a, b), change in zip(
+                result.segments, split.cells, stats.changes, strict=True
+            )
         ],
+        "channels_up": stats.channels_up,
+        "channels_down": sum(1 for c in stats.changes if c is not None and c.diff_pp < 0),
+        "sign_test_p": None if stats.sign is None else stats.sign.p_value,
+        "cmh_p": None if stats.cmh is None else stats.cmh.p_value,
+        "cmh_odds_ratio": None if stats.cmh is None else _finite(stats.cmh.odds_ratio),
+        "resamples": breakdown.n_boot,
     }
-    return data, overlay
+    card["verdict"] = stats.verdict()
+    return data, overlay, card
+
+
+def _channel_change(change: Any) -> dict[str, Any]:
+    """A channel's later minus earlier rate and its Newcombe interval; nothing without sessions."""
+    if change is None:
+        return {}
+    return {"change_pp": change.diff_pp, "change_ci_pp": [change.ci_low_pp, change.ci_high_pp]}
+
+
+def _finite(value: float) -> float | None:
+    return value if np.isfinite(value) else None
 
 
 def campaigns(
@@ -163,8 +222,13 @@ def campaigns(
             for r in frame.itertuples()
         ]
     }
+    start, end = date_range(queries, filters)
+    card: Card = {
+        "comparison_window": None if start > end else f"{range_name(start, end)} · whole range",
+        "evidence_level": "descriptive",
+    }
     if lens == "traditional" or len(frame) < 2:  # nothing to shrink toward
-        return data, None
+        return data, None, _present(card)
     result = campaign_shrinkage(frame)
     overlay = {
         "pooled_rate_pct": result.pooled_rate_pct,
@@ -187,7 +251,100 @@ def campaigns(
         ],
         "funnel": funnel_limits(result.funnel),
     }
-    return data, overlay
+    _add_hierarchy(overlay, frame, queries, filters)
+    return data, overlay, _present(card)
+
+
+def _add_hierarchy(
+    overlay: dict[str, Any], frame: pd.DataFrame, queries: Queries, filters: Filters
+) -> None:
+    """Pin 10's within-channel adjusted rates, credible and rank intervals and revenue per
+    session, merged into the overlay rows (same order as the frame). Left out, with the global
+    shrinkage kept, when there are too few campaigns for the hierarchy."""
+    try:
+        tree = campaign_hierarchy(frame)
+    except InsufficientDataError:
+        return
+    revenue = _revenue_per_session(frame, tree, queries, filters)
+    raw = (frame["revenue"] / frame["sessions"]).tolist()
+    tau_ci = (tree.tau_ci_low_pp, tree.tau_ci_high_pp)
+    # A fit at the optimizer's lower bound is a variance of zero, not a tiny positive one.
+    tau_at_zero = tree.tau < TAU_FLOOR
+    adjusted_ranks = tied_ranks([unit.adjusted_pct for unit in tree.units])
+    overlay["hierarchy"] = {
+        "level": "channel",
+        "method": "Campaigns shrunk toward their channel, channels toward the overall rate "
+        "(two-level normal model on the empirical logit, REML)",
+        "tau_pp": 0.0 if tau_at_zero else tree.tau_pp,
+        "tau_at_zero": tau_at_zero,
+        "tau_ci_pp": None if None in tau_ci else list(tau_ci),
+        # A single channel says nothing about the spread between channels.
+        "omega_pp": None
+        if len(tree.groups) < 2
+        else 100 * tree.omega * (tree.overall_pct / 100) * (1 - tree.overall_pct / 100),
+        "overall_pct": tree.overall_pct,
+        "channels": [
+            {
+                "channel": group.label,
+                "campaigns": group.n_units,
+                "adjusted_pct": group.adjusted_pct,
+                "cred_low_pct": group.ci_low_pct,
+                "cred_high_pct": group.ci_high_pct,
+            }
+            for group in tree.groups
+        ],
+        "draws": tree.n_draws,
+    }
+    if revenue is not None:
+        overlay["hierarchy"]["revenue_per_session"] = {
+            "method": revenue.method,
+            "aov_tau_usd": revenue.aov_tau_usd,
+            "order_sd_usd": revenue.order_sd_usd,
+            "min_sessions": revenue.min_sessions,
+            "draws": revenue.draws,
+        }
+    for i, (row, unit, usd, adjusted_rank) in enumerate(
+        zip(overlay["rows"], tree.units, raw, adjusted_ranks, strict=True)
+    ):
+        row |= {
+            "adjusted_pct": unit.adjusted_pct,
+            "cred_low_pct": unit.ci_low_pct,
+            "cred_high_pct": unit.ci_high_pct,
+            "adjusted_rank": adjusted_rank,  # equal adjusted rates share the better rank
+            "rank_low": unit.rank_low,
+            "rank_high": unit.rank_high,
+            "revenue_per_session": usd,  # raw (pin 10)
+        }
+        if revenue is not None:
+            row |= {
+                "revenue_per_session_adjusted": revenue.adjusted[i],
+                "revenue_per_session_cred_low": revenue.cred_low[i],
+                "revenue_per_session_cred_high": revenue.cred_high[i],
+            }
+            if revenue.rank[i] is not None:  # absent: too few sessions to rank (pin 5)
+                row |= {
+                    "revenue_per_session_rank": revenue.rank[i],
+                    "revenue_rank_low": revenue.rank_low[i],
+                    "revenue_rank_high": revenue.rank_high[i],
+                }
+
+
+def _revenue_per_session(
+    frame: pd.DataFrame, tree: Any, queries: Queries, filters: Filters
+) -> RevenuePerSession | None:
+    """Small-sample adjusted revenue per session; None without two orders to measure the
+    spread of order values. The spread is that of retail orders: wholesale orders are a few
+    very large ones, never attributed to a campaign (all orders when fewer than two are retail).
+    """
+    orders = queries.run(bi_queries.get_order_values, filters, periods=None)
+    retail = orders.loc[~orders["is_wholesale"].eq(True), "gross_revenue"]  # NULL = retail
+    values = retail if retail.count() >= 2 else orders["gross_revenue"]
+    if values.count() < 2:
+        return None
+    try:
+        return revenue_per_session(frame, tree, float(values.std(ddof=1)))
+    except InsufficientDataError:
+        return None
 
 
 def funnel_limits(funnel: Any) -> dict[str, Any]:

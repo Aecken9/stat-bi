@@ -20,10 +20,26 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from scipy import special
 
-from app.services import InsufficientDataError, finite_values
+from app.services import SEED, InsufficientDataError, finite_values
 from app.services.distributions import describe
 from app.services.hypothesis import compare_two_groups, wilson_ci
+from app.services.inference import (
+    CmhResult,
+    HierarchicalShrinkage,
+    ProportionDifference,
+    RateMixBreakdown,
+    SignTest,
+    TostResult,
+    cochran_mantel_haenszel,
+    hierarchical_shrinkage,
+    proportion_difference,
+    rate_mix_breakdown,
+    sign_test,
+    tost_proportions,
+    verdict,
+)
 from app.services.interpret import format_p
 from app.services.modeling import (
     KitagawaResult,
@@ -49,6 +65,9 @@ WHALE_MIN_SKEW = 3.0  # DATA_SPEC T4's definition of a whale tail
 WHALE_TOP_SHARE = 0.01  # "a few orders": those above the 99th percentile ...
 WHALE_EXPLAINS = 0.5  # ... without which the rise shrinks to less than this share of itself
 CHANGEPOINT_MIN_SHIFT_PCT = 10.0  # latency steps below this are not worth a card
+CONVERSION_THRESHOLD_PP = 0.5  # smallest conversion change worth acting on (stats-audit §9.2)
+CI_LEVEL = 0.95
+RATE_MIX_RESAMPLES = 2000  # bootstrap resamples behind the rate vs mix intervals
 
 PROMO_CODE = "SAVE20"
 PAID_SOCIAL = "Paid Social"
@@ -168,6 +187,338 @@ def campaign_shrinkage(campaigns: pd.DataFrame) -> ShrinkageResult:
         campaigns["sessions"].to_numpy(),
         labels=[str(i) for i in campaigns["campaign_id"]],
         fdr_q=ALPHA,
+    )
+
+
+# --- Lens card statistics (API.md Wave 5 pins 5 and 10; stats-audit D9-D11, D14) -----------
+
+
+def period_name(period: Period) -> str:
+    """A period as the cards print it: "Nov 2026" for a month, "2026-Q3" for a quarter."""
+    if "-Q" in period.label:
+        return period.label
+    return f"{calendar.month_abbr[period.start.month]} {period.start.year}"
+
+
+def range_name(start: dt.date, end: dt.date) -> str:
+    """A date range in whole months ("Dec 2025 – Nov 2026") when it covers whole months, else
+    in days ("2026-02-03 – 2026-11-30")."""
+    if start.day == 1 and end.day == calendar.monthrange(end.year, end.month)[1]:
+        first = f"{calendar.month_abbr[start.month]} {start.year}"
+        last = f"{calendar.month_abbr[end.month]} {end.year}"
+        return first if first == last else f"{first} – {last}"
+    return f"{start.isoformat()} – {end.isoformat()}"
+
+
+def rate_verdict(change: ProportionDifference, tost: TostResult, method: str) -> dict[str, Any]:
+    """The card's verdict (API.md Wave 5 pin 1) on a conversion change, in points.
+
+    The state reads `change`'s interval against CONVERSION_THRESHOLD_PP; `tost` must be the
+    matching Newcombe TOST at (1 - CI_LEVEL) / 2 per side.
+    """
+    result = verdict(
+        change.diff_pp,
+        change.ci_low_pp,
+        change.ci_high_pp,
+        CONVERSION_THRESHOLD_PP,
+        change.p_value,
+        tost.p_value,
+        ci_level=CI_LEVEL,
+    )
+    payload: dict[str, Any] = {
+        "state": result.state,
+        "estimate": result.estimate,
+        "ci_low": result.ci_low,
+        "ci_high": result.ci_high,
+        "ci_level": CI_LEVEL,
+        "unit": "pp",
+        "threshold": CONVERSION_THRESHOLD_PP,
+        "p_value": change.p_value,
+        "tost_p": tost.p_value,
+        "method": method,
+        "basis": "rate",
+    }
+    if change.relative_pct is not None:
+        payload["relative_pct"] = change.relative_pct
+    return payload
+
+
+@dataclass(frozen=True)
+class ChannelChanges:
+    """The Simpson card's statistics between two quarters (stats-audit D9).
+
+    `changes` follows `ChannelDecomposition.channels`: each channel's later minus earlier rate
+    with a Newcombe interval, None where the channel has no sessions in a quarter. `sign` tests
+    whether channels rose as often as they fell; `cmh` whether the rate is the same in both
+    quarters within every channel. Either is None when it cannot run. `overall` and `tost` are
+    the blended rate's change and its equivalence test against CONVERSION_THRESHOLD_PP.
+    Sessions are treated as independent throughout (the funnel holds counts only).
+    """
+
+    breakdown: RateMixBreakdown
+    changes: list[ProportionDifference | None]
+    sign: SignTest | None
+    cmh: CmhResult | None
+    overall: ProportionDifference
+    tost: TostResult
+
+    @property
+    def channels_up(self) -> int:
+        return sum(1 for c in self.changes if c is not None and c.diff_pp > 0)
+
+    def verdict(self) -> dict[str, Any]:
+        return rate_verdict(
+            self.overall, self.tost, "Newcombe score CI on the blended rate (sessions independent)"
+        )
+
+
+def channel_changes(
+    split: ChannelDecomposition, *, n_boot: int = RATE_MIX_RESAMPLES
+) -> ChannelChanges:
+    """Rate vs mix breakdown with bootstrap intervals, per-channel changes, a sign test, a
+    Cochran-Mantel-Haenszel test and the blended rate's change, for `channel_decomposition`'s
+    result. Raises InsufficientDataError when a quarter has no sessions."""
+    alpha = 1 - CI_LEVEL
+    k_a, n_a = [a.orders for a, _ in split.cells], [a.sessions for a, _ in split.cells]
+    k_b, n_b = [b.orders for _, b in split.cells], [b.sessions for _, b in split.cells]
+    breakdown = rate_mix_breakdown(
+        k_a, n_a, k_b, n_b, segments=split.channels, n_boot=n_boot, alpha=alpha
+    )
+    changes: list[ProportionDifference | None] = []
+    for a, b in split.cells:
+        try:
+            changes.append(proportion_difference(a.orders, a.sessions, b.orders, b.sessions))
+        except InsufficientDataError:
+            changes.append(None)
+    try:
+        sign = sign_test([c.diff_pp for c in changes if c is not None])
+    except (InsufficientDataError, ValueError):
+        sign = None
+    try:
+        cmh = cochran_mantel_haenszel(k_a, n_a, k_b, n_b, alpha=alpha)
+    except InsufficientDataError:
+        cmh = None
+    first, last = split.overall
+    overall = proportion_difference(first.orders, first.sessions, last.orders, last.sessions)
+    tost = tost_proportions(
+        first.orders,
+        first.sessions,
+        last.orders,
+        last.sessions,
+        CONVERSION_THRESHOLD_PP,
+        alpha=alpha / 2,
+    )
+    return ChannelChanges(breakdown, changes, sign, cmh, overall, tost)
+
+
+def campaign_hierarchy(campaigns: pd.DataFrame) -> HierarchicalShrinkage:
+    """Campaign conversion shrunk toward its channel, and channels toward the overall rate
+    (stats-audit D10), over a `get_campaigns` frame; units keep the frame's order. Raises
+    InsufficientDataError with fewer than three campaigns."""
+    return hierarchical_shrinkage(
+        campaigns["orders"].to_numpy(),
+        campaigns["sessions"].to_numpy(),
+        [str(c) for c in campaigns["channel"]],
+        labels=[str(i) for i in campaigns["campaign_id"]],
+        alpha=1 - CI_LEVEL,
+    )
+
+
+REVENUE_DRAWS = 4000
+REVENUE_TIE_USD = 0.005  # adjusted revenue per session closer than half a cent shares a rank
+
+
+@dataclass(frozen=True)
+class RevenuePerSession:
+    """Revenue per session (USD) of each campaign, raw and small-sample adjusted (D10).
+
+    adjusted = adjusted conversion (the within-channel hierarchy) x AOV shrunk toward the
+    channel's AOV. `cred_*` is its credible interval and `rank*` its rank among the campaigns
+    with at least `min_sessions` sessions (None below that: too few sessions to rank).
+    """
+
+    raw: list[float]
+    adjusted: list[float]
+    cred_low: list[float]
+    cred_high: list[float]
+    rank: list[int | None]
+    rank_low: list[int | None]
+    rank_high: list[int | None]
+    aov_tau_usd: float
+    order_sd_usd: float
+    min_sessions: int
+    draws: int
+    method: str = (
+        "Adjusted conversion (campaigns within channels) x order value shrunk toward the "
+        "channel's (normal model, method of moments); interval and ranks from joint posterior draws"
+    )
+
+
+@dataclass(frozen=True)
+class OrderValuePosterior:
+    """Each campaign's mean order value (USD), shrunk toward its channel's (normal model).
+
+    Given the channel mean mu_c, a_i ~ N(B_i abar_i + (1 - B_i) mu_c, B_i s^2 / k_i) with
+    B_i = t^2 / (t^2 + s^2 / k_i); a campaign without orders has B_i = 0 and draws
+    N(mu_c, t^2). mu_c ~ N(`channel_mean`, `channel_var`), shared by the channel's campaigns,
+    so the marginal variance is `var` = B_i s^2 / k_i + (1 - B_i)^2 Var(mu_c) (t^2 + Var(mu_c)
+    without orders).
+    """
+
+    member: np.ndarray  # channel index of each campaign
+    mean: np.ndarray
+    var: np.ndarray
+    weight: np.ndarray  # B_i
+    aov: np.ndarray  # abar_i (the channel mean for a campaign without orders)
+    own_sd: np.ndarray  # SD given mu_c
+    channel_mean: np.ndarray
+    channel_var: np.ndarray
+    t2: float
+
+    def draw(self, rng: np.random.Generator, n_draws: int) -> np.ndarray:
+        """Joint draws, (n_draws, campaigns), floored at 0: an order is never worth less."""
+        mu = self.channel_mean + np.sqrt(self.channel_var) * rng.standard_normal(
+            (n_draws, self.channel_mean.size)
+        )
+        values = (
+            (1 - self.weight) * mu[:, self.member]
+            + self.weight * self.aov
+            + self.own_sd * rng.standard_normal((n_draws, self.member.size))
+        )
+        return np.maximum(values, 0.0)
+
+
+def order_value_posterior(campaigns: pd.DataFrame, order_sd: float) -> OrderValuePosterior:
+    """Shrink each campaign's AOV toward its channel's, for a `get_campaigns` frame.
+
+    s = `order_sd` is the SD of one order's value; t^2, the between-campaign variance of AOV
+    within channels, is the DerSimonian-Laird estimate around the order-weighted channel AOVs.
+    mu_c is the random-effects mean (weights 1 / (t^2 + s^2 / k_j)) with variance 1 / (sum of
+    the weights). A channel without orders falls back to the overall AOV with the spread of
+    one order.
+    """
+    if not np.isfinite(order_sd) or order_sd <= 0:
+        raise InsufficientDataError("revenue per session needs the spread of order values")
+    orders = campaigns["orders"].to_numpy(dtype=float)
+    revenue = campaigns["revenue"].to_numpy(dtype=float)
+    has = orders > 0
+    if not has.any():
+        raise InsufficientDataError("revenue per session needs at least one order")
+    groups = np.asarray([str(c) for c in campaigns["channel"]])
+    _, member = np.unique(groups, return_inverse=True)
+    g, m = int(member.max()) + 1, orders.size
+
+    channel_orders = np.bincount(member, weights=orders, minlength=g)
+    channel_revenue = np.bincount(member, weights=revenue, minlength=g)
+    overall_aov = float(revenue.sum() / orders.sum())
+    fixed_aov = np.divide(
+        channel_revenue, channel_orders, out=np.full(g, overall_aov), where=channel_orders > 0
+    )
+    aov = np.divide(revenue, orders, out=fixed_aov[member].copy(), where=has)
+    s2 = np.divide(order_sd**2, orders, out=np.full(m, np.inf), where=has)
+    w = np.where(has, 1 / s2, 0.0)
+    q = float(np.sum(w * (aov - fixed_aov[member]) ** 2))
+    w_c = np.bincount(member, weights=w, minlength=g)
+    w2_c = np.bincount(member, weights=w**2, minlength=g)
+    denominator = float(w.sum()) - float(
+        np.sum(np.divide(w2_c, w_c, out=np.zeros(g), where=w_c > 0))
+    )
+    df = int(has.sum()) - int(np.count_nonzero(w_c))
+    t2 = max(0.0, (q - df) / denominator) if denominator > 0 else 0.0
+
+    w_re = np.where(has, 1 / (t2 + s2), 0.0)
+    w_re_c = np.bincount(member, weights=w_re, minlength=g)
+    channel_mean = np.divide(
+        np.bincount(member, weights=w_re * aov, minlength=g),
+        w_re_c,
+        out=np.full(g, overall_aov),
+        where=w_re_c > 0,
+    )
+    channel_var = np.divide(1.0, w_re_c, out=np.full(g, float(order_sd) ** 2), where=w_re_c > 0)
+    aov = np.where(has, aov, channel_mean[member])
+    weight = np.where(has, t2 / (t2 + np.where(has, s2, 1.0)), 0.0)
+    own_var = np.where(has, weight * np.where(has, s2, 0.0), t2)
+    return OrderValuePosterior(
+        member=member,
+        mean=weight * aov + (1 - weight) * channel_mean[member],
+        var=own_var + (1 - weight) ** 2 * channel_var[member],
+        weight=weight,
+        aov=aov,
+        own_sd=np.sqrt(own_var),
+        channel_mean=channel_mean,
+        channel_var=channel_var,
+        t2=t2,
+    )
+
+
+def revenue_per_session(
+    campaigns: pd.DataFrame,
+    tree: HierarchicalShrinkage,
+    order_sd: float,
+    *,
+    min_sessions: int = MIN_N,
+    n_draws: int = REVENUE_DRAWS,
+    seed: int = SEED,
+) -> RevenuePerSession:
+    """Small-sample adjusted revenue per session for a `get_campaigns` frame (rows in the order
+    of `tree.units`, as `campaign_hierarchy` returns them).
+
+    Conversion: the joint posterior of `tree` (logit scale; rebuilt from its tau and omega the
+    way `hierarchical_shrinkage` builds it). Order value: `order_value_posterior`, drawn jointly
+    and floored at 0, so a draw of revenue per session is never negative. The dashboard passes
+    the SD of retail order values (wholesale orders are a separate channel of a few very large
+    orders, none attributed to a campaign). Empirical Bayes: t and the conversion variances
+    are plugged in. Known limit: that SD spans all retail orders, most of them without a
+    campaign; the spread within campaigns is somewhat larger (pooled about $120 vs $106 on
+    NovaCart), so the order-value part of the intervals is slightly narrow. A campaign-orders
+    spread needs `campaign_id` in the order query.
+    """
+    alpha = 1 - CI_LEVEL
+    sessions = campaigns["sessions"].to_numpy(dtype=float)
+    orders = campaigns["orders"].to_numpy(dtype=float)
+    value = order_value_posterior(campaigns, order_sd)
+    member, g, m = value.member, value.channel_mean.size, sessions.size
+
+    # Conversion: the hierarchy's joint posterior on the logit scale.
+    k = orders
+    y = special.logit((k + 0.5) / (sessions + 1))
+    v = 1 / (k + 0.5) + 1 / (sessions - k + 0.5)
+    design = np.column_stack([np.ones(m), (member[:, None] == np.arange(g)), np.eye(m)])
+    prior = np.r_[0.0, np.full(g, 1 / tree.omega**2), np.full(m, 1 / tree.tau**2)]
+    cov_beta = np.linalg.inv(design.T @ (design / v[:, None]) + np.diag(prior))
+    theta = design @ cov_beta @ (design.T @ (y / v))
+    chol = np.linalg.cholesky(design @ cov_beta @ design.T + 1e-12 * np.eye(m))
+
+    rng = np.random.default_rng(seed)
+    rate = special.expit(theta + rng.standard_normal((n_draws, m)) @ chol.T)
+    draws = rate * value.draw(rng, n_draws)
+    adjusted = special.expit(theta) * value.mean
+    low, high = np.quantile(draws, [alpha / 2, 1 - alpha / 2], axis=0)
+
+    rankable = sessions >= min_sessions
+    rank: list[int | None] = [None] * m
+    rank_low: list[int | None] = [None] * m
+    rank_high: list[int | None] = [None] * m
+    index = np.flatnonzero(rankable)
+    if index.size:
+        point = tied_ranks(adjusted[index].tolist(), tolerance=REVENUE_TIE_USD)
+        ranks = (-draws[:, index]).argsort(axis=1).argsort(axis=1) + 1
+        lows = np.quantile(ranks, alpha / 2, axis=0, method="lower")
+        highs = np.quantile(ranks, 1 - alpha / 2, axis=0, method="higher")
+        for j, i in enumerate(index):
+            rank[i], rank_low[i], rank_high[i] = point[j], int(lows[j]), int(highs[j])
+    return RevenuePerSession(
+        raw=(campaigns["revenue"].to_numpy(dtype=float) / sessions).tolist(),
+        adjusted=adjusted.tolist(),
+        cred_low=low.tolist(),
+        cred_high=high.tolist(),
+        rank=rank,
+        rank_low=rank_low,
+        rank_high=rank_high,
+        aov_tau_usd=math.sqrt(value.t2),
+        order_sd_usd=float(order_sd),
+        min_sessions=min_sessions,
+        draws=n_draws,
     )
 
 
@@ -349,6 +700,7 @@ def phantom_crisis(
         if test.p_value > 0.99
         else f"about {100 * test.p_value:.0f}% of the time"
     )
+    change_pp = 100 * (orders[1] / sessions[1] - orders[0] / sessions[0])
     evidence = {"p_value": test.p_value, "z": test.statistic, "delta_pct": delta}
     exact = test.interpretation.details.statistics.get("z_p_value")
     if exact is not None:  # sparse cells: the p-value is Fisher's, z is shown for reference
@@ -358,14 +710,15 @@ def phantom_crisis(
         "kind": "phantom_crisis",
         "severity": "info",
         "target": "kpi",
-        "title": "The conversion drop cannot be told apart from noise",
+        "title": "The conversion drop cannot be told apart from chance",
         "summary": (
-            f"Conversion fell {-delta:.1f}% from {_month_name(months[0])} to "
-            f"{_month_name(months[1])}, but with no real change a gap at least this large would "
-            f"still appear {chance}. The 95% interval for the change runs from "
-            f"{test.ci_low:+.1f} to {test.ci_high:+.1f} points."
+            f"Conversion moved {_signed(change_pp, 'pp')} ({_signed(delta, '%')}) from "
+            f"{_month_name(months[0])} to {_month_name(months[1])}, but with no real change a gap "
+            f"at least this large would still appear {chance}. The 95% interval for the change "
+            f"runs from {_signed(test.ci_low, 'pp')} to {_signed(test.ci_high, 'pp')}."
         ),
         "evidence": evidence,
+        "evidence_level": "descriptive",
         "investigate": _preset(
             "hypothesis",
             {
@@ -404,21 +757,60 @@ def simpson(
     rose = result.total_change_pp < 0  # channels rose while the total fell
     count = len(split.channels)
     earlier, later = (q.label for q in quarters)
+    changes = [proportion_difference(a.orders, a.sessions, b.orders, b.sessions)
+               for a, b in split.cells]  # fmt: skip
+    sign = sign_test([c.diff_pp for c in changes])
+    if sign.p_value < ALPHA:
+        together = (
+            f"{count} of {count} moving together is unlikely by chance alone "
+            f"({format_p(sign.p_value)})"
+        )
+    else:  # too few channels for the direction alone to mean much
+        together = (
+            f"with only {count} channels, all moving the same way is common by chance alone "
+            f"({format_p(sign.p_value)})"
+        )
+    if all(c.ci_low_pp <= 0 <= c.ci_high_pp for c in changes):
+        together += ", and no single channel's change is clear on its own"
+    try:
+        cmh: CmhResult | None = cochran_mantel_haenszel(
+            [a.orders for a, _ in split.cells],
+            [a.sessions for a, _ in split.cells],
+            [b.orders for _, b in split.cells],
+            [b.sessions for _, b in split.cells],
+        )
+    except InsufficientDataError:
+        cmh = None
+    size = (
+        " How large the within-channel change is remains uncertain "
+        f"(Cochran-Mantel-Haenszel {format_p(cmh.p_value)})."
+        if cmh is not None and cmh.p_value >= ALPHA
+        else ""
+    )
+    first, last = split.overall
+    blended = 100 * (last.orders / last.sessions - first.orders / first.sessions)
+    relative = 100 * blended / (100 * first.orders / first.sessions)
     return {
         "id": "bs-simpson",
         "kind": "simpson",
         "severity": "critical",
         "target": "channel",
         "title": (
-            "Every channel improved while the total fell"
+            "Conversion rose in every channel while the total fell"
             if rose
-            else "Every channel declined while the total rose"
+            else "Conversion fell in every channel while the total rose"
         ),
         "summary": (
             f"Conversion {'rose' if rose else 'fell'} in all {count} channels from {earlier} to "
-            f"{later}. The overall rate {'fell' if rose else 'rose'} because the traffic mix "
-            f"moved: {shifted.segment}'s share changed by {shift_pp:+.1f} points."
+            f"{later}: {together}. The blended rate moved {_signed(blended, 'pp')} "
+            f"({_signed(relative, '%')}) "
+            f"as the traffic mix shifted: {shifted.segment}'s share moved "
+            f"{_signed(shift_pp, 'pp')} (from {shifted.share_a_pct:.1f}% to "
+            f"{shifted.share_b_pct:.1f}%). The rate vs mix breakdown puts "
+            f"{_signed(result.mix_effect_pp, 'pp')} on the mix and "
+            f"{_signed(result.rate_effect_pp, 'pp')} on the channels' own rates.{size}"
         ),
+        "evidence_level": "descriptive",
         "evidence": {
             "rate_effect_pp": result.rate_effect_pp,
             "mix_effect_pp": result.mix_effect_pp,
@@ -427,6 +819,9 @@ def simpson(
             ),
             "shifted_channel": shifted.segment,
             "shifted_channel_share_change_pp": shift_pp,
+            "channels_up": sum(1 for c in changes if c.diff_pp > 0),
+            "sign_test_p_value": sign.p_value,
+            **({} if cmh is None else {"cmh_p_value": cmh.p_value}),
         },
         "investigate": _preset(
             "hypothesis",
@@ -435,6 +830,33 @@ def simpson(
             **_between(*quarters),
         ),
     }
+
+
+def _signed(value: float, unit: str) -> str:
+    """3 significant figures with a real minus sign: "−0.710 pp", "+13.9 pp", "−5.47%"."""
+    rounded = float(f"{abs(value):.3g}")
+    if abs(value) >= 999.5:  # never exponent form: keep every integer digit
+        text = f"{abs(value):,.0f}"
+    elif rounded == 0:
+        text = "0"
+    else:  # keep trailing zeros: 0.710, 2.00
+        text = f"{rounded:.{max(0, 2 - math.floor(math.log10(rounded)))}f}"
+    sign = "" if text == "0" else "+" if value > 0 else "\u2212"
+    return f"{sign}{text}%" if unit == "%" else f"{sign}{text} {unit}"
+
+
+def tied_ranks(values: list[float], tolerance: float = 1e-4) -> list[int]:
+    """Rank 1 for the highest value. Values within `tolerance` of the one above them share its
+    rank (competition ranking: 1, 1, 3), so optimizer noise does not order equal estimates."""
+    order = sorted(range(len(values)), key=lambda i: -values[i])
+    ranks = [0] * len(values)
+    for position, index in enumerate(order):
+        ranks[index] = position + 1
+        if position:
+            previous = order[position - 1]
+            if values[previous] - values[index] <= tolerance:
+                ranks[index] = ranks[previous]
+    return ranks
 
 
 def _count(n: int, noun: str) -> str:
@@ -477,9 +899,12 @@ def small_sample(campaigns: pd.DataFrame, filters: Mapping[str, Any]) -> dict[st
         "target": "campaigns",
         "title": "The top campaign is a small-sample mirage",
         "summary": (
-            f"{lead} on {_count(top.trials, 'session')}. After shrinkage toward the portfolio "
-            f"average it ranks {top.shrunk_rank} of {len(result.rows)}."
+            f"{lead} on {_count(top.trials, 'session')} ({top.raw_pct:.1f}%). Its small-sample "
+            f"adjusted rate, pulled toward the portfolio average since so few sessions cannot "
+            f"support the raw rate, is {top.shrunk_pct:.1f}% and ranks {top.shrunk_rank} of "
+            f"{len(result.rows)}."
         ),
+        "evidence_level": "descriptive",
         "evidence": {
             "campaign": name,
             "n_sessions": top.trials,
@@ -507,10 +932,10 @@ def multiple_testing(campaigns: pd.DataFrame, filters: Mapping[str, Any]) -> dic
         return None
     if min(row.p_value for row in result.rows) < ALPHA:
         title = "No campaign survives multiple-testing correction"
-        verdict = "after Benjamini-Hochberg correction"
+        reading = "after the multiple-comparisons adjustment (Benjamini-Hochberg)"
     else:
         title = "No campaign stands out from the pooled rate"
-        verdict = "even before correcting for the number of comparisons"
+        reading = "even before adjusting for the number of comparisons"
     return {
         "id": "bs-multiple-testing",
         "kind": "multiple_testing",
@@ -521,8 +946,9 @@ def multiple_testing(campaigns: pd.DataFrame, filters: Mapping[str, Any]) -> dic
             f"{len(result.rows)} campaigns are compared at once and the highest rate "
             f"({best:.1f}% on {_count(leader.trials, 'session')}, against "
             f"{result.pooled_rate_pct:.1f}% pooled) looks like a winner. No single campaign can "
-            f"be told apart from the pooled rate {verdict}."
+            f"be told apart from the pooled rate {reading}."
         ),
+        "evidence_level": "descriptive",
         "evidence": {
             "campaigns_tested": len(result.rows),
             "significant_after_bh": result.n_significant,
@@ -575,16 +1001,17 @@ def whale_skew(
     # Wholesale orders are named as the cause only if the surge mostly goes away without them.
     blamed = retail_change is not None and retail_change < WHALE_EXPLAINS * mean_change
     if not blamed:
-        title = "A few very large orders drive the AOV surge"
+        title = "The AOV surge rests on a few very large orders"
     elif wholesale == 1:
-        title = "One wholesale order drives the AOV surge"
+        title = "The AOV surge rests on one wholesale order"
     else:
-        title = "A few wholesale orders drive the AOV surge"
+        title = "The AOV surge rests on a few wholesale orders"
     earlier, later = (q.label for q in quarters)
     median_move = f"{'rose' if median_change >= 0 else 'fell'} {abs(median_change):.0f}%"
     summary = (
         f"Mean order value rose {mean_change:.0f}% from {earlier} to {later} while the median "
-        f"{median_move}. Without the top 1% of orders the mean changes by {trimmed_change:+.1f}%."
+        f"{median_move}. Without the top 1% of orders the mean changes by "
+        f"{_signed(trimmed_change, '%')}."
     )
     evidence = {
         "mean_change_pct": mean_change,
@@ -598,7 +1025,9 @@ def whale_skew(
         if retail_change is None:
             summary += "."
         else:
-            summary += f"; without wholesale orders the mean changes by {retail_change:+.1f}%."
+            summary += (
+                f"; without wholesale orders the mean changes by {_signed(retail_change, '%')}."
+            )
             evidence["mean_change_excl_wholesale_pct"] = retail_change
     return {
         "id": "bs-whale-skew",
@@ -608,6 +1037,7 @@ def whale_skew(
         "title": title,
         "summary": summary,
         "evidence": evidence,
+        "evidence_level": "descriptive",
         "investigate": _preset(
             "distribution",
             {"metric": "gross_revenue", "trim_pct": 5},
@@ -647,11 +1077,14 @@ def confounding(orders: pd.DataFrame, filters: Mapping[str, Any]) -> dict[str, A
         "kind": "confounding",
         "severity": "critical",
         "target": "aov",
-        "title": "The promo looks profitable only because of who uses it",
+        "title": "The promo's margin edge reverses at the same tenure and tier",
         "summary": (
             f"{PROMO_CODE} orders earn ${naive.estimate:.2f} more net margin than other orders, "
-            f"but at the same {held} the code goes with ${-adjusted.estimate:.2f} less per order."
+            f"but compared at the same {held} the code is associated with "
+            f"${-adjusted.estimate:.2f} less per order. Its users differ from other customers, "
+            f"so the raw gap mixes the code with who uses it."
         ),
+        "evidence_level": "adjusted_association",
         "evidence": {
             "naive_effect_usd": naive.estimate,
             "adjusted_effect_usd": adjusted.estimate,
@@ -701,8 +1134,11 @@ def changepoint(
         "title": f"{worst.device.capitalize()} checkout slowed down in {month}",
         "summary": (
             f"{worst.device.capitalize()} checkout latency stepped up {worst.shift_pct:.0f}% "
-            f"around {worst.date.isoformat()} ({format_p(worst.p_value)}) and has not recovered."
+            f"around {worst.date.isoformat()} ({format_p(worst.p_value)}) and has not recovered. "
+            f"The trend card marks it as a related event: whether it moved conversion is not "
+            f"measured here."
         ),
+        "evidence_level": "descriptive",
         "evidence": {
             "date": worst.date.isoformat(),
             "shift_ms": worst.magnitude,

@@ -10,10 +10,12 @@ import {
   buildChannelLensChart,
   buildTrendLensChart,
   computeAovQuarterSummaries,
+  effectiveCampaignMode as resolveCampaignMode,
   monthTicks,
   type AovSegment,
   type CampaignLensMode,
 } from '../charts/lensBuilders';
+import { CardVerdictPill, CardWindow } from './lens/CardFields';
 import { EmptyPanel, ErrorPanel } from './PanelMessage';
 import { RevenueBridgeCard } from './RevenueBridgeCard';
 import { Term } from './explain';
@@ -484,6 +486,8 @@ interface CardShellProps {
   isEmpty: boolean;
   /** Stands in the callout row for a callout the card's controls have set aside. */
   setAsideNote?: string | null;
+  /** What the card's verdict judges, for its detail text (e.g. "Blended conversion"). */
+  verdictSubject?: string;
   children: ReactNode;
 }
 
@@ -511,6 +515,7 @@ function ChartCardShell({
   renderLensOverlay,
   isEmpty,
   setAsideNote,
+  verdictSubject,
   children,
 }: CardShellProps) {
   const resetFilters = useDashboardStore((s) => s.resetFilters);
@@ -521,6 +526,8 @@ function ChartCardShell({
   const isRefetching = slot.loading && response !== null;
   const awaitingLensOverlay = isStatistical && slot.loading && !hasLensOverlay;
   const sqlDisabled = slot.loading || Boolean(slot.error) || sql.length === 0;
+  // One verdict or insight pill per card; the rest behind "n more findings" (D15).
+  const verdict = isStatistical && !slot.error && !empty ? (response?.verdict ?? null) : null;
 
   const overlayContent =
     isStatistical && !slot.error && !empty
@@ -559,6 +566,14 @@ function ChartCardShell({
             )}
           </div>
           <p className="mt-0.5 text-xs text-ink-muted">{subtitle}</p>
+          {!slot.error && !empty && (
+            <CardWindow
+              chartId={chartId}
+              window={response?.comparison_window}
+              evidenceLevel={response?.evidence_level}
+              isStatistical={isStatistical}
+            />
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -591,8 +606,8 @@ function ChartCardShell({
       {/* Blindspot Badge Slot */}
       <div data-slot="blindspot-badge" data-chart-id={chartId} aria-live="polite">
         {isStatistical &&
-          blindspots.length > 0 &&
-          (renderBlindspotSlot ? (
+          (blindspots.length > 0 || verdict) &&
+          (renderBlindspotSlot && blindspots.length > 0 ? (
             renderBlindspotSlot(chartId, blindspots)
           ) : (
             <BlindspotPanel
@@ -600,6 +615,8 @@ function ChartCardShell({
               isStatistical={isStatistical}
               variant="pills"
               onInvestigate={onInvestigate}
+              maxVisible={verdict ? 0 : 1}
+              leading={verdict ? <CardVerdictPill verdict={verdict} subject={verdictSubject} /> : undefined}
             />
           ))}
         {isStatistical && setAsideNote && (
@@ -678,8 +695,9 @@ export function DashboardGrid({
   const isStatistical = lens === 'statistical';
 
   const [showAllCampaigns, setShowAllCampaigns] = useState(false);
+  // The funnel plot is the campaigns card's default Lens view (stats-audit D10).
   const [campaignLensMode, setCampaignLensMode] =
-    useState<CampaignLensMode>('shrinkage');
+    useState<CampaignLensMode>('funnel');
   const [aovView, setAovView] = useState<'quarters' | 'promo'>('quarters');
   const [aovSegment, setAovSegment] = useState<AovSegment>('all');
   const [aovSegmentRetry, setAovSegmentRetry] = useState(0);
@@ -694,7 +712,7 @@ export function DashboardGrid({
   // overlays or toggles carry over across lens flips.
   useEffect(() => {
     if (!isStatistical) {
-      setCampaignLensMode('shrinkage');
+      setCampaignLensMode('funnel');
       setAovSegment('all');
     }
   }, [isStatistical]);
@@ -863,7 +881,7 @@ export function DashboardGrid({
     () =>
       isStatistical && channelOverlay
         ? buildChannelLensChart(channelData, channelOverlay)
-        : buildTraditionalChannelChart(channelData),
+        : { ...buildTraditionalChannelChart(channelData), isBreakdown: false },
     [isStatistical, channelData, channelOverlay],
   );
   const channelPeriods = channelPlot.periodLabel ? `, ${channelPlot.periodLabel}` : '';
@@ -882,6 +900,8 @@ export function DashboardGrid({
         : {
             ...buildTraditionalCampaignsChart(campaignsData, showAllCampaigns),
             hasFunnel: false,
+            hasAdjusted: false,
+            hasAdjustedRevenue: false,
           },
     [
       campaignsLensActive,
@@ -891,12 +911,14 @@ export function DashboardGrid({
       showAllCampaigns,
     ],
   );
-  const effectiveCampaignMode: CampaignLensMode =
-    campaignsLensActive &&
-    campaignLensMode === 'funnel' &&
-    campaignsPlot.hasFunnel
-      ? 'funnel'
-      : 'shrinkage';
+  const effectiveCampaignMode: CampaignLensMode = campaignsLensActive
+    ? resolveCampaignMode(
+        campaignLensMode,
+        campaignsPlot.hasFunnel,
+        campaignsPlot.hasAdjusted,
+        campaignsPlot.hasAdjustedRevenue,
+      )
+    : 'shrinkage';
 
   // 4. AOV plot (memoized)
   const aovTraditionalPlot = useMemo(
@@ -936,12 +958,17 @@ export function DashboardGrid({
   // Traditional mode preserves exact L-FE-SHELL heights (260px / 380px).
   // In Statistical Lens mode, Trend expands to match Channel's Simpson banner height so
   // the left card doesn't leave ~140px of empty whitespace beneath the plot.
-  const trendHeightPx = isStatistical
-    ? channelOverlay?.simpson_detected || channelSlot.loading
-      ? 352
+  // The Lens channel card stacks a waterfall over a change plot, so it is taller.
+  const channelHeightPx = isStatistical
+    ? channelPlot.isBreakdown || channelSlot.loading
+      ? 340
       : 268
     : 260;
-  const channelHeightPx = isStatistical ? 268 : 260;
+  const trendHeightPx = isStatistical
+    ? channelOverlay?.simpson_detected || channelSlot.loading
+      ? channelHeightPx + 24
+      : 268
+    : 260;
   const campaignsHeightPx = isStatistical
     ? effectiveCampaignMode === 'funnel'
       ? 280
@@ -996,9 +1023,8 @@ export function DashboardGrid({
               </>
             ) : (
               <>
-                Conversion rate (%) with{' '}
-                <Term id="confidence_interval">95% CI</Term> ribbon &amp; structural{' '}
-                <Term id="changepoint">changepoints</Term>
+                Conversion rate with its <Term id="confidence_interval">95% CI</Term>{' '}
+                above monthly sessions; a step in a related metric is marked for context
               </>
             )
           }
@@ -1030,15 +1056,15 @@ export function DashboardGrid({
           subtitle={
             isStatistical && channelOverlay ? (
               <>
-                Channel conversion with <Term id="confidence_interval">95% CIs</Term>{' '}
-                &amp; <Term id="kitagawa">rate vs. mix breakdown</Term>
-                {channelPeriods}
+                <Term id="kitagawa">Rate vs. mix breakdown</Term> and each channel&apos;s
+                change with its <Term id="confidence_interval">95% CI</Term>
               </>
             ) : (
               `Acquisition channel conversion rate${channelPeriods}`
             )
           }
           summaryNote={channelPlot.overallNote}
+          verdictSubject="Blended conversion"
           lensBanner={
             <ChannelLensBanner data={channelData} overlay={channelOverlay} />
           }
@@ -1072,8 +1098,18 @@ export function DashboardGrid({
             campaignsLensActive ? (
               effectiveCampaignMode === 'funnel' ? (
                 <>
-                  Funnel plot vs. sample size with{' '}
+                  Raw conversion vs. sessions with{' '}
                   <Term id="funnel_plot">95% &amp; 99.8% control limits</Term>
+                </>
+              ) : effectiveCampaignMode === 'revenue' ? (
+                <>
+                  Sorted by <Term id="eb_shrinkage">small-sample adjusted</Term> revenue per
+                  session (95% credible interval) with rank ranges; hollow dots are raw
+                </>
+              ) : campaignsPlot.hasAdjusted ? (
+                <>
+                  Sorted by <Term id="eb_shrinkage">small-sample adjusted rate</Term>{' '}
+                  (95% credible interval) with rank ranges; hollow dots are raw rates
                 </>
               ) : (
                 <>

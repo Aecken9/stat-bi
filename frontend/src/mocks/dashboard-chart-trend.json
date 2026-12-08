@@ -33,7 +33,7 @@
       {"period": "2026-11", "ci_low": 10.637, "ci_high": 12.509}
     ],
     "changepoints": [
-      {"metric": "checkout_latency_ms", "device": "mobile", "date": "2026-08-12", "magnitude": 170.45, "p_value": 0.001}
+      {"metric": "checkout_latency_ms", "device": "mobile", "date": "2026-08-12", "magnitude": 170.45, "p_value": 0.001, "kind": "related_event", "label": "related event (mobile checkout latency)"}
     ]
   },
   "sql": [
@@ -47,5 +47,7 @@
       "sql": "SELECT date, avg_checkout_latency_ms FROM vw_mobile_latency_daily WHERE device = ? AND date BETWEEN ? AND ? ORDER BY date",
       "params": ["mobile", "2025-12-01", "2026-11-30"]
     }
-  ]
+  ],
+  "comparison_window": "Dec 2025 – Nov 2026 · monthly",
+  "evidence_level": "descriptive"
 }

@@ -15,16 +15,16 @@ export function TrendLensBanner({
   return (
     <div
       data-lens-banner="trend"
-      className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-surface-subtle px-3 py-2 text-[11px]"
+      className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-border bg-surface-subtle px-3 py-2 text-[11px] text-ink-secondary"
     >
       {hasCi && (
-        <span className="inline-flex items-center gap-1.5 rounded-sm border border-accent/25 bg-accent-subtle px-2 py-0.5 font-medium text-accent-ink">
+        <span className="inline-flex items-center gap-1.5">
           <span
             aria-hidden="true"
             className="inline-block h-2 w-3 rounded-[2px] bg-accent/35 ring-1 ring-accent/50"
           />
           <span>
-            <Term id="confidence_interval">95% CI</Term> ribbon active
+            Shaded band: <Term id="confidence_interval">95% CI</Term> of each month&apos;s rate
           </span>
         </span>
       )}
@@ -33,26 +33,27 @@ export function TrendLensBanner({
         const sign = cp.magnitude >= 0 ? '+' : '−';
         const isMs = /_ms$/i.test(cp.metric);
         const magStr = isMs
-          ? `${sign}${Math.abs(cp.magnitude).toFixed(1)} ms`
+          ? `${sign}${Math.round(Math.abs(cp.magnitude))} ms`
           : `${sign}${Math.abs(cp.magnitude).toFixed(2)}`;
         const metricLabel = cp.metric
           .replace(/_(ms|pct)$/i, '')
           .replace(/_/g, ' ');
         const deviceLabel = cp.device ? `${cp.device} ` : '';
+        const related = cp.kind !== 'changepoint';
         return (
           <span
             key={`${cp.metric}-${cp.date}`}
-            className="inline-flex flex-wrap items-center gap-1.5 rounded-sm border border-critical/25 bg-critical-subtle px-2 py-0.5 tabular-nums font-medium text-critical"
+            data-trend-event={related ? 'related_event' : 'changepoint'}
+            className="tabular-nums"
           >
-            <span aria-hidden="true" className="text-[9px]">
-              ●
+            <span aria-hidden="true" className="mr-1 text-[9px] text-ink-muted">
+              ◆
             </span>
             <span>
-              <Term id="changepoint">Changepoint</Term> {cp.date}: {deviceLabel}
-              {metricLabel} {magStr}
-            </span>
-            <span className="font-mono text-[10px] opacity-85">
-              ({formatPValue(cp.p_value)})
+              {related ? 'Related event' : <Term id="changepoint">Changepoint</Term>}{' '}
+              {cp.date}: {deviceLabel}
+              {metricLabel} stepped {magStr} ({formatPValue(cp.p_value)})
+              {related && ' · another metric, shown for context; its effect on conversion is not measured'}
             </span>
           </span>
         );
