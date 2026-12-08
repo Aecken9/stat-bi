@@ -1073,4 +1073,8 @@ threshold defaults, any generator change).
 - Deviations from brief / new deps: no new dependencies. Used local Playwright (`frontend/node_modules/@playwright/test`) for the two screenshot captures because the Playwright MCP server was not configured in this session; closed browser and killed both servers by port afterwards.
 - Open questions / follow-ups:
   - CCR #18 (clustered two-proportion `result.test` identifier).
-  - Cross-provider review (Claude) pending on PR.
+- Claude cross-review fix pass (PR #30, APPROVE WITH SHOULDS):
+  - SHOULD: rewrote `credible_interval` in `frontend/src/explain/glossary.ts` to match live `τ = 0` pooling (Alumni Pilot 4/18 = 22.2% raw pulled to 14.8%, 95% credible interval 12.0–18.0%, matching its Referral siblings, rank 2–13) and softened `why` to "less data means an estimate is pulled harder toward its group—and usually carries a wider range".
+  - NIT: updated `cmh_test` common odds ratio in `glossary.ts` from `1.06` to `1.05` (exact `1.0545`).
+  - NIT: added Promo LTV view toggle check in `frontend/e2e/distribution.spec.ts` asserting exactly 1 evidence badge (`adjusted_association`, 0 inside `aov-promo`).
+  - Re-verified: `npm run lint`, `npm run build`, `VITE_USE_MOCKS=1 npm run build` clean; `npx playwright test` (ports 8018/5188) **15 passed (47.9s)**; servers stopped and temporary configs removed.

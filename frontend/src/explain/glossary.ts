@@ -550,7 +550,7 @@ export const GLOSSARY = {
       'A test that combines conversion changes inside every channel into one overall check while holding channel traffic mix fixed.',
     why: 'Unlike the sign test (which only counts up vs. down), this test weighs how large each channel’s change and traffic volume are—removing Simpson’s mix distortion.',
     example:
-      'Across NovaCart’s 6 channels from Q2 to Q3, the stratified CMH test gives p = 0.127 (common odds ratio 1.06): rates nudged up across channels, but the combined size is not yet clear of noise.',
+      'Across NovaCart’s 6 channels from Q2 to Q3, the stratified CMH test gives p = 0.127 (common odds ratio 1.05): rates nudged up across channels, but the combined size is not yet clear of noise.',
     technical: 'Cochran–Mantel–Haenszel (CMH) stratified 2×2 test',
   },
   credible_interval: {
@@ -558,9 +558,9 @@ export const GLOSSARY = {
     label: 'Credible interval',
     plain:
       'The plausible range for a group’s true underlying rate or value after blending its own data with the typical performance of its peer group.',
-    why: 'When comparing campaigns with uneven traffic, low-volume campaigns naturally get wider ranges so a lucky small sample is not mistaken for a proven winner.',
+    why: 'When comparing campaigns with uneven traffic, less data means an estimate is pulled harder toward its group—and usually carries a wider range—so a lucky small sample is not mistaken for a proven winner.',
     example:
-      'In NovaCart’s within-channel campaign model, Alumni Pilot (18 sessions, 22.2% raw) carries a wide 95% credible interval and rank range 2–13, showing it cannot be separated from peers.',
+      'Alumni Pilot converted 4 of 18 sessions (22.2% raw), but the model pulls it to 14.8%, 95% credible interval 12.0–18.0% — the same as its Referral siblings; rank range 2–13 means it cannot be separated from its peers.',
     technical: '95% empirical-Bayes / hierarchical posterior credible interval',
   },
 } as const satisfies Record<string, Omit<GlossaryEntry, 'id'> & { id: string }>;
