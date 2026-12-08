@@ -1,13 +1,24 @@
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import type { components } from '../api/types';
 import type { Notice } from '../state/coverage';
 import { countActiveFilters, useDashboardStore } from '../state/lens';
-import { Term } from './explain';
-import { BlindspotPanel, formatPValue } from './lens';
+import { semanticColors } from '../theme';
+import { Term, VerdictPill } from './explain';
+import { BlindspotPanel } from './lens';
 import { EmptyPanel, ErrorPanel } from './PanelMessage';
+import {
+  fmtFull,
+  fmtP,
+  fmtPct,
+  fmtPp,
+  fmtUsd,
+  fmtVerdictValue,
+  verdictDetail,
+  verdictDirection,
+  type Verdict,
+} from './RevenueBridgeFormat';
 
 type Kpi = components['schemas']['Kpi'];
-type KpiLens = components['schemas']['KpiLens'];
 type SqlTraceEntry = components['schemas']['SqlTraceEntry'];
 type Blindspot = components['schemas']['Blindspot'];
 type StatLabPreset = components['schemas']['StatLabPreset'];
@@ -55,7 +66,7 @@ function formatKpiValue(value: number, unit: Kpi['unit'], compact = false): stri
 
 function formatDeltaPct(deltaPct: number): string {
   const sign = deltaPct > 0 ? '+' : '';
-  return `${sign}${deltaPct.toFixed(1)}%`;
+  return `${sign}${deltaPct.toFixed(1)}%`.replace('-', '−');
 }
 
 /** The change chip. Without a previous value there is no percentage and no direction. */
@@ -70,32 +81,168 @@ function deltaMeta(kpi: Kpi): { text: string; label: string; arrow: string | nul
   return { text, label: `Change ${text}`, arrow };
 }
 
-function badgeMeta(badge: KpiLens['badge']): {
-  label: string;
-  symbol: string;
-  classes: string;
-} {
-  switch (badge) {
-    case 'signal':
-      return {
-        label: 'Signal',
-        symbol: '●',
-        classes: 'bg-signal-subtle text-signal border-signal/25',
-      };
-    case 'warning':
-      return {
-        label: 'Too few to test',
-        symbol: '▲',
-        classes: 'bg-warning-subtle text-warning border-warning/25',
-      };
-    case 'noise':
-    default:
-      return {
-        label: 'Noise',
-        symbol: '○',
-        classes: 'bg-noise-subtle text-noise border-border-strong',
-      };
+/** Window shared by the tiles, e.g. "Nov 2026 vs Oct 2026" (Wave 5 pin 5). */
+function stripWindow(kpis: Kpi[]): string | null {
+  const window = kpis.find((kpi) => kpi.comparison_window)?.comparison_window;
+  return window ? window.replace(/ · per day$/, '') : null;
+}
+
+function isFlow(kpi: Kpi): boolean {
+  return kpi.basis === 'per_day' && kpi.per_day_value != null && kpi.per_day_previous != null;
+}
+
+/** The per-day change of a flow, in percent (pin 2's raw per-day ratio). */
+function perDayChange(kpi: Kpi): number | null {
+  if (!isFlow(kpi) || !kpi.per_day_previous) return null;
+  return 100 * ((kpi.per_day_value ?? 0) / kpi.per_day_previous - 1);
+}
+
+/** The Lens chip: the change the verdict judges, in its own unit. */
+function lensChip(kpi: Kpi, verdict: Verdict | null): string {
+  const estimate = verdict?.estimate;
+  if (estimate != null && verdict) {
+    const text = fmtVerdictValue(estimate, verdict.unit);
+    return verdict.basis === 'per_day' ? `${text}/day` : text;
   }
+  const perDay = perDayChange(kpi);
+  if (perDay !== null) return `${fmtPct(perDay)}/day`;
+  if (kpi.id === 'conversion') return fmtPp(kpi.value - kpi.previous);
+  return kpi.delta_pct === null ? '—' : fmtPct(kpi.delta_pct);
+}
+
+function chipStyle(verdict: Verdict | null): CSSProperties {
+  const role =
+    verdict?.state === 'clear_change' && verdict.estimate != null
+      ? verdict.estimate > 0
+        ? semanticColors.up
+        : semanticColors.down
+      : verdict?.state === 'insufficient_data'
+        ? semanticColors.caution
+        : semanticColors.neutral;
+  return {
+    color: role.fg,
+    backgroundColor: role.bg,
+    borderColor: role.border,
+    borderStyle: verdict?.state === 'insufficient_data' ? 'dashed' : 'solid',
+  };
+}
+
+/** The line under the value: what the change is, on both bases or in both units. */
+function changeLine(kpi: Kpi): string | null {
+  const perDay = perDayChange(kpi);
+  if (perDay !== null) {
+    const total = kpi.delta_pct === null ? 'n/a' : fmtPct(kpi.delta_pct);
+    return `${total} total · ${fmtPct(perDay)} per day`;
+  }
+  if (kpi.id === 'conversion' && kpi.delta_pct !== null) {
+    return `${fmtPp(kpi.value - kpi.previous)} (${fmtPct(kpi.delta_pct)})`;
+  }
+  return null;
+}
+
+function KpiDetails({
+  kpi,
+  verdict,
+  alignRight,
+}: {
+  kpi: Kpi;
+  verdict: Verdict;
+  alignRight: boolean;
+}) {
+  const unit = verdict.unit === 'pp' ? ' pp' : verdict.unit === 'pct' ? '%' : verdict.unit === 'usd' ? ' USD' : '';
+  const rows: [string, string][] = [
+    ['Estimate', verdict.estimate == null ? 'n/a' : `${fmtFull(verdict.estimate)}${unit}`],
+    [
+      `${Math.round(verdict.ci_level * 100)}% CI`,
+      verdict.ci_low == null || verdict.ci_high == null
+        ? 'n/a'
+        : `[${fmtFull(verdict.ci_low)}, ${fmtFull(verdict.ci_high)}]${unit}`,
+    ],
+    ['p-value', fmtFull(verdict.p_value)],
+    ['TOST p', fmtFull(verdict.tost_p)],
+    ['Threshold', verdict.threshold == null ? 'none' : `±${fmtFull(verdict.threshold)}${unit}`],
+  ];
+  if (kpi.per_day_value != null && kpi.per_day_previous != null) {
+    rows.push(['Per day', `${fmtFull(kpi.per_day_previous)} → ${fmtFull(kpi.per_day_value)}`]);
+  }
+  return (
+    // A popover below the summary, so opening one tile does not stretch the whole row.
+    <details
+      className="group relative text-[11px] text-ink-muted"
+      data-testid={`kpi-details-${kpi.id}`}
+    >
+      <summary className="cursor-pointer select-none font-medium text-ink-secondary hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+        Statistical details
+      </summary>
+      {/* At 1024 px a tile is ~170 px wide: keep a readable minimum width, and open the last tile leftwards. */}
+      <div
+        className={`absolute top-full z-20 mt-1.5 min-w-[240px] rounded-md border border-border bg-surface p-3 shadow-card ${
+          alignRight ? '-right-4' : '-left-4'
+        }`}
+      >
+        <dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 tabular-nums">
+          {rows.map(([name, value]) => (
+            <div key={name} className="contents">
+              <dt className="text-ink-muted">{name}</dt>
+              <dd className="text-right text-ink-secondary">{value}</dd>
+            </div>
+          ))}
+        </dl>
+        <p className="mt-1.5 leading-snug">{verdict.method}</p>
+      </div>
+    </details>
+  );
+}
+
+function LensFooter({
+  kpi,
+  verdict,
+  alignRight,
+}: {
+  kpi: Kpi;
+  verdict: Verdict;
+  alignRight: boolean;
+}) {
+  const perDay = verdict.basis === 'per_day';
+  const tested = verdict.estimate != null && verdict.ci_low != null && verdict.ci_high != null;
+  return (
+    <div className="mt-3 space-y-1.5 border-t border-border pt-2.5">
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+        <VerdictPill
+          state={verdict.state}
+          direction={verdictDirection(verdict)}
+          detail={verdictDetail(verdict, perDay)}
+        />
+        {tested && (
+          <span className="tabular-nums text-[11px] text-ink-muted">{fmtP(verdict.p_value)}</span>
+        )}
+      </div>
+      {tested ? (
+        <div className="tabular-nums text-[11px] leading-snug text-ink-secondary">
+          <Term id="interval_change_vs_level" className="font-medium text-ink-muted">
+            {Math.round(verdict.ci_level * 100)}% CI of the change
+          </Term>{' '}
+          <span className="whitespace-nowrap">
+            [{fmtVerdictValue(verdict.ci_low ?? 0, verdict.unit)},
+          </span>{' '}
+          <span className="whitespace-nowrap">
+            {fmtVerdictValue(verdict.ci_high ?? 0, verdict.unit)}]
+          </span>
+          {perDay ? ' per day' : ''}
+        </div>
+      ) : (
+        <div className="text-[11px] leading-snug text-ink-muted">{verdict.method}</div>
+      )}
+      {verdict.threshold != null && (
+        <div className="tabular-nums text-[11px] leading-snug text-ink-muted">
+          <Term id="tost">Worth acting on</Term>: ±
+          {fmtVerdictValue(verdict.threshold, verdict.unit, false)}
+          {perDay ? ' per day' : ''}
+        </div>
+      )}
+      {tested && <KpiDetails kpi={kpi} verdict={verdict} alignRight={alignRight} />}
+    </div>
+  );
 }
 
 export function KpiStrip({
@@ -130,8 +277,8 @@ export function KpiStrip({
           <h2 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
             Key Performance Indicators
           </h2>
-          <span className="text-xs text-ink-muted">
-            Latest period vs. previous ·{' '}
+          <span className="text-xs text-ink-muted" data-testid="kpi-window">
+            {stripWindow(kpis) ?? 'Latest period vs. previous'} ·{' '}
             <span className="font-medium text-ink-secondary">
               {isStatistical ? 'Statistical Lens' : 'Traditional BI'}
             </span>
@@ -226,22 +373,18 @@ export function KpiStrip({
             isRefetching ? 'opacity-65' : 'opacity-100'
           }`}
         >
-          {kpis.map((kpi) => {
+          {kpis.map((kpi, index) => {
             const isPositive = (kpi.delta_pct ?? 0) > 0;
             const isNegative = (kpi.delta_pct ?? 0) < 0;
             const delta = deltaMeta(kpi);
-            const lensInfo = kpi.lens ?? null;
+            const verdict = isStatistical ? (kpi.verdict ?? null) : null;
+            const line = changeLine(kpi);
 
-            const deltaToneClasses =
-              isStatistical && lensInfo?.badge === 'noise' && delta.arrow !== null
-                ? 'border-border bg-noise-subtle text-noise'
-                : isPositive
-                  ? 'border-signal/25 bg-signal-subtle text-signal'
-                  : isNegative
-                    ? 'border-critical/25 bg-critical-subtle text-critical'
-                    : 'border-border bg-surface-muted text-ink-secondary';
-
-            const badge = lensInfo ? badgeMeta(lensInfo.badge) : null;
+            const deltaToneClasses = isPositive
+              ? 'border-signal/25 bg-signal-subtle text-signal'
+              : isNegative
+                ? 'border-critical/25 bg-critical-subtle text-critical'
+                : 'border-border bg-surface-muted text-ink-secondary';
 
             return (
               <article
@@ -256,19 +399,30 @@ export function KpiStrip({
                     <span className="text-xs font-medium text-ink-secondary">
                       {kpi.label}
                     </span>
-                    <span
-                      aria-label={delta.label}
-                      title={kpi.delta_pct === null ? delta.label : undefined}
-                      data-testid={`kpi-delta-${kpi.id}`}
-                      className={`inline-flex shrink-0 items-center gap-0.5 rounded-sm border px-1.5 py-0.5 tabular-nums text-[11px] font-medium ${deltaToneClasses}`}
-                    >
-                      {delta.arrow !== null && (
-                        <span aria-hidden="true" className="text-[9px]">
-                          {delta.arrow}
-                        </span>
-                      )}
-                      {delta.text}
-                    </span>
+                    {isStatistical ? (
+                      <span
+                        aria-label={`Change ${lensChip(kpi, verdict)}`}
+                        data-testid={`kpi-delta-${kpi.id}`}
+                        style={chipStyle(verdict)}
+                        className="inline-flex shrink-0 items-center rounded-sm border px-1.5 py-0.5 tabular-nums text-[11px] font-medium"
+                      >
+                        {lensChip(kpi, verdict)}
+                      </span>
+                    ) : (
+                      <span
+                        aria-label={delta.label}
+                        title={kpi.delta_pct === null ? delta.label : undefined}
+                        data-testid={`kpi-delta-${kpi.id}`}
+                        className={`inline-flex shrink-0 items-center gap-0.5 rounded-sm border px-1.5 py-0.5 tabular-nums text-[11px] font-medium ${deltaToneClasses}`}
+                      >
+                        {delta.arrow !== null && (
+                          <span aria-hidden="true" className="text-[9px]">
+                            {delta.arrow}
+                          </span>
+                        )}
+                        {delta.text}
+                      </span>
+                    )}
                   </div>
 
                   <div className="mt-2 tabular-nums text-kpi font-semibold tracking-tight text-ink">
@@ -278,47 +432,37 @@ export function KpiStrip({
                   <div className="mt-1 tabular-nums text-xs text-ink-muted">
                     Prev: {formatKpiValue(kpi.previous, kpi.unit)}
                   </div>
+
+                  {line && (
+                    <div
+                      data-testid={`kpi-change-${kpi.id}`}
+                      className="mt-1 tabular-nums text-[11px] text-ink-secondary"
+                    >
+                      {line}
+                    </div>
+                  )}
+
+                  {kpi.median != null && (
+                    <div className="mt-1 tabular-nums text-[11px] text-ink-secondary">
+                      <Term id="median_vs_mean">Median</Term> {fmtUsd(kpi.median)}
+                      {kpi.median_previous != null && (
+                        <span className="text-ink-muted">
+                          {' '}
+                          (prev {fmtUsd(kpi.median_previous)})
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {kpi.segment_note && (
+                    <div className="mt-0.5 text-[11px] leading-snug text-ink-muted">
+                      {kpi.segment_note.charAt(0).toUpperCase() + kpi.segment_note.slice(1)}
+                    </div>
+                  )}
                 </div>
 
-                {isStatistical && lensInfo ? (
-                  <div className="mt-3 space-y-1.5 border-t border-border pt-2.5">
-                    {Number.isFinite(lensInfo.ci_low) &&
-                      Number.isFinite(lensInfo.ci_high) && (
-                        <div className="tabular-nums text-[11px] text-ink-secondary">
-                          <span className="font-medium text-ink-muted">
-                            <Term id="confidence_interval">95% CI</Term>{' '}
-                          </span>
-                          [{formatKpiValue(lensInfo.ci_low, kpi.unit, true)},{' '}
-                          {formatKpiValue(lensInfo.ci_high, kpi.unit, true)}]
-                        </div>
-                      )}
-
-                    {lensInfo.median != null && Number.isFinite(lensInfo.median) && (
-                      <div className="flex items-center justify-between gap-1 rounded-sm border border-warning/25 bg-warning-subtle px-2 py-0.5 tabular-nums text-[11px] font-medium text-warning">
-                        <Term id="median_vs_mean">Median</Term>
-                        <span>{formatKpiValue(lensInfo.median, kpi.unit)}</span>
-                      </div>
-                    )}
-
-                    {badge && (
-                      <div className="pt-0.5">
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 tabular-nums text-[11px] font-medium ${badge.classes}`}
-                        >
-                          <span aria-hidden="true" className="text-[9px]">
-                            {badge.symbol}
-                          </span>
-                          <span>{badge.label}</span>
-                          {lensInfo.badge !== 'warning' && Number.isFinite(lensInfo.p_value) && (
-                            <>
-                              <span className="opacity-70">·</span>
-                              <span>{formatPValue(lensInfo.p_value)}</span>
-                            </>
-                          )}
-                        </span>
-                      </div>
-                    )}
-                  </div>
+                {isStatistical && verdict ? (
+                  <LensFooter kpi={kpi} verdict={verdict} alignRight={index === kpis.length - 1} />
                 ) : (
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-x-2 border-t border-border pt-2.5 text-[11px] text-ink-muted">
                     <span>vs. prior month</span>
