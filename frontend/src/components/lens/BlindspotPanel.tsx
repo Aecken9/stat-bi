@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import type { components } from '../../api/types';
 import type { TermId } from '../../explain/glossary';
-import { Term } from '../explain';
+import { EvidenceBadge, Term } from '../explain';
 
 type Blindspot = components['schemas']['Blindspot'];
 type StatLabPreset = components['schemas']['StatLabPreset'];
@@ -11,6 +11,23 @@ export interface BlindspotPanelProps {
   isStatistical: boolean;
   variant?: 'pills' | 'banners';
   onInvestigate?: (preset: StatLabPreset) => void;
+  /**
+   * Pills only (stats-audit D15): how many findings show as pills; the rest sit behind an
+   * "n more findings" toggle. Default: all.
+   */
+  maxVisible?: number;
+  /** Pills only: a pill shown first in the row, e.g. the card's verdict. */
+  leading?: ReactNode;
+}
+
+const SEVERITY_ORDER: Record<Blindspot['severity'], number> = {
+  critical: 0,
+  warn: 1,
+  info: 2,
+};
+
+function EvidenceLevel({ item }: { item: Blindspot }) {
+  return item.evidence_level ? <EvidenceBadge level={item.evidence_level} /> : null;
 }
 
 function severityMeta(severity: Blindspot['severity']): {
@@ -146,17 +163,22 @@ export function BlindspotPanel({
   isStatistical,
   variant = 'pills',
   onInvestigate,
+  maxVisible,
+  leading,
 }: BlindspotPanelProps) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [showMore, setShowMore] = useState(false);
+  const moreId = useId();
 
   // Reset open badge panel when toggling out of Statistical Lens so no stale drawer lingers.
   useEffect(() => {
     if (!isStatistical) {
       setExpandedId(null);
+      setShowMore(false);
     }
   }, [isStatistical]);
 
-  if (!isStatistical || items.length === 0) {
+  if (!isStatistical || (items.length === 0 && !leading)) {
     return null;
   }
 
@@ -181,6 +203,7 @@ export function BlindspotPanel({
                     {meta.label}
                   </span>
                   <span className="font-semibold text-ink">{bs.title}</span>
+                  <EvidenceLevel item={bs} />
                   {evidenceEntries.length > 0 && (
                     <span className="hidden flex-wrap items-center gap-1 sm:inline-flex">
                       {evidenceEntries.map(([k, v]) => (
@@ -213,38 +236,74 @@ export function BlindspotPanel({
   }
 
   const expandedItem = items.find((bs) => bs.id === expandedId) ?? null;
+  const ordered = [...items].sort(
+    (a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity],
+  );
+  const shownCount = Math.min(ordered.length, maxVisible ?? ordered.length);
+  const hiddenCount = ordered.length - shownCount;
+
+  const renderPill = (bs: Blindspot, hidden: boolean) => {
+    const meta = severityMeta(bs.severity);
+    const isExpanded = expandedId === bs.id;
+    return (
+      <button
+        hidden={hidden}
+        key={bs.id}
+        type="button"
+        data-blindspot-id={bs.id}
+        aria-expanded={isExpanded}
+        onClick={() =>
+          setExpandedId((prev) => (prev === bs.id ? null : bs.id))
+        }
+        className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-all hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+          meta.badgeClasses
+        } ${isExpanded ? 'ring-1 ring-current' : ''}`}
+      >
+        <span aria-hidden="true" className="text-[9px]">
+          {meta.symbol}
+        </span>
+        <span className="sr-only">{meta.label}: </span>
+        <span className="truncate">{bs.title}</span>
+        <span aria-hidden="true" className="text-[10px] opacity-75">
+          {isExpanded ? '▾' : '▸'}
+        </span>
+      </button>
+    );
+  };
 
   return (
     <div className="mt-2.5 space-y-2">
       <div className="flex flex-wrap items-center gap-1.5">
-        {items.map((bs) => {
-          const meta = severityMeta(bs.severity);
-          const isExpanded = expandedId === bs.id;
-          return (
-            <button
-              key={bs.id}
-              type="button"
-              data-blindspot-id={bs.id}
-              aria-expanded={isExpanded}
-              onClick={() =>
-                setExpandedId((prev) => (prev === bs.id ? null : bs.id))
+        {leading}
+        {ordered.slice(0, shownCount).map((bs) => renderPill(bs, false))}
+        {hiddenCount > 0 && (
+          <button
+            type="button"
+            data-testid="more-findings"
+            aria-expanded={showMore}
+            aria-controls={moreId}
+            onClick={() => {
+              setShowMore((prev) => !prev);
+              if (showMore && expandedItem && ordered.indexOf(expandedItem) >= shownCount) {
+                setExpandedId(null);
               }
-              className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-all hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                meta.badgeClasses
-              } ${isExpanded ? 'ring-1 ring-current' : ''}`}
-            >
-              <span aria-hidden="true" className="text-[9px]">
-                {meta.symbol}
-              </span>
-              <span className="sr-only">{meta.label}: </span>
-              <span className="truncate">{bs.title}</span>
-              <span aria-hidden="true" className="text-[10px] opacity-75">
-                {isExpanded ? '▾' : '▸'}
-              </span>
-            </button>
-          );
-        })}
+            }}
+            className="inline-flex items-center gap-1 rounded-full border border-dashed border-border-strong bg-surface px-2.5 py-0.5 text-[11px] font-medium text-ink-secondary transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            {showMore
+              ? 'Fewer findings'
+              : `${hiddenCount} more finding${hiddenCount === 1 ? '' : 's'}`}
+            <span aria-hidden="true" className="text-[10px] opacity-75">
+              {showMore ? '▴' : '▾'}
+            </span>
+          </button>
+        )}
       </div>
+      {hiddenCount > 0 && (
+        <div id={moreId} hidden={!showMore} className="flex flex-wrap items-center gap-1.5">
+          {ordered.slice(shownCount).map((bs) => renderPill(bs, !showMore))}
+        </div>
+      )}
 
       {expandedItem && (
         <div
@@ -253,9 +312,13 @@ export function BlindspotPanel({
           }`}
         >
           <div className="flex flex-wrap items-start justify-between gap-2">
-            <p className="min-w-0 flex-1 leading-relaxed text-ink">
-              {expandedItem.summary}
-            </p>
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-ink">{expandedItem.title}</span>
+                <EvidenceLevel item={expandedItem} />
+              </div>
+              <p className="leading-relaxed text-ink">{expandedItem.summary}</p>
+            </div>
             {onInvestigate && (
               <button
                 type="button"

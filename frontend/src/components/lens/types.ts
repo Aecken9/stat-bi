@@ -32,6 +32,9 @@ export interface TrendChangepoint {
   date: string;
   magnitude: number;
   p_value: number;
+  /** `related_event`: a step in another metric, shown beside this one, never as its cause. */
+  kind: 'related_event' | 'changepoint' | null;
+  label: string | null;
 }
 
 export interface TrendLensOverlay {
@@ -65,6 +68,12 @@ export interface KitagawaBreakdown {
   total_change_pp: number;
   rate_effect_pp: number;
   mix_effect_pp: number;
+  /** Bootstrap 95% intervals (API.md Wave 5 pin 10); null until the API sends them. */
+  total_change_ci_pp: [number, number] | null;
+  rate_effect_ci_pp: [number, number] | null;
+  mix_effect_ci_pp: [number, number] | null;
+  q2_rate_pct: number | null;
+  q3_rate_pct: number | null;
 }
 
 export interface ChannelLensRow {
@@ -75,12 +84,20 @@ export interface ChannelLensRow {
   q3_ci_pct: [number, number] | null;
   rate_effect_pp: number | null;
   mix_effect_pp: number | null;
+  /** Later minus earlier quarter's rate, in points, with its 95% interval. */
+  change_pp: number | null;
+  change_ci_pp: [number, number] | null;
 }
 
 export interface ChannelLensOverlay {
   simpson_detected: boolean;
   kitagawa: KitagawaBreakdown | null;
   channels: ChannelLensRow[];
+  channels_up: number | null;
+  channels_down: number | null;
+  sign_test_p: number | null;
+  cmh_p: number | null;
+  resamples: number | null;
 }
 
 export interface CampaignRow {
@@ -111,6 +128,33 @@ export interface CampaignLensRow {
   p_value: number;
   q_value: number;
   significant: boolean;
+  /** Within-channel (hierarchical) adjusted rate and its 95% credible interval. */
+  adjusted_pct: number | null;
+  cred_low_pct: number | null;
+  cred_high_pct: number | null;
+  adjusted_rank: number | null;
+  rank_low: number | null;
+  rank_high: number | null;
+  revenue_per_session: number | null;
+  revenue_per_session_rank: number | null;
+}
+
+export interface CampaignHierarchyChannel {
+  channel: string;
+  campaigns: number | null;
+  adjusted_pct: number;
+  cred_low_pct: number | null;
+  cred_high_pct: number | null;
+}
+
+export interface CampaignHierarchy {
+  method: string | null;
+  /** Between-campaign SD of the true rate within a channel, in points. */
+  tau_pp: number;
+  /** True when the fit sits at zero: campaigns of one channel cannot be told apart. */
+  tau_at_zero: boolean;
+  tau_ci_pp: [number, number] | null;
+  channels: CampaignHierarchyChannel[];
 }
 
 export interface CampaignFunnel {
@@ -128,6 +172,7 @@ export interface CampaignsLensOverlay {
   n_significant: number | null;
   rows: CampaignLensRow[];
   funnel: CampaignFunnel | null;
+  hierarchy: CampaignHierarchy | null;
 }
 
 export interface AovQuarterRow {
@@ -253,13 +298,25 @@ export function parseTrendOverlay(raw: unknown): TrendLensOverlay | null {
       const magnitude = asFiniteNumber(item.magnitude);
       const p_value = asFiniteNumber(item.p_value);
       const device = asString(item.device);
+      const kind =
+        item.kind === 'related_event' || item.kind === 'changepoint'
+          ? item.kind
+          : null;
       if (
         metric !== null &&
         date !== null &&
         magnitude !== null &&
         p_value !== null
       ) {
-        changepoints.push({ metric, device, date, magnitude, p_value });
+        changepoints.push({
+          metric,
+          device,
+          date,
+          magnitude,
+          p_value,
+          kind,
+          label: asString(item.label),
+        });
       }
     }
   }
@@ -327,7 +384,16 @@ export function parseChannelOverlay(raw: unknown): ChannelLensOverlay | null {
       rate_effect_pp !== null &&
       mix_effect_pp !== null
     ) {
-      kitagawa = { total_change_pp, rate_effect_pp, mix_effect_pp };
+      kitagawa = {
+        total_change_pp,
+        rate_effect_pp,
+        mix_effect_pp,
+        total_change_ci_pp: asNumberPair(raw.kitagawa.total_change_ci_pp),
+        rate_effect_ci_pp: asNumberPair(raw.kitagawa.rate_effect_ci_pp),
+        mix_effect_ci_pp: asNumberPair(raw.kitagawa.mix_effect_ci_pp),
+        q2_rate_pct: asFiniteNumber(raw.kitagawa.q2_rate_pct),
+        q3_rate_pct: asFiniteNumber(raw.kitagawa.q3_rate_pct),
+      };
     }
   }
 
@@ -345,13 +411,24 @@ export function parseChannelOverlay(raw: unknown): ChannelLensOverlay | null {
           q3_ci_pct: asNumberPair(item.q3_ci_pct),
           rate_effect_pp: asFiniteNumber(item.rate_effect_pp),
           mix_effect_pp: asFiniteNumber(item.mix_effect_pp),
+          change_pp: asFiniteNumber(item.change_pp),
+          change_ci_pp: asNumberPair(item.change_ci_pp),
         });
       }
     }
   }
 
   if (!simpson_detected && !kitagawa && channels.length === 0) return null;
-  return { simpson_detected, kitagawa, channels };
+  return {
+    simpson_detected,
+    kitagawa,
+    channels,
+    channels_up: asFiniteNumber(raw.channels_up),
+    channels_down: asFiniteNumber(raw.channels_down),
+    sign_test_p: asFiniteNumber(raw.sign_test_p),
+    cmh_p: asFiniteNumber(raw.cmh_p),
+    resamples: asFiniteNumber(raw.resamples),
+  };
 }
 
 export function parseCampaignsData(raw: unknown): CampaignsChartData {
@@ -438,6 +515,14 @@ export function parseCampaignsOverlay(
           p_value,
           q_value,
           significant,
+          adjusted_pct: asFiniteNumber(item.adjusted_pct),
+          cred_low_pct: asFiniteNumber(item.cred_low_pct),
+          cred_high_pct: asFiniteNumber(item.cred_high_pct),
+          adjusted_rank: asFiniteNumber(item.adjusted_rank),
+          rank_low: asFiniteNumber(item.rank_low),
+          rank_high: asFiniteNumber(item.rank_high),
+          revenue_per_session: asFiniteNumber(item.revenue_per_session),
+          revenue_per_session_rank: asFiniteNumber(item.revenue_per_session_rank),
         });
       }
     }
@@ -478,7 +563,45 @@ export function parseCampaignsOverlay(
   }
 
   if (rows.length === 0 && !funnel && pooled_rate_pct === null) return null;
-  return { pooled_rate_pct, prior, fdr_q, n_significant, rows, funnel };
+  return {
+    pooled_rate_pct,
+    prior,
+    fdr_q,
+    n_significant,
+    rows,
+    funnel,
+    hierarchy: parseCampaignHierarchy(raw.hierarchy),
+  };
+}
+
+function parseCampaignHierarchy(raw: unknown): CampaignHierarchy | null {
+  if (!isRecord(raw)) return null;
+  const tau_pp = asFiniteNumber(raw.tau_pp);
+  if (tau_pp === null) return null;
+  const channels: CampaignHierarchyChannel[] = [];
+  if (Array.isArray(raw.channels)) {
+    for (const item of raw.channels) {
+      if (!isRecord(item)) continue;
+      const channel = asString(item.channel);
+      const adjusted_pct = asFiniteNumber(item.adjusted_pct);
+      if (channel !== null && adjusted_pct !== null) {
+        channels.push({
+          channel,
+          campaigns: asFiniteNumber(item.campaigns),
+          adjusted_pct,
+          cred_low_pct: asFiniteNumber(item.cred_low_pct),
+          cred_high_pct: asFiniteNumber(item.cred_high_pct),
+        });
+      }
+    }
+  }
+  return {
+    method: asString(raw.method),
+    tau_pp,
+    tau_at_zero: raw.tau_at_zero === true,
+    tau_ci_pp: asNumberPair(raw.tau_ci_pp),
+    channels,
+  };
 }
 
 export function parseAovData(raw: unknown): AovChartData {
@@ -740,4 +863,28 @@ export function formatSignedPct(pct: number, decimals = 1): string {
 export function formatSignedUsd(amount: number, decimals = 2): string {
   const sign = amount > 0 ? '+' : amount < 0 ? '−' : '';
   return `${sign}$${Math.abs(amount).toFixed(decimals)}`;
+}
+
+/**
+ * 3 significant figures with a real minus sign (LANGUAGE.md §3): "−0.710 pp", "+13.9 pp".
+ * Trailing zeros stay ("+2.00 pp"); 999.5 and above keep every integer digit, never an exponent.
+ */
+export function formatSig(value: number, unit = '', signed = true): string {
+  if (!Number.isFinite(value)) return 'n/a';
+  const abs = Math.abs(value);
+  const digits =
+    abs >= 999.5
+      ? Math.round(abs).toLocaleString('en-US')
+      : abs < 1e-6
+        ? '0'
+        : abs.toPrecision(3);
+  const neg = value < 0 && digits !== '0';
+  const sign = signed ? (neg ? '−' : value > 0 && digits !== '0' ? '+' : '') : neg ? '−' : '';
+  if (!unit) return `${sign}${digits}`;
+  return unit === '%' ? `${sign}${digits}%` : `${sign}${digits} ${unit}`;
+}
+
+/** "[−1.15, +0.360] pp" style interval in 3 significant figures. */
+export function formatSigInterval(ci: [number, number], unit = 'pp'): string {
+  return `[${formatSig(ci[0])}, ${formatSig(ci[1])}]${unit ? ` ${unit}` : ''}`;
 }

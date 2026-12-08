@@ -11,6 +11,7 @@ import {
   formatSignedPct,
   formatSignedPp,
   formatSignedUsd,
+  formatSig,
   quantileSorted,
   wilsonCiPct,
   type AovChartData,
@@ -28,7 +29,8 @@ import {
   type TrendLensOverlay,
 } from '../components/lens/types';
 
-export type CampaignLensMode = 'shrinkage' | 'funnel';
+/** Funnel plot (default), adjusted conversion ranking, or revenue per session ranking. */
+export type CampaignLensMode = 'shrinkage' | 'funnel' | 'revenue';
 export type AovSegment = NonNullable<components['schemas']['ChartOptions']['segment']>;
 
 function formatOptionalInt(val: number | null): string {
@@ -85,12 +87,12 @@ function formatChangepointLabel(cp: TrendChangepoint): string {
 
   const metricName =
     cp.metric === 'checkout_latency_ms'
-      ? 'latency'
+      ? 'checkout latency'
       : cp.metric.replace(/_(ms|pct)$/i, '').replace(/_/g, ' ');
-  const devicePrefix = cp.device
-    ? `${cp.device.charAt(0).toUpperCase()}${cp.device.slice(1)} `
-    : '';
-  return `▲ ${devicePrefix}${metricName} ${sign}${unitStr} (${formatShortDate(cp.date)})`;
+  const device = cp.device ? `${cp.device} ` : '';
+  // A step in another metric is a related event: name the metric, claim nothing about this one.
+  const prefix = cp.kind === 'changepoint' ? 'Changepoint' : 'Related event';
+  return `◆ ${prefix} · ${device}${metricName} ${sign}${unitStr} (${formatShortDate(cp.date)})`;
 }
 
 function isIsoDateLike(period: string): boolean {
@@ -133,6 +135,10 @@ export function monthTicks(periods: readonly string[]): Partial<LayoutAxis> {
   return periods.length <= 8 ? { dtick: 'M1', tickformat: '%b %Y' } : {};
 }
 
+/** Two stacked panels sharing the month axis: conversion on top, sessions below (D12). */
+const TREND_CONVERSION_DOMAIN: [number, number] = [0.38, 1];
+const TREND_SESSIONS_DOMAIN: [number, number] = [0, 0.28];
+
 export function buildTrendLensChart(
   data: TrendChartData,
   overlay: TrendLensOverlay | null,
@@ -149,6 +155,7 @@ export function buildTrendLensChart(
     (overlay?.conversion_ci ?? []).map((entry) => [entry.period, entry]),
   );
 
+  // Bottom panel (y): session volume. Top panel (y2): conversion with its 95% CI ribbon.
   const traces: Data[] = [
     {
       type: 'bar',
@@ -156,26 +163,21 @@ export function buildTrendLensChart(
       x: periods,
       y: sessions,
       yaxis: 'y',
-      opacity: 0.65,
-      marker: { color: theme.colors.borderStrong },
+      marker: { color: theme.colors.raw, opacity: 0.55 },
       hovertemplate: '<b>%{x}</b><br>Sessions: %{y:,}<extra></extra>',
     },
   ];
 
-  // Add 95% CI ribbon behind the conversion line on y2.
   const ciRows = overlay?.conversion_ci ?? [];
   if (ciRows.length >= 2) {
     const ciPeriods = ciRows.map((c) => c.period);
-    const ciHigh = ciRows.map((c) => c.ci_high);
-    const ciLow = ciRows.map((c) => c.ci_low);
-
     traces.push(
       {
         type: 'scatter',
         mode: 'lines',
         name: '95% CI upper',
         x: ciPeriods,
-        y: ciHigh,
+        y: ciRows.map((c) => c.ci_high),
         yaxis: 'y2',
         line: { width: 0, color: theme.colors.transparent },
         hoverinfo: 'skip',
@@ -186,7 +188,7 @@ export function buildTrendLensChart(
         mode: 'lines',
         name: '95% CI',
         x: ciPeriods,
-        y: ciLow,
+        y: ciRows.map((c) => c.ci_low),
         yaxis: 'y2',
         fill: 'tonexty',
         fillcolor: theme.colors.ciRibbonFill,
@@ -211,13 +213,13 @@ export function buildTrendLensChart(
   traces.push({
     type: 'scatter',
     mode: 'lines+markers',
-    name: 'Conversion Rate',
+    name: 'Conversion rate',
     x: periods,
     y: conversion,
     yaxis: 'y2',
     customdata,
-    line: { color: theme.colors.chartPalette[0], width: 2.5 },
-    marker: { color: theme.colors.chartPalette[0], size: 6 },
+    line: { color: theme.colors.adjusted, width: 2.5 },
+    marker: { color: theme.colors.adjusted, size: 6 },
     hovertemplate: hasCiForPoints
       ? '<b>%{x}</b><br>Conversion: %{y:.2f}% (95% CI: %{customdata[2]})<br>Orders / Sessions: %{customdata[0]} / %{customdata[3]}<br>Revenue: %{customdata[1]}<extra></extra>'
       : '<b>%{x}</b><br>Conversion: %{y:.2f}%<br>Orders: %{customdata[0]}<br>Revenue: %{customdata[1]}<extra></extra>',
@@ -232,19 +234,25 @@ export function buildTrendLensChart(
         symmetric: false,
         array: [Math.max(0, only.ci_high - conversion[0])],
         arrayminus: [Math.max(0, conversion[0] - only.ci_low)],
-        color: theme.colors.chartPalette[0],
+        color: theme.colors.adjusted,
       },
     });
   }
 
   const shapes: Partial<Shape>[] = [];
-  const annotations: Partial<Annotation>[] = [];
+  const annotations: Partial<Annotation>[] = [
+    panelTitle('Conversion rate (%)', TREND_CONVERSION_DOMAIN[1]),
+    panelTitle('Sessions', TREND_SESSIONS_DOMAIN[1]),
+  ];
 
   for (const [idx, cp] of (overlay?.changepoints ?? []).entries()) {
     const resolved = resolveChangepointX(cp.date, periods);
     if (!resolved) continue;
     const alignRight = resolved.fracPos > 0.58;
+    const related = cp.kind !== 'changepoint';
+    const color = related ? theme.colors.neutral : theme.colors.caution;
 
+    // Spans both panels: the event is dated on the shared axis, not tied to either metric.
     shapes.push({
       type: 'line',
       xref: 'x',
@@ -252,32 +260,24 @@ export function buildTrendLensChart(
       x0: resolved.xVal,
       x1: resolved.xVal,
       y0: 0,
-      y1: 1,
-      line: {
-        color: theme.colors.critical,
-        width: 1.75,
-        dash: 'dash',
-      },
+      y1: TREND_CONVERSION_DOMAIN[1],
+      line: { color, width: 1.5, dash: 'dot' },
     });
 
     annotations.push({
       xref: 'x',
       yref: 'paper',
       x: resolved.xVal,
-      y: Math.max(0.25, 0.97 - idx * 0.16),
+      y: Math.max(0.5, 0.97 - idx * 0.14),
       yanchor: 'top',
       xanchor: alignRight ? 'right' : 'left',
       xshift: alignRight ? -6 : 6,
       showarrow: false,
-      bgcolor: theme.colors.criticalSubtle,
-      bordercolor: theme.colors.critical,
+      bgcolor: hexToRgba(theme.colors.surface, 0.94),
+      bordercolor: color,
       borderwidth: 1,
-      borderpad: 4,
-      font: {
-        family: theme.typography.fontSans,
-        size: 10,
-        color: theme.colors.critical,
-      },
+      borderpad: 3,
+      font: { family: theme.typography.fontSans, size: 10, color },
       text: formatChangepointLabel(cp),
     });
   }
@@ -294,22 +294,25 @@ export function buildTrendLensChart(
     const maxVal = arrayMax(y2Values, 20);
     const span = Math.max(1.5, maxVal - minVal);
     y2Range = [
-      Math.max(0, Number((minVal - span * 0.15).toFixed(2))),
-      Number((maxVal + span * 0.32).toFixed(2)),
+      Math.max(0, Number((minVal - span * 0.1).toFixed(2))),
+      Number((maxVal + span * 0.35).toFixed(2)),
     ];
   }
 
   const layout: Partial<Layout> = {
-    xaxis: monthTicks(periods),
+    xaxis: { ...monthTicks(periods), anchor: 'y' },
     yaxis: {
-      title: { text: 'Sessions' },
-      side: 'right',
+      domain: TREND_SESSIONS_DOMAIN,
       showgrid: false,
       rangemode: 'tozero',
+      nticks: 3,
+      tickformat: '~s',
     },
     yaxis2: {
-      title: { text: 'Conversion (%)' },
-      overlaying: 'y',
+      domain: TREND_CONVERSION_DOMAIN,
+      anchor: 'x',
+      // Stacked, not overlaid: undo the shared layout's dual-axis default.
+      overlaying: undefined,
       side: 'left',
       showgrid: true,
       griddash: 'dot',
@@ -317,7 +320,7 @@ export function buildTrendLensChart(
       rangemode: 'normal',
       ...(y2Range ? { range: y2Range } : {}),
     },
-    margin: { l: 50, r: 50, t: 30, b: 36, pad: 4 },
+    margin: { l: 50, r: 16, t: 30, b: 36, pad: 4 },
     showlegend: true,
     shapes,
     annotations,
@@ -326,11 +329,330 @@ export function buildTrendLensChart(
   return { traces, layout };
 }
 
+/** A small left-aligned title above a stacked panel (paper coordinates). */
+function panelTitle(text: string, top: number): Partial<Annotation> {
+  return {
+    xref: 'paper',
+    yref: 'paper',
+    x: 0,
+    y: top,
+    xanchor: 'left',
+    yanchor: 'bottom',
+    showarrow: false,
+    font: {
+      family: theme.typography.fontSans,
+      size: 10,
+      color: theme.colors.textMuted,
+    },
+    text,
+  };
+}
+
 /* -------------------------------------------------------------------------- */
 /* 2. Channel Statistical Lens chart builder                                  */
 /* -------------------------------------------------------------------------- */
 
+export interface ChannelLensChart {
+  traces: Data[];
+  layout: Partial<Layout>;
+  overallNote: string | null;
+  periodLabel: string;
+  /** True when the chart is the rate vs mix waterfall over the per-channel change plot. */
+  isBreakdown: boolean;
+}
+
+/**
+ * The Simpson card (stats-audit D9): a rate vs mix waterfall with bootstrap CIs on top and
+ * each channel's change with its CI against a zero line below. Falls back to per-quarter
+ * rates while the API sends no intervals for the breakdown.
+ */
 export function buildChannelLensChart(
+  data: ChannelChartData,
+  overlay: ChannelLensOverlay | null,
+): ChannelLensChart {
+  const breakdown = overlay ? buildChannelBreakdownChart(data, overlay) : null;
+  if (breakdown) return breakdown;
+  return { ...buildChannelRatesChart(data, overlay), isBreakdown: false };
+}
+
+const WATERFALL_DOMAIN: [number, number] = [0.6, 1];
+const CHANGES_DOMAIN: [number, number] = [0, 0.44];
+
+function directionColor(value: number): string {
+  return value >= 0 ? theme.colors.up : theme.colors.down;
+}
+
+function buildChannelBreakdownChart(
+  data: ChannelChartData,
+  overlay: ChannelLensOverlay,
+): ChannelLensChart | null {
+  const k = overlay.kitagawa;
+  const changes = overlay.channels.filter(
+    (c): c is ChannelLensRow & { change_pp: number; change_ci_pp: [number, number] } =>
+      c.change_pp !== null && c.change_ci_pp !== null,
+  );
+  if (
+    !k ||
+    k.q2_rate_pct === null ||
+    k.q3_rate_pct === null ||
+    !k.rate_effect_ci_pp ||
+    !k.mix_effect_ci_pp ||
+    !k.total_change_ci_pp ||
+    changes.length === 0
+  ) {
+    return null;
+  }
+  const [first, second] = [data.periods[0] ?? 'Earlier', data.periods[1] ?? 'Later'];
+  const rateLabel = "Channels' own rates";
+  const mixLabel = 'Traffic mix';
+  const categories = [first, rateLabel, mixLabel, second];
+  const afterRate = k.q2_rate_pct + k.rate_effect_pp;
+  const steps = [
+    { x: rateLabel, base: k.q2_rate_pct, value: k.rate_effect_pp, ci: k.rate_effect_ci_pp },
+    { x: mixLabel, base: afterRate, value: k.mix_effect_pp, ci: k.mix_effect_ci_pp },
+  ];
+  const ciText = (ci: [number, number]) => `${formatSig(ci[0])} to ${formatSig(ci[1])} pp`;
+
+  const traces: Data[] = [
+    {
+      type: 'bar',
+      name: 'Rate vs mix',
+      x: steps.map((st) => st.x),
+      y: steps.map((st) => st.value),
+      base: steps.map((st) => st.base),
+      width: 0.46,
+      marker: { color: steps.map((st) => directionColor(st.value)) },
+      customdata: steps.map((st) => [formatSig(st.value, 'pp'), ciText(st.ci)]),
+      hovertemplate:
+        '<b>%{x}</b><br>%{customdata[0]} (95% bootstrap CI %{customdata[1]})<extra></extra>',
+      showlegend: false,
+      xaxis: 'x',
+      yaxis: 'y',
+    },
+    {
+      // Interval whiskers at the end of each step, where the running total lands.
+      type: 'scatter',
+      mode: 'markers',
+      name: '95% CI',
+      x: steps.map((st) => st.x),
+      y: steps.map((st) => st.base + st.value),
+      marker: { size: 1, color: theme.colors.textPrimary },
+      error_y: {
+        type: 'data',
+        symmetric: false,
+        array: steps.map((st) => Math.max(0, st.ci[1] - st.value)),
+        arrayminus: steps.map((st) => Math.max(0, st.value - st.ci[0])),
+        color: theme.colors.textPrimary,
+        thickness: 1.4,
+        width: 5,
+      },
+      hoverinfo: 'skip',
+      showlegend: false,
+      xaxis: 'x',
+      yaxis: 'y',
+    },
+    {
+      type: 'scatter',
+      mode: 'text+markers',
+      name: 'Blended rate',
+      x: [first, second],
+      y: [k.q2_rate_pct, k.q3_rate_pct],
+      text: [`${k.q2_rate_pct.toFixed(2)}%`, `${k.q3_rate_pct.toFixed(2)}%`],
+      textposition: 'middle right',
+      textfont: { size: 10, color: theme.colors.textSecondary },
+      marker: {
+        symbol: 'line-ew',
+        size: 30,
+        line: { width: 3, color: theme.colors.raw },
+        color: theme.colors.raw,
+      },
+      error_y: {
+        type: 'data',
+        symmetric: false,
+        array: [0, Math.max(0, k.total_change_ci_pp[1] - k.total_change_pp)],
+        arrayminus: [0, Math.max(0, k.total_change_pp - k.total_change_ci_pp[0])],
+        color: theme.colors.raw,
+        thickness: 1.4,
+        width: 5,
+      },
+      customdata: [
+        ['', ''],
+        [formatSig(k.total_change_pp, 'pp'), ciText(k.total_change_ci_pp)],
+      ],
+      hovertemplate:
+        '<b>%{x}</b><br>Blended conversion %{y:.2f}%<br>Change %{customdata[0]} (95% CI %{customdata[1]})<extra></extra>',
+      showlegend: false,
+      xaxis: 'x',
+      yaxis: 'y',
+    },
+  ];
+
+  const levels = [
+    k.q2_rate_pct,
+    k.q3_rate_pct,
+    ...steps.flatMap((st) => [st.base + st.ci[0], st.base + st.ci[1], st.base]),
+    k.q2_rate_pct + k.total_change_ci_pp[0],
+    k.q2_rate_pct + k.total_change_ci_pp[1],
+  ];
+  const lo = arrayMin(levels, 0);
+  const hi = arrayMax(levels, 1);
+  const pad = Math.max(0.15, (hi - lo) * 0.12);
+
+  const shapes: Partial<Shape>[] = [
+    // Dotted connectors carry the running total from one step to the next.
+    ...[
+      [0, k.q2_rate_pct],
+      [1, afterRate],
+      [2, k.q3_rate_pct],
+    ].map(
+      ([i, y]): Partial<Shape> => ({
+        type: 'line',
+        xref: 'x',
+        yref: 'y',
+        x0: i + 0.24,
+        x1: i + 0.76,
+        y0: y,
+        y1: y,
+        line: { color: theme.colors.borderStrong, width: 1, dash: 'dot' },
+      }),
+    ),
+  ];
+
+  // Per-channel change dot plot: certainty by fill, direction by colour (LANGUAGE.md §5).
+  const sorted = [...changes].sort((a, b) => a.change_pp - b.change_pp);
+  const excludesZero = (c: { change_ci_pp: [number, number] }) =>
+    c.change_ci_pp[0] > 0 || c.change_ci_pp[1] < 0;
+  traces.push({
+    type: 'scatter',
+    mode: 'markers',
+    name: `${second} − ${first} (95% CI)`,
+    x: sorted.map((c) => c.change_pp),
+    y: sorted.map((c) => c.channel),
+    marker: {
+      size: 9,
+      symbol: sorted.map((c) => (excludesZero(c) ? 'circle' : 'circle-open')),
+      color: sorted.map((c) => directionColor(c.change_pp)),
+      line: { width: 2, color: sorted.map((c) => directionColor(c.change_pp)) },
+    },
+    error_x: {
+      type: 'data',
+      symmetric: false,
+      array: sorted.map((c) => Math.max(0, c.change_ci_pp[1] - c.change_pp)),
+      arrayminus: sorted.map((c) => Math.max(0, c.change_pp - c.change_ci_pp[0])),
+      color: theme.colors.textMuted,
+      thickness: 1.3,
+      width: 3,
+    },
+    customdata: sorted.map((c) => [
+      formatSig(c.change_pp, 'pp'),
+      ciText(c.change_ci_pp),
+      excludesZero(c) ? 'clear on its own' : 'not clear on its own (CI spans 0)',
+    ]),
+    hovertemplate:
+      '<b>%{y}</b><br>Change %{customdata[0]} (95% CI %{customdata[1]})<br>%{customdata[2]}<extra></extra>',
+    showlegend: false,
+    xaxis: 'x2',
+    yaxis: 'y2',
+  });
+  const xs = sorted.flatMap((c) => c.change_ci_pp);
+  const span = Math.max(Math.abs(arrayMin(xs, -1)), Math.abs(arrayMax(xs, 1)), 0.6) * 1.08;
+  shapes.push(
+    {
+      type: 'line',
+      xref: 'x2',
+      yref: 'y2 domain' as Shape['yref'],
+      x0: 0,
+      x1: 0,
+      y0: 0,
+      y1: 1,
+      line: { color: theme.colors.textSecondary, width: 1.2 },
+    },
+  );
+
+  const titleFont = {
+    family: theme.typography.fontSans,
+    size: 10,
+    color: theme.colors.textMuted,
+  };
+  const tickfont = { family: theme.typography.fontSans, size: 11, color: theme.colors.textMuted };
+  const annotations: Partial<Annotation>[] = [
+    {
+      xref: 'paper',
+      yref: 'paper',
+      x: 0,
+      y: WATERFALL_DOMAIN[1],
+      xanchor: 'left',
+      yanchor: 'bottom',
+      showarrow: false,
+      font: titleFont,
+      text: 'Rate vs mix breakdown of the blended rate (95% bootstrap CI)',
+    },
+    {
+      xref: 'paper',
+      yref: 'paper',
+      x: 0,
+      y: CHANGES_DOMAIN[1] + 0.02,
+      xanchor: 'left',
+      yanchor: 'bottom',
+      showarrow: false,
+      font: titleFont,
+      text: `Change by channel, ${second} − ${first} (pp, 95% CI; hollow = spans 0)`,
+    },
+  ];
+
+  const layout: Partial<Layout> = {
+    xaxis: {
+      domain: [0, 1],
+      anchor: 'y',
+      type: 'category',
+      categoryorder: 'array',
+      categoryarray: categories,
+      tickfont,
+    },
+    yaxis: {
+      domain: WATERFALL_DOMAIN,
+      anchor: 'x',
+      ticksuffix: '%',
+      range: [Number((lo - pad).toFixed(2)), Number((hi + pad).toFixed(2))],
+      nticks: 4,
+    },
+    xaxis2: {
+      domain: [0, 1],
+      anchor: 'y2',
+      range: [-span, span],
+      ticksuffix: ' pp',
+      zeroline: false,
+      showgrid: true,
+      gridcolor: theme.colors.gridLine,
+      griddash: 'dot',
+      tickfont,
+      automargin: true,
+    },
+    yaxis2: {
+      domain: CHANGES_DOMAIN,
+      anchor: 'x2',
+      overlaying: undefined,
+      side: 'left',
+      showgrid: false,
+      automargin: true,
+    },
+    margin: { l: 100, r: 16, t: 26, b: 30, pad: 4 },
+    showlegend: false,
+    bargap: 0.4,
+    shapes,
+    annotations,
+  };
+
+  return {
+    traces,
+    layout,
+    overallNote: null,
+    periodLabel: `${first} vs ${second}`,
+    isBreakdown: true,
+  };
+}
+
+function buildChannelRatesChart(
   data: ChannelChartData,
   overlay: ChannelLensOverlay | null,
 ): {
@@ -1045,22 +1367,221 @@ export function buildCampaignsLensChart(
   layout: Partial<Layout>;
   totalCount: number;
   hasFunnel: boolean;
+  hasAdjusted: boolean;
 } {
   const merged = mergeCampaigns(data, overlay);
   const hasFunnel = Boolean(overlay?.funnel);
-  const effectiveMode: CampaignLensMode =
-    mode === 'funnel' && hasFunnel ? 'funnel' : 'shrinkage';
+  const hasAdjusted = hasAdjustedRates(merged);
+  const effectiveMode = effectiveCampaignMode(mode, hasFunnel, hasAdjusted);
 
   const result =
     effectiveMode === 'funnel'
       ? buildFunnelChart(merged, overlay)
-      : buildShrinkageChart(merged, overlay, showAll);
+      : effectiveMode === 'revenue'
+        ? buildRevenueChart(merged, showAll)
+        : hasAdjusted
+          ? buildAdjustedChart(merged, overlay, showAll)
+          : buildShrinkageChart(merged, overlay, showAll);
 
   return {
     ...result,
     totalCount: merged.length,
     hasFunnel,
+    hasAdjusted,
   };
+}
+
+/** The mode a request can actually draw: funnel needs limits, revenue the per-session figures. */
+export function effectiveCampaignMode(
+  mode: CampaignLensMode,
+  hasFunnel: boolean,
+  hasAdjusted: boolean,
+): CampaignLensMode {
+  if (mode === 'funnel') return hasFunnel ? 'funnel' : 'shrinkage';
+  if (mode === 'revenue') return hasAdjusted ? 'revenue' : 'shrinkage';
+  return 'shrinkage';
+}
+
+type AdjustedCampaign = MergedCampaign & {
+  lens: CampaignLensRow & {
+    adjusted_pct: number;
+    cred_low_pct: number;
+    cred_high_pct: number;
+    adjusted_rank: number;
+    rank_low: number;
+    rank_high: number;
+  };
+};
+
+function isAdjusted(m: MergedCampaign): m is AdjustedCampaign {
+  const l = m.lens;
+  return Boolean(
+    l &&
+      l.adjusted_pct !== null &&
+      l.cred_low_pct !== null &&
+      l.cred_high_pct !== null &&
+      l.adjusted_rank !== null &&
+      l.rank_low !== null &&
+      l.rank_high !== null,
+  );
+}
+
+export function hasAdjustedRates(merged: MergedCampaign[]): boolean {
+  return merged.length > 0 && merged.every(isAdjusted);
+}
+
+/** "rank 1–6", or "rank 3" when the interval is a single rank. */
+export function formatRankInterval(low: number, high: number): string {
+  return low === high ? `rank ${low}` : `rank ${low}–${high}`;
+}
+
+/**
+ * Campaigns sorted by the within-channel adjusted rate, each with its credible interval and
+ * rank interval, beside the raw rate (stats-audit D10).
+ */
+function buildAdjustedChart(
+  merged: MergedCampaign[],
+  overlay: CampaignsLensOverlay | null,
+  showAll: boolean,
+): { traces: Data[]; layout: Partial<Layout> } {
+  const ranked = merged
+    .filter(isAdjusted)
+    .sort((a, b) => a.lens.adjusted_rank - b.lens.adjusted_rank);
+  const visible = showAll ? ranked : ranked.slice(0, 10);
+  const labels = visible.map(
+    ({ row, lens }) =>
+      `${row.campaign_name} (${formatRankInterval(lens.rank_low, lens.rank_high)})`,
+  );
+  const customdata = visible.map(({ row, lens }) => [
+    row.channel,
+    `${lens.cred_low_pct.toFixed(1)}%–${lens.cred_high_pct.toFixed(1)}%`,
+    formatRankInterval(lens.rank_low, lens.rank_high),
+    row.sessions.toLocaleString(),
+    `${row.conversion_pct.toFixed(1)}%`,
+    `${lens.ci_low.toFixed(1)}%–${lens.ci_high.toFixed(1)}%`,
+    lens.revenue_per_session !== null ? `$${lens.revenue_per_session.toFixed(2)}` : 'n/a',
+  ]);
+
+  const traces: Data[] = [
+    {
+      type: 'scatter',
+      mode: 'markers',
+      name: 'Raw rate',
+      y: labels,
+      x: visible.map(({ row }) => row.conversion_pct),
+      customdata,
+      marker: {
+        symbol: 'circle-open',
+        size: 8,
+        color: theme.colors.raw,
+        line: { width: 1.6, color: theme.colors.raw },
+      },
+      hovertemplate:
+        '<b>%{y}</b> (%{customdata[0]})<br>Raw %{customdata[4]} (95% CI %{customdata[5]}) on %{customdata[3]} sessions<extra></extra>',
+    },
+    {
+      type: 'scatter',
+      mode: 'markers',
+      name: 'Small-sample adjusted (95% credible interval)',
+      y: labels,
+      x: visible.map(({ lens }) => lens.adjusted_pct),
+      customdata,
+      marker: { symbol: 'diamond', size: 9, color: theme.colors.adjusted },
+      error_x: {
+        type: 'data',
+        symmetric: false,
+        array: visible.map(({ lens }) => Math.max(0, lens.cred_high_pct - lens.adjusted_pct)),
+        arrayminus: visible.map(({ lens }) => Math.max(0, lens.adjusted_pct - lens.cred_low_pct)),
+        color: theme.colors.adjusted,
+        thickness: 1.5,
+        width: 3,
+      },
+      hovertemplate:
+        '<b>%{y}</b> (%{customdata[0]})<br>Small-sample adjusted %{x:.1f}% (95% credible interval %{customdata[1]})<br>%{customdata[2]} of ' +
+        `${ranked.length}` +
+        ' · revenue per session %{customdata[6]}<extra></extra>',
+    },
+  ];
+
+  const shapes: Partial<Shape>[] = [];
+  const pooled = overlay?.pooled_rate_pct ?? null;
+  if (pooled !== null) {
+    shapes.push({
+      type: 'line',
+      xref: 'x',
+      yref: 'paper',
+      x0: pooled,
+      x1: pooled,
+      y0: 0,
+      y1: 1,
+      line: { color: theme.colors.borderStrong, width: 1.2, dash: 'dot' },
+    });
+  }
+  const xs = visible.flatMap(({ row, lens }) => [
+    row.conversion_pct,
+    lens.cred_low_pct,
+    lens.cred_high_pct,
+  ]);
+  const layout: Partial<Layout> = {
+    xaxis: {
+      title: { text: 'Conversion (%)' },
+      ticksuffix: '%',
+      range: [
+        Math.max(0, Math.floor(arrayMin(xs, 0) - 1)),
+        Math.ceil(arrayMax(xs, 20) + 1),
+      ],
+      showgrid: true,
+      griddash: 'dot',
+    },
+    yaxis: { autorange: 'reversed', showgrid: false, automargin: true },
+    margin: { l: 190, r: 18, t: 30, b: 38, pad: 4 },
+    showlegend: true,
+    shapes,
+  };
+  return { traces, layout };
+}
+
+/** Campaigns ranked by revenue per session, a second view of "best" (stats-audit D10). */
+function buildRevenueChart(
+  merged: MergedCampaign[],
+  showAll: boolean,
+): { traces: Data[]; layout: Partial<Layout> } {
+  const ranked = merged
+    .filter((m) => m.lens?.revenue_per_session != null)
+    .sort((a, b) => b.lens!.revenue_per_session! - a.lens!.revenue_per_session!);
+  const visible = showAll ? ranked : ranked.slice(0, 10);
+  // Raw, not adjusted for sample size: the session count sits beside every rank.
+  const labels = visible.map(
+    ({ row, lens }) =>
+      `${row.campaign_name} (#${lens!.revenue_per_session_rank ?? '?'}, ${row.sessions.toLocaleString()} sessions)`,
+  );
+  const traces: Data[] = [
+    {
+      type: 'bar',
+      orientation: 'h',
+      name: 'Revenue per session',
+      y: labels,
+      x: visible.map(({ lens }) => lens!.revenue_per_session!),
+      customdata: visible.map(({ row, lens }) => [
+        row.channel,
+        row.sessions.toLocaleString(),
+        formatOptionalUsd(row.revenue),
+        lens?.adjusted_rank != null && lens.rank_low != null && lens.rank_high != null
+          ? `${formatRankInterval(lens.rank_low, lens.rank_high)} by adjusted conversion`
+          : 'n/a',
+      ]),
+      marker: { color: hexToRgba(theme.colors.raw, 0.55), line: { color: theme.colors.raw, width: 1 } },
+      hovertemplate:
+        '<b>%{y}</b> (%{customdata[0]})<br>$%{x:.2f} per session (%{customdata[2]} on %{customdata[1]} sessions; raw, not adjusted for sample size)<br>%{customdata[3]}<extra></extra>',
+    },
+  ];
+  const layout: Partial<Layout> = {
+    xaxis: { title: { text: 'Revenue per session (USD)' }, tickprefix: '$', showgrid: true, griddash: 'dot' },
+    yaxis: { autorange: 'reversed', showgrid: false, automargin: true },
+    margin: { l: 236, r: 18, t: 30, b: 38, pad: 4 },
+    showlegend: false,
+  };
+  return { traces, layout };
 }
 
 /* -------------------------------------------------------------------------- */

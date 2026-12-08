@@ -1,9 +1,17 @@
 import {
+  formatRankInterval,
+  hasAdjustedRates,
   mergeCampaigns,
   type CampaignLensMode,
 } from '../../charts/lensBuilders';
 import { Term } from '../explain';
-import type { CampaignsChartData, CampaignsLensOverlay } from './types';
+import { formatSig, type CampaignsChartData, type CampaignsLensOverlay } from './types';
+
+const MODES: { id: CampaignLensMode; label: string; testId: string; needs: 'funnel' | 'adjusted' | null }[] = [
+  { id: 'funnel', label: 'Funnel Plot', testId: 'campaigns-view-funnel', needs: 'funnel' },
+  { id: 'shrinkage', label: 'Adjusted ranking', testId: 'campaigns-view-adjusted', needs: null },
+  { id: 'revenue', label: 'Revenue / session', testId: 'campaigns-view-revenue', needs: 'adjusted' },
+];
 
 export function CampaignsLensBanner({
   data,
@@ -13,6 +21,7 @@ export function CampaignsLensBanner({
 }: {
   data: CampaignsChartData;
   overlay: CampaignsLensOverlay | null;
+  /** The mode being drawn (already resolved against what the data supports). */
   mode: CampaignLensMode;
   onModeChange: (mode: CampaignLensMode) => void;
 }) {
@@ -20,25 +29,19 @@ export function CampaignsLensBanner({
 
   const total = data.rows.length || overlay.rows.length;
   const nSig = overlay.n_significant;
-  const fdrQ = overlay.fdr_q;
-  const hasFunnel = Boolean(overlay.funnel);
   const merged = mergeCampaigns(data, overlay);
-
-  const biggestDrop = [...merged]
-    .filter((m) => m.lens && m.lens.shrunk_rank > m.lens.raw_rank)
-    .sort(
-      (a, b) =>
-        b.lens!.shrunk_rank -
-        b.lens!.raw_rank -
-        (a.lens!.shrunk_rank - a.lens!.raw_rank),
-    )[0];
-
-  const isAnySig = nSig !== null && nSig > 0;
+  const available = {
+    funnel: Boolean(overlay.funnel),
+    adjusted: hasAdjustedRates(merged),
+  };
+  const hierarchy = overlay.hierarchy;
+  const rawLeader = merged[0];
+  const leaderLens = rawLeader?.lens ?? null;
 
   return (
     <div
       data-lens-banner="campaigns"
-      className="space-y-2 rounded-md border border-border bg-surface-subtle px-3 py-2 text-[11px]"
+      className="space-y-1.5 rounded-md border border-border bg-surface-subtle px-3 py-2 text-[11px]"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div
@@ -46,79 +49,81 @@ export function CampaignsLensBanner({
           aria-label="Campaign statistical view"
           className="inline-flex rounded-sm border border-border bg-surface-muted p-0.5 text-[11px]"
         >
-          <button
-            type="button"
-            aria-pressed={mode === 'shrinkage' || !hasFunnel}
-            onClick={() => onModeChange('shrinkage')}
-            className={`rounded-sm px-2 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-              mode === 'shrinkage' || !hasFunnel
-                ? 'bg-surface text-ink shadow-card'
-                : 'text-ink-secondary hover:text-ink'
-            }`}
-          >
-            Small-sample adjusted
-          </button>
-          <button
-            data-testid="campaigns-view-funnel"
-            type="button"
-            disabled={!hasFunnel}
-            aria-pressed={mode === 'funnel' && hasFunnel}
-            onClick={() => onModeChange('funnel')}
-            className={`rounded-sm px-2 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 ${
-              mode === 'funnel' && hasFunnel
-                ? 'bg-surface text-ink shadow-card'
-                : 'text-ink-secondary hover:text-ink'
-            }`}
-          >
-            Funnel Plot
-          </button>
+          {MODES.map((m) => {
+            const disabled = m.needs !== null && !available[m.needs];
+            const active = mode === m.id && !disabled;
+            return (
+              <button
+                key={m.id}
+                data-testid={m.testId}
+                type="button"
+                disabled={disabled}
+                aria-pressed={active}
+                onClick={() => onModeChange(m.id)}
+                className={`rounded-sm px-2 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 ${
+                  active ? 'bg-surface text-ink shadow-card' : 'text-ink-secondary hover:text-ink'
+                }`}
+              >
+                {m.label}
+              </button>
+            );
+          })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {nSig !== null && (
-            <span
-              data-fdr-indicator="true"
-              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 tabular-nums font-medium ${
-                isAnySig
-                  ? 'border-signal/30 bg-signal-subtle text-signal'
-                  : 'border-border-strong bg-noise-subtle text-noise'
-              }`}
-            >
-              <span aria-hidden="true" className="text-[9px]">
-                {isAnySig ? '●' : '○'}
-              </span>
-              <span>
-                {nSig} / {total} significant
-              </span>
-              {fdrQ !== null && (
-                <span className="font-mono text-[10px] opacity-80">
-                  · <Term id="bh_fdr">BH FDR</Term> q &lt; {fdrQ}
-                </span>
-              )}
-            </span>
-          )}
-        </div>
+        {nSig !== null && (
+          <span data-fdr-indicator="true" className="tabular-nums text-ink-secondary">
+            {nSig} / {total} significant
+            {overlay.fdr_q !== null && (
+              <>
+                {' '}
+                after the <Term id="bh_fdr">multiple-comparisons adjustment</Term>
+              </>
+            )}
+          </span>
+        )}
       </div>
 
-      {biggestDrop && biggestDrop.lens && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-1.5 text-[11px] text-ink-secondary">
-          <span>
-            Largest{' '}
-            <Term id="eb_shrinkage">small-sample adjustment</Term>:{' '}
-            <strong className="text-ink">{biggestDrop.row.campaign_name}</strong>{' '}
+      {hierarchy && (
+        <p data-testid="campaigns-hierarchy" className="leading-relaxed text-ink-secondary">
+          <Term id="eb_shrinkage">Small-sample adjusted rates</Term> pull each campaign toward
+          its own channel. Spread between campaigns of the same channel:{' '}
+          <strong className="tabular-nums text-ink">{formatSig(hierarchy.tau_pp, 'pp', false)}</strong>
+          {hierarchy.tau_ci_pp && (
             <span className="tabular-nums">
-              {biggestDrop.row.conversion_pct.toFixed(1)}% →{' '}
-              {biggestDrop.lens.shrunk_pct.toFixed(1)}% (rank #
-              {biggestDrop.lens.raw_rank} → #{biggestDrop.lens.shrunk_rank}, n ={' '}
-              {biggestDrop.row.sessions.toLocaleString()})
-            </span>
-          </span>
-          {overlay.pooled_rate_pct !== null && (
-            <span className="tabular-nums font-mono text-[10px] text-ink-muted">
-              Pooled {overlay.pooled_rate_pct.toFixed(2)}%
+              {' '}
+              (95% CI {formatSig(hierarchy.tau_ci_pp[0], '', false)}–
+              {formatSig(hierarchy.tau_ci_pp[1], 'pp', false)})
             </span>
           )}
-        </div>
+          {hierarchy.tau_at_zero || (hierarchy.tau_ci_pp && hierarchy.tau_ci_pp[0] === 0)
+            ? ', so the data cannot tell campaigns of one channel apart; their adjusted rates sit near the channel’s rate.'
+            : '.'}
+        </p>
+      )}
+
+      {mode === 'revenue' && available.adjusted && (
+        <p data-testid="campaigns-revenue-note" className="text-ink-secondary">
+          Revenue per session is a raw figure, not adjusted for sample size: a campaign with few
+          sessions can top it by chance. Session counts sit beside each rank.
+        </p>
+      )}
+
+      {rawLeader && leaderLens && (
+        <p className="border-t border-border/70 pt-1.5 text-ink-secondary">
+          Raw leader <strong className="text-ink">{rawLeader.row.campaign_name}</strong>{' '}
+          <span className="tabular-nums">
+            {rawLeader.row.conversion_pct.toFixed(1)}% on{' '}
+            {rawLeader.row.sessions.toLocaleString()} sessions
+            {leaderLens.adjusted_pct !== null &&
+            leaderLens.rank_low !== null &&
+            leaderLens.rank_high !== null
+              ? ` → adjusted ${leaderLens.adjusted_pct.toFixed(1)}%, ${formatRankInterval(
+                  leaderLens.rank_low,
+                  leaderLens.rank_high,
+                )} of ${total}`
+              : ` → adjusted ${leaderLens.shrunk_pct.toFixed(1)}%, rank ${leaderLens.shrunk_rank}`}
+          </span>
+        </p>
       )}
     </div>
   );
