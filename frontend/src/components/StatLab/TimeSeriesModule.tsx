@@ -63,14 +63,19 @@ function isLatencyStatistic(value: unknown): value is LatencyStatistic {
 function formatCusumP(
   fallbackP: number | null | undefined,
   cusumP: TimeseriesResponse['cusum_p'],
+  nested = false,
 ): string {
   if (cusumP) {
     if (cusumP.floor_hit) {
       const floor = 1 / (cusumP.resamples + 1);
       const floorText = floor >= 0.001 ? floor.toFixed(3) : floor.toFixed(4);
-      return `p < ${floorText} (${cusumP.resamples} resamples)`;
+      return nested
+        ? `p < ${floorText}, ${cusumP.resamples} resamples`
+        : `p < ${floorText} (${cusumP.resamples} resamples)`;
     }
-    return `p = ${formatPValue(cusumP.value)} (${cusumP.resamples} resamples)`;
+    return nested
+      ? `p = ${formatPValue(cusumP.value)}, ${cusumP.resamples} resamples`
+      : `p = ${formatPValue(cusumP.value)} (${cusumP.resamples} resamples)`;
   }
   return `p = ${formatPValue(fallbackP)}`;
 }
@@ -258,7 +263,14 @@ export function TimeSeriesModule({
     ) ?? false;
   const isFewBlocks =
     failedBlocksAssumption || (approxBlocks !== null && approxBlocks < 8);
-  const periodUnitLabel = runFreq === 'W' ? 'weeks' : 'days';
+  const periodUnitLabel =
+    runFreq === 'W'
+      ? blockLength === 1
+        ? 'week'
+        : 'weeks'
+      : blockLength === 1
+        ? 'day'
+        : 'days';
 
   const stlPanels = useMemo(() => {
     if (!response || response.stl.length === 0) return null;
@@ -811,7 +823,7 @@ export function TimeSeriesModule({
                     <span className="font-mono font-semibold">{cp.date}</span>
                     <span>{formatMetricValue(cp.magnitude, unit, true)}</span>
                     <span className="opacity-85">
-                      ({formatCusumP(cp.p_value, idx === 0 ? response.cusum_p : null)})
+                      ({formatCusumP(cp.p_value, idx === 0 ? response.cusum_p : null, true)})
                     </span>
                   </span>
                 ))
