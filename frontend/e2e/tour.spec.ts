@@ -111,7 +111,7 @@ test('?tour=1 walks the five blindspots and the summary', async ({ page }) => {
     const plot = page.getByTestId('regression-forest-plot');
     await expect(plot.locator('.js-plotly-plot')).toBeVisible();
     await expectHighlighted(page, plot.getByRole('heading'), plot);
-    const promo = page.getByRole('row', { name: /^promo/ }).first();
+    const promo = page.getByRole('row', { name: /^Promo \(SAVE20\)/ }).first();
     await expect(promo).toContainText('+6.466');
     await expect(promo).toContainText('-41.413');
     await expect(bar(page)).toContainText('+$6.47 net margin per order');
