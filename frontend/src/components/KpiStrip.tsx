@@ -158,19 +158,25 @@ function KpiDetails({ kpi, verdict }: { kpi: Kpi; verdict: Verdict }) {
     rows.push(['Per day', `${fmtFull(kpi.per_day_previous)} → ${fmtFull(kpi.per_day_value)}`]);
   }
   return (
-    <details className="group text-[11px] text-ink-muted" data-testid={`kpi-details-${kpi.id}`}>
+    // A popover below the summary, so opening one tile does not stretch the whole row.
+    <details
+      className="group relative text-[11px] text-ink-muted"
+      data-testid={`kpi-details-${kpi.id}`}
+    >
       <summary className="cursor-pointer select-none font-medium text-ink-secondary hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
         Statistical details
       </summary>
-      <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 tabular-nums">
-        {rows.map(([name, value]) => (
-          <div key={name} className="contents">
-            <dt className="text-ink-muted">{name}</dt>
-            <dd className="text-right text-ink-secondary">{value}</dd>
-          </div>
-        ))}
-      </dl>
-      <p className="mt-1.5 leading-snug">{verdict.method}</p>
+      <div className="absolute -left-4 -right-4 top-full z-20 mt-1.5 rounded-md border border-border bg-surface p-3 shadow-card">
+        <dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 tabular-nums">
+          {rows.map(([name, value]) => (
+            <div key={name} className="contents">
+              <dt className="text-ink-muted">{name}</dt>
+              <dd className="text-right text-ink-secondary">{value}</dd>
+            </div>
+          ))}
+        </dl>
+        <p className="mt-1.5 leading-snug">{verdict.method}</p>
+      </div>
     </details>
   );
 }
@@ -195,8 +201,13 @@ function LensFooter({ kpi, verdict }: { kpi: Kpi; verdict: Verdict }) {
           <Term id="interval_change_vs_level" className="font-medium text-ink-muted">
             {Math.round(verdict.ci_level * 100)}% CI of the change
           </Term>{' '}
-          [{fmtVerdictValue(verdict.ci_low ?? 0, verdict.unit)},{' '}
-          {fmtVerdictValue(verdict.ci_high ?? 0, verdict.unit)}]{perDay ? ' per day' : ''}
+          <span className="whitespace-nowrap">
+            [{fmtVerdictValue(verdict.ci_low ?? 0, verdict.unit)},
+          </span>{' '}
+          <span className="whitespace-nowrap">
+            {fmtVerdictValue(verdict.ci_high ?? 0, verdict.unit)}]
+          </span>
+          {perDay ? ' per day' : ''}
         </div>
       ) : (
         <div className="text-[11px] leading-snug text-ink-muted">{verdict.method}</div>

@@ -75,6 +75,25 @@ function bridgeSummary(data: BridgeData, months: [string, string]): string | nul
   );
 }
 
+/** Axis ticks in the card's money format ("−$5k", minus first), at a 1-2-2.5-5 step. */
+function moneyTicks(points: number[]): { tickvals: number[]; ticktext: string[] } {
+  const lo = Math.min(0, ...points);
+  const hi = Math.max(0, ...points);
+  const raw = (hi - lo) / 4 || 1;
+  const magnitude = 10 ** Math.floor(Math.log10(raw));
+  const step = ([1, 2, 2.5, 5, 10].find((m) => m * magnitude >= raw) ?? 10) * magnitude;
+  const tickvals: number[] = [];
+  for (let v = Math.floor(lo / step) * step; v <= hi + step / 2; v += step) {
+    tickvals.push(Math.abs(v) < step / 1e6 ? 0 : v);
+  }
+  const label = (v: number) => {
+    const abs = Math.abs(v);
+    const body = abs >= 1e3 ? `${Number((abs / 1e3).toFixed(1))}k` : `${Number(abs.toFixed(0))}`;
+    return `${v < 0 ? '−' : ''}$${body}`;
+  };
+  return { tickvals, ticktext: tickvals.map(label) };
+}
+
 function buildWaterfall(
   data: BridgeData,
   overlay: BridgeOverlay | null,
@@ -119,6 +138,12 @@ function buildWaterfall(
   } as unknown as Data;
 
   const traces: Data[] = [waterfall];
+  // Every height the chart draws: running totals, the net change and the whisker ends.
+  const extent: number[] = [data.total_usd ?? 0];
+  data.steps.reduce((sum, step) => {
+    extent.push(sum + step.effect_usd);
+    return sum + step.effect_usd;
+  }, 0);
   if (overlay) {
     // Each step's interval sits on the end of its bar: where the running total would land.
     const byId = new Map<string, StepInterval>(overlay.steps.map((s) => [s.id, s]));
@@ -132,8 +157,12 @@ function buildWaterfall(
       running += step.effect_usd;
       const interval = byId.get(step.id);
       if (!interval || interval.ci_low_usd == null || interval.ci_high_usd == null) return;
-      x.push(index + 0.3); // beside the bar's right edge, clear of its label
+      x.push(index + 0.24); // inside the bar's right half, clear of its centred label
       y.push(running);
+      extent.push(
+        running - step.effect_usd + interval.ci_low_usd,
+        running - step.effect_usd + interval.ci_high_usd,
+      );
       plus.push(interval.ci_high_usd - step.effect_usd);
       minus.push(step.effect_usd - interval.ci_low_usd);
       tips.push(
@@ -176,8 +205,8 @@ function buildWaterfall(
     },
     yaxis: {
       title: { text: `Change from ${months[0]} ($)` },
-      tickprefix: '$',
-      tickformat: '~s',
+      ...moneyTicks(extent),
+      tickmode: 'array',
       zeroline: true,
       zerolinecolor: theme.colors.textMuted,
     },
