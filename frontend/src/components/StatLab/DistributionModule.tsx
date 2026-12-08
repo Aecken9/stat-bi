@@ -499,13 +499,14 @@ export function DistributionModule({
     ];
 
     const layout: Partial<Layout> = {
-      margin: { l: 58, r: 18, t: 24, b: 44 },
+      margin: { l: 64, r: 18, t: 24, b: 44 },
       xaxis: { title: { text: 'Theoretical Normal Quantiles (z)' } },
       yaxis: {
         title: {
           text: isLog
             ? `ln(Sample)${unitLabel ? ` [ln(${unitLabel})]` : ''}`
             : `Sample Quantiles${unitSuffix}`,
+          standoff: 10,
         },
       },
     };

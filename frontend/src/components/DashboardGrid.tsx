@@ -1198,7 +1198,6 @@ export function DashboardGrid({
               onSegmentChange={setAovSegment}
               summaries={aovQuarterSummaries}
               baselineMeans={aovBaselineMeans}
-              comparisonWindow={activeAovSlot.data?.comparison_window}
               evidenceLevel={activeAovSlot.data?.evidence_level}
             />
           }

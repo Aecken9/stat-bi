@@ -33,7 +33,6 @@ export function AovLensBanner({
   onSegmentChange,
   summaries,
   baselineMeans,
-  comparisonWindow,
   evidenceLevel,
 }: {
   data: AovChartData;
@@ -43,7 +42,6 @@ export function AovLensBanner({
   onSegmentChange: (next: AovSegment) => void;
   summaries: QuarterComputedSummary[];
   baselineMeans?: Record<string, number>;
-  comparisonWindow?: string | null;
   evidenceLevel?: EvidenceLevel | null;
 }) {
   if (!overlay) return null;
@@ -200,9 +198,9 @@ export function AovLensBanner({
             return (
               <div
                 key={s.period}
-                className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-sm border border-border/80 bg-surface px-2.5 py-1.5 tabular-nums"
+                className="flex items-start justify-between gap-2 rounded-sm border border-border/80 bg-surface px-2.5 py-1.5 tabular-nums"
               >
-                <div>
+                <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="font-semibold text-ink">{s.period}</span>
                     {displayedSkew !== null && (
@@ -238,7 +236,7 @@ export function AovLensBanner({
                   </div>
                 </div>
 
-                <div className="text-right">
+                <div className="shrink-0 text-right">
                   <div className="text-xs font-semibold text-ink">
                     {showRetailComparison ? (
                       <>
@@ -269,7 +267,6 @@ export function AovLensBanner({
 
       <p className="text-[10px] text-ink-muted">
         The mean is what adds up to revenue; the median is the typical order.
-        {comparisonWindow ? ` · ${comparisonWindow}` : ''}
       </p>
     </div>
   );
