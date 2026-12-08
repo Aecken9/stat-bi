@@ -951,7 +951,7 @@ threshold defaults, any generator change).
   - Mocks: `mocks/statlab-regression.json` now has the pin 7 fields; `mocks/w5/statlab-regression.json` is the `exclude_segment` example.
   - Screenshots: `docs/img/w5-l-lab-driver-{before,after}-{1440,1024}.png`.
 - Verified:
-  - Backend: `uv run python -m pytest -q` gives 857 passed; `uv run ruff check .` gives "All checks passed!".
+  - Backend: `uv run python -m pytest -q` gives 895 passed (after rebasing on L-KPI); `uv run ruff check .` gives "All checks passed!".
   - Frontend: `npm run lint` clean; `npm run build` and `VITE_USE_MOCKS=1 npm run build` built; `npm run test:e2e` gives 15 passed (lane ports 8013/5183 via an uncommitted override).
   - stats-verifier: 1 BLOCKER (clustered SEs bypassed the leverage-1 guard) fixed, along with its SHOULDs. cross-reviewer: no blockers, both SHOULDs addressed. ui-qa at 1440/1024: no blockers, 5 SHOULDs fixed.
 - Measured (seeded NovaCart, default filters, controls tenure + tier):
