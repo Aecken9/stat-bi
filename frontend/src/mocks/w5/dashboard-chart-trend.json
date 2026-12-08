@@ -1,16 +1,5 @@
 {
   "lens_overlay": {
-    "changepoints": [
-      {
-        "metric": "checkout_latency_ms",
-        "device": "mobile",
-        "date": "2026-08-12",
-        "magnitude": 170.45,
-        "p_value": 0.001,
-        "kind": "related_event",
-        "label": "related event (mobile checkout latency)"
-      }
-    ],
     "expected_range": [
       {
         "period": "2026-06",
@@ -49,7 +38,5 @@
         "high": 13.8806
       }
     ]
-  },
-  "comparison_window": "Dec 2025 – Nov 2026 · monthly",
-  "evidence_level": "descriptive"
+  }
 }
