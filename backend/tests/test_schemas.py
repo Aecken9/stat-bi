@@ -56,7 +56,7 @@ ENDPOINTS: dict[str, tuple[Any, str, str, dict[str, Any] | None]] = {
             f"/api/dashboard/chart/{chart}",
             DASHBOARD,
         )
-        for chart in ("trend", "channel", "campaigns", "aov")
+        for chart in ("trend", "channel", "campaigns", "aov", "revenue_bridge")
     },
     "dashboard-blindspots": (
         s.BlindspotsResponse,
@@ -365,7 +365,9 @@ def test_kpis_match_the_trend_fixture():
     for kpi in kpis.values():
         relative = 100 * (kpi["value"] / kpi["previous"] - 1)
         assert kpi["delta_pct"] == pytest.approx(relative, abs=0.01)
-        assert kpi["lens"]["ci_low"] <= kpi["value"] <= kpi["lens"]["ci_high"]
+        # Wave 5 pin 2: one interval, on the change (no level interval on a census total).
+        verdict = kpi["verdict"]
+        assert verdict["ci_low"] <= verdict["estimate"] <= verdict["ci_high"]
 
 
 # --- Planted traps (docs/contracts/DATA_SPEC.md) --------------------------------------------
@@ -386,8 +388,9 @@ def test_t1_phantom_crisis():
     kpi = next(k for k in load("dashboard-kpis")["kpis"] if k["id"] == "conversion")
     assert kpi["unit"] == "pct"
     assert kpi["value"] == pytest.approx(100 * rate[1], abs=0.001)
-    assert kpi["lens"]["badge"] == "noise"
-    assert kpi["lens"]["p_value"] == pytest.approx(p_value, abs=1e-4)
+    # Wave 5 pin 2: inconclusive, not "Noise"; clustering by customer can only raise the p.
+    assert kpi["verdict"]["state"] == "inconclusive"
+    assert kpi["verdict"]["p_value"] == pytest.approx(p_value, abs=5e-3)
     result = load("statlab-hypothesis")["result"]
     assert [g["successes"] for g in result["groups"]] == k.tolist()
     assert [g["n"] for g in result["groups"]] == n.tolist()
@@ -669,7 +672,9 @@ def test_w5_example_parses_with_its_model(name):
 
 @pytest.mark.parametrize("name", W5_EXAMPLES)
 def test_w5_example_changes_its_fixture(name):
-    if name != BRIDGE:
+    # A patch its lane has applied to the main fixture is left empty (Wave 5 pin 0).
+    patch = json.loads((W5_DIR / f"{name}.json").read_text(encoding="utf-8"))
+    if name != BRIDGE and patch != {}:
         assert w5(name) != load(name)
 
 
@@ -835,13 +840,16 @@ def test_w5_example_sql_traces_bind_their_placeholders():
             assert entry["sql"].count("?") == len(entry["params"]), (name, entry["label"])
 
 
-def test_revenue_bridge_stub_answers_with_the_pinned_shape(api_client):
-    # Stub until L-KPI: the pinned shape, nothing computed, no overlay (API.md Wave 5 pin 3).
+def test_revenue_bridge_answers_with_the_pinned_models(api_client):
+    # L-KPI serves real numbers (Wave 5 pin 3); test_api_kpis.py checks them.
     response = api_client.post("/api/dashboard/chart/revenue_bridge", json=DASHBOARD)
     assert response.status_code == 200, response.text
     body = s.ChartResponse.model_validate(response.json())
-    assert isinstance(body.data, s.RevenueBridgeData)
-    assert body.data.steps == [] and body.lens_overlay is None
+    TypeAdapter(s.RevenueBridgeData).validate_python(response.json()["data"], strict=True)
+    TypeAdapter(s.RevenueBridgeOverlay).validate_python(
+        response.json()["lens_overlay"], strict=True
+    )
+    assert isinstance(body.data, s.RevenueBridgeData) and body.data.steps
     # The request's options reach the builder (Wave 5 pins 3 and 8).
     options = DASHBOARD | {"options": {"target": "net_profit"}}
     response = api_client.post("/api/dashboard/chart/revenue_bridge", json=options)

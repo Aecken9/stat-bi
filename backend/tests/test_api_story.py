@@ -53,11 +53,13 @@ def test_t1_the_november_conversion_drop_is_noise(api_client, spots):
     assert kpi["previous"] == pytest.approx(100 * 600 / 4620)
     assert kpi["value"] == pytest.approx(100 * 550 / 4480)
     assert kpi["delta_pct"] == pytest.approx(-5.469, abs=0.001)
-    assert kpi["lens"]["badge"] == "noise"
-    assert kpi["lens"]["p_value"] == pytest.approx(0.3080, abs=1e-4)
+    # Wave 5 pin 2 (L-KPI): a verdict, not a "Noise" badge. The tile clusters sessions by
+    # customer, so its p is a little above the blindspot's unclustered score test.
+    assert kpi["verdict"]["state"] == "inconclusive"
+    assert kpi["verdict"]["p_value"] == pytest.approx(0.3126, abs=1e-4)
 
     spot = spots["phantom_crisis"]
-    assert spot["evidence"]["p_value"] == pytest.approx(kpi["lens"]["p_value"])
+    assert spot["evidence"]["p_value"] == pytest.approx(0.3080, abs=1e-4)
     assert spot["evidence"]["z"] == pytest.approx(-1.019, abs=0.001)
     preset_response = run_preset(api_client, spot)
     result = preset_response["result"]

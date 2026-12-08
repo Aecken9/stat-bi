@@ -1,0 +1,127 @@
+{
+  "chart_id": "revenue_bridge",
+  "data": {
+    "target": "revenue",
+    "previous_total": 63546.1,
+    "current_total": 57095.02,
+    "total_usd": -6451.08,
+    "total_pct": -10.1518,
+    "total_log_change": -0.107049,
+    "steps": [
+      {
+        "id": "calendar_days",
+        "label": "Calendar days",
+        "previous": 31.0,
+        "current": 30.0,
+        "unit": "count",
+        "log_change": -0.03279,
+        "effect_pct": -3.2258,
+        "effect_usd": -1976.01
+      },
+      {
+        "id": "traffic_per_day",
+        "label": "Traffic per day",
+        "previous": 149.0323,
+        "current": 149.3333,
+        "unit": "count",
+        "log_change": 0.002018,
+        "effect_pct": 0.202,
+        "effect_usd": 121.62
+      },
+      {
+        "id": "conversion",
+        "label": "Conversion",
+        "previous": 12.2294,
+        "current": 11.5402,
+        "unit": "pct",
+        "log_change": -0.058011,
+        "effect_pct": -5.6361,
+        "effect_usd": -3495.93
+      },
+      {
+        "id": "aov",
+        "label": "Average order value",
+        "previous": 112.471,
+        "current": 110.4352,
+        "unit": "usd",
+        "log_change": -0.018266,
+        "effect_pct": -1.81,
+        "effect_usd": -1100.76
+      }
+    ]
+  },
+  "lens_overlay": {
+    "method": "Day bootstrap: days resampled with replacement within each month, keeping each day's sessions, orders and revenue together; percentile intervals. Days are treated as independent. Seed 20261203",
+    "resamples": 2000,
+    "ci_level": 0.95,
+    "steps": [
+      {
+        "id": "calendar_days",
+        "ci_low_usd": null,
+        "ci_high_usd": null,
+        "ci_low_pct": null,
+        "ci_high_pct": null
+      },
+      {
+        "id": "traffic_per_day",
+        "ci_low_usd": -2409.43,
+        "ci_high_usd": 2652.67,
+        "ci_low_pct": -3.9193,
+        "ci_high_pct": 4.5001
+      },
+      {
+        "id": "conversion",
+        "ci_low_usd": -10245.39,
+        "ci_high_usd": 3253.53,
+        "ci_low_pct": -15.6345,
+        "ci_high_pct": 5.5473
+      },
+      {
+        "id": "aov",
+        "ci_low_usd": -4957.59,
+        "ci_high_usd": 2756.08,
+        "ci_low_pct": -7.8973,
+        "ci_high_pct": 4.6796
+      }
+    ]
+  },
+  "sql": [
+    {
+      "label": "Filter options",
+      "sql": "SELECT\n    COALESCE(list(DISTINCT channel ORDER BY channel), []) AS channels,\n    COALESCE(list(DISTINCT region ORDER BY region), []) AS regions,\n    COALESCE(list(DISTINCT device ORDER BY device), []) AS devices,\n    COALESCE(list(DISTINCT tier ORDER BY tier) FILTER (WHERE tier IS NOT NULL), []) AS tiers,\n    MIN(date) AS date_min,\n    MAX(date) AS date_max\nFROM vw_sessions",
+      "params": []
+    },
+    {
+      "label": "Daily sessions, orders, revenue and net profit",
+      "sql": "SELECT\n    date,\n    CAST(COUNT(session_id) AS DOUBLE) AS sessions,\n    CAST(COUNT(order_id) AS DOUBLE) AS orders,\n    COALESCE(SUM(CAST(gross_revenue AS DOUBLE)), 0.0) AS revenue,\n    COALESCE(SUM(CAST(net_margin AS DOUBLE)), 0.0) AS net_margin\nFROM vw_sessions\nWHERE date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)\nGROUP BY date\nORDER BY date",
+      "params": [
+        "2026-10-01",
+        "2026-11-30"
+      ]
+    },
+    {
+      "label": "Order values and wholesale flag by month",
+      "sql": "SELECT\n    strftime(month, '%Y-%m') AS period,\n    CAST(gross_revenue AS DOUBLE) AS gross_revenue,\n    COALESCE(is_wholesale, FALSE) AS is_wholesale\nFROM vw_sessions\nWHERE order_id IS NOT NULL AND date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)\nORDER BY month, order_id",
+      "params": [
+        "2026-10-01",
+        "2026-11-30"
+      ]
+    }
+  ],
+  "comparison_window": "Nov 2026 vs Oct 2026",
+  "verdict": {
+    "state": "inconclusive",
+    "estimate": -7.1569,
+    "ci_low": -21.3569,
+    "ci_high": 7.9431,
+    "ci_level": 0.95,
+    "unit": "pct",
+    "threshold": 5.0,
+    "p_value": 0.3639,
+    "tost_p": 0.6135,
+    "method": "Welch t-test on daily values (total ÷ calendar days), delta-method interval on the percent change, 31 vs 30 days. Day-of-week adjusted (OLS with weekday effects): −7.98% [−22.22%, +6.25%], p = 0.2843",
+    "basis": "per_day",
+    "relative_pct": -7.1569
+  },
+  "evidence_level": "descriptive"
+}

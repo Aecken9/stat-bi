@@ -12,6 +12,7 @@ parameters filled in, the query string dropped, and `/` replaced by `-`. Each fi
 
 `health`, `datasets`, `datasets-upload`, `dashboard-filter-options`, `dashboard-kpis`,
 `dashboard-chart-trend`, `dashboard-chart-channel`, `dashboard-chart-campaigns`, `dashboard-chart-aov`,
+`dashboard-chart-revenue_bridge` (CCR #16, 2026-12-08),
 `dashboard-blindspots`, `statlab-hypothesis`, `statlab-regression`, `statlab-timeseries`,
 `statlab-distribution`, `datasets-upload_7f3a9c-overview`, `statlab-options-novacart`,
 `statlab-options-upload_7f3a9c`

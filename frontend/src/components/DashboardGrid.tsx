@@ -15,6 +15,7 @@ import {
   type CampaignLensMode,
 } from '../charts/lensBuilders';
 import { EmptyPanel, ErrorPanel } from './PanelMessage';
+import { RevenueBridgeCard } from './RevenueBridgeCard';
 import { Term } from './explain';
 import type { Notice } from '../state/coverage';
 import { countActiveFilters, useDashboardStore } from '../state/lens';
@@ -970,6 +971,11 @@ export function DashboardGrid({
             'Traditional BI charts · Inspect underlying DuckDB SQL on any card'
           )}
         </span>
+      </div>
+
+      {/* Revenue bridge (L-KPI, API.md Wave 5 pin 3): sits right under the KPI strip. */}
+      <div data-slot="revenue-bridge">
+        <RevenueBridgeCard onInspectSql={onInspectSql} onRetry={onRetry} />
       </div>
 
       <div className="grid grid-cols-1 gap-grid-gap xl:grid-cols-2">
