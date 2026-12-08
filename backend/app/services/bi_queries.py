@@ -1312,6 +1312,64 @@ ORDER BY {order_col}
     return _run_query(conn, f"Regression frame: {outcome} ({family})", sql, params)
 
 
+# Per-customer regression (L-LAB-DRIVER, API.md Wave 5 pin 7 `outcome_basis: per_customer`).
+REGRESSION_CUSTOMER_FEATURES: tuple[str, ...] = (
+    "promo",
+    "tenure_days",
+    "tier",
+    "region",
+    "is_wholesale",
+)
+_CUSTOMER_OUTCOME_SQL: dict[str, str] = {
+    "net_margin": "CAST(COALESCE(SUM(CAST(net_margin AS DOUBLE)), 0) AS DOUBLE) AS net_margin",
+    "gross_revenue": (
+        "CAST(COALESCE(SUM(CAST(gross_revenue AS DOUBLE)), 0) AS DOUBLE) AS gross_revenue"
+    ),
+}
+
+
+def get_customer_outcome_frame(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any = None,
+    *,
+    outcome: str,
+) -> QueryResult:
+    """Return one row per identified customer with a session in the filtered window.
+
+    The outcome is the customer's total over their orders in those sessions, **zero** for a
+    customer who did not buy, so the model is not limited to buyers.
+
+    Frame columns: ``customer_id`` (int), ``<outcome>`` (float, USD: ``net_margin`` or
+    ``gross_revenue``), ``promo`` (bool, at least one SAVE20 order), ``promo_gross`` (float, USD,
+    gross revenue of the SAVE20 orders), ``orders`` (int), ``tenure_days`` (int), ``tier``,
+    ``region`` (str) and ``is_wholesale`` (bool).
+    """
+    if outcome not in _CUSTOMER_OUTCOME_SQL:
+        raise ValueError(
+            f"outcome_basis 'per_customer' supports {', '.join(_CUSTOMER_OUTCOME_SQL)}, "
+            f"not {outcome!r}"
+        )
+    where_sql, params = build_filter_clause(filters, extra_conditions=["customer_id IS NOT NULL"])
+    sql = f"""
+SELECT
+    customer_id,
+    {_CUSTOMER_OUTCOME_SQL[outcome]},
+    COALESCE(BOOL_OR(promo_code = 'SAVE20'), FALSE) AS promo,
+    CAST(COALESCE(SUM(CASE WHEN promo_code = 'SAVE20' THEN gross_revenue END), 0) AS DOUBLE)
+        AS promo_gross,
+    COUNT(order_id) AS orders,
+    MIN(tenure_days) AS tenure_days,
+    MIN(tier) AS tier,
+    MIN(region) AS region,
+    BOOL_OR(is_wholesale) AS is_wholesale
+FROM vw_sessions
+{where_sql}
+GROUP BY customer_id
+ORDER BY customer_id
+"""
+    return _run_query(conn, f"Regression frame: {outcome} per customer", sql, params)
+
+
 def get_distribution_frame(
     conn: duckdb.DuckDBPyConnection,
     filters: Any = None,
