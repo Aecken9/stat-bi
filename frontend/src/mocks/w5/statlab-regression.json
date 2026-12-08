@@ -1,15 +1,51 @@
 {
-  "interpretation": {
-    "evidence_level": "adjusted_association"
+  "adjusted": [
+    {
+      "term": "Intercept",
+      "estimate": 40.5365,
+      "ci_low": 38.1621,
+      "ci_high": 42.9109,
+      "p_value": 2.954e-229
+    },
+    {
+      "term": "tier[Plus]",
+      "estimate": 8.8966,
+      "ci_low": 5.3706,
+      "ci_high": 12.4226,
+      "p_value": 7.735e-07
+    },
+    {
+      "term": "tier[VIP]",
+      "estimate": 69.1568,
+      "ci_low": 64.5682,
+      "ci_high": 73.7453,
+      "p_value": 9.717e-182
+    },
+    {
+      "term": "promo",
+      "estimate": -22.07,
+      "ci_low": -25.02,
+      "ci_high": -19.11,
+      "p_value": 3.4e-48
+    },
+    {
+      "term": "tenure_days",
+      "estimate": -0.0052,
+      "ci_low": -0.0133,
+      "ci_high": 0.0028,
+      "p_value": 0.2017
+    }
+  ],
+  "fit": {
+    "r2": 0.1412,
+    "n": 7631
   },
-  "wording": "adjusted association",
-  "treatment": "promo",
+  "exclude_segment": "wholesale",
+  "plausibility_warning": null,
   "e_value": {
-    "estimate": 2.41,
-    "ci_limit": 2.21
+    "estimate": 2.18,
+    "ci_limit": 2.01
   },
-  "treatment_vif": 1.393,
-  "rows_dropped": 0,
   "standardized": [
     {
       "term": "Intercept",
@@ -34,10 +70,10 @@
     },
     {
       "term": "promo",
-      "estimate": -29.8655,
-      "ci_low": -33.7105,
-      "ci_high": -26.0205,
-      "p_value": 1.353e-51
+      "estimate": -22.07,
+      "ci_low": -25.02,
+      "ci_high": -19.11,
+      "p_value": 3.4e-48
     },
     {
       "term": "tenure_days",
@@ -47,59 +83,42 @@
       "p_value": 0.2017
     }
   ],
-  "influence": {
-    "top_rows": [
-      {
-        "row_id": 105875,
-        "cooks_d": 0.0912,
-        "leverage": 0.0031,
-        "outcome": 3311.48
-      },
-      {
-        "row_id": 104512,
-        "cooks_d": 0.0634,
-        "leverage": 0.0029,
-        "outcome": 2874.1
-      },
-      {
-        "row_id": 106230,
-        "cooks_d": 0.0411,
-        "leverage": 0.0027,
-        "outcome": 2190.66
-      }
-    ],
-    "max_cooks_d": 0.0912,
-    "threshold": 0.000524
-  },
   "sensitivity": [
     {
       "kind": "main",
-      "label": "OLS, all orders",
-      "estimate": -29.8655,
-      "ci_low": -33.7105,
-      "ci_high": -26.0205,
-      "p_value": 1.353e-51,
-      "n": 7637
-    },
-    {
-      "kind": "robust_huber",
-      "label": "Huber robust regression",
-      "estimate": -21.43,
-      "ci_low": -24.18,
-      "ci_high": -18.69,
-      "p_value": 1.2e-52,
-      "n": 7637
-    },
-    {
-      "kind": "without_wholesale",
-      "label": "OLS without wholesale",
+      "label": "OLS, retail orders (shown above)",
       "estimate": -22.07,
       "ci_low": -25.02,
       "ci_high": -19.11,
       "p_value": 3.4e-48,
       "n": 7631
+    },
+    {
+      "kind": "robust_huber",
+      "label": "Huber robust regression (downweights extreme rows)",
+      "estimate": -20.96,
+      "ci_low": -23.61,
+      "ci_high": -18.31,
+      "p_value": 2.1e-54,
+      "n": 7631
+    },
+    {
+      "kind": "per_customer",
+      "label": "Per customer, zeros included (customers who did not buy count as $0)",
+      "estimate": 41.2,
+      "ci_low": 30.5,
+      "ci_high": 51.9,
+      "p_value": 4.4e-14,
+      "n": 4472
     }
   ],
-  "plausibility_warning": "The adjusted estimate (−29.87 USD per order) exceeds the 20% code's face value (about 26 USD per order); check wholesale leverage before reading it.",
-  "control_warnings": []
+  "interpretation": {
+    "details": {
+      "statistics": {
+        "adjusted_promo": -22.07,
+        "adjusted_p_value": 3.4e-48
+      },
+      "notes": "Adjusted association, not a measured effect: it holds only the listed controls equal, not every driver of promo. Intervals and p-values use customer-clustered robust standard errors. Outcome: net margin per order, so only buyers are modelled; whether the code changes who buys is not in this number. Wholesale accounts are left out (filtered after the query)."
+    }
+  }
 }

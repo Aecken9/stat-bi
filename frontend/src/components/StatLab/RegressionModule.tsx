@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Data, Layout } from 'plotly.js';
 import { post } from '../../api/client';
-import { theme } from '../../theme';
-import { ConceptButton, Term } from '../explain';
+import { semanticColors, theme } from '../../theme';
+import { ConceptButton, EvidenceBadge, Term } from '../explain';
 import { ChartFrame } from './ChartFrame';
 import {
   formatInt,
@@ -28,6 +28,7 @@ import {
 } from './types';
 import {
   isNovaCart,
+  metricUnit,
   outcomeLabel,
   predictorLabel,
   presetRequest,
@@ -42,6 +43,54 @@ export interface RegressionModuleProps {
 }
 
 const VIF_WARN_THRESHOLD = 5;
+/** Short y-axis names for the sensitivity dot plot; the table keeps the server's labels. */
+const SENSITIVITY_SHORT: Record<string, string> = {
+  main: 'Shown model',
+  robust_huber: 'Robust (Huber)',
+  without_wholesale: 'Without wholesale',
+  per_customer: 'Per customer',
+};
+/** Treatment VIF at which the controls explain 60% of the treatment (backend TREATMENT_VIF_WARN). */
+const TREATMENT_VIF_WARN = 2.5;
+/** NovaCart columns that exist per customer (outcome_basis per_customer, API.md pin 7). */
+const CUSTOMER_FEATURES = new Set(['promo', 'tenure_days', 'tier', 'region', 'is_wholesale']);
+/** NovaCart outcomes that can be summed per customer. */
+const CUSTOMER_OUTCOMES = new Set(['net_margin', 'gross_revenue']);
+const MINUS = '−';
+
+type ControlRole = 'pre_treatment' | 'post_treatment';
+type OutcomeBasis = 'per_order' | 'per_customer';
+type SensitivityRow = NonNullable<RegressionResponse['sensitivity']>[number];
+
+interface ModelOptions {
+  roles: Record<string, ControlRole>;
+  basis: OutcomeBasis | null;
+  excludeWholesale: boolean;
+}
+
+/** About three significant figures with a real minus sign (LANGUAGE.md §3). */
+function sig3(value: number): string {
+  const magnitude = Math.abs(value);
+  const text =
+    magnitude >= 1000
+      ? new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(magnitude)
+      : magnitude >= 100
+        ? magnitude.toFixed(0)
+        : magnitude >= 10
+          ? magnitude.toFixed(1)
+          : magnitude >= 0.01 || magnitude === 0
+            ? magnitude.toFixed(2)
+            : magnitude.toPrecision(2);
+  return text;
+}
+
+/** A coefficient on a card: dollars for NovaCart money outcomes, an odds ratio for logit. */
+function formatEffect(value: number | null | undefined, family: string, usd: boolean): string {
+  if (!isFiniteNumber(value)) return 'n/a';
+  if (family === 'logit') return `OR ${sig3(Math.exp(Math.min(value, 700)))}`;
+  const sign = value < 0 ? MINUS : '+';
+  return `${sign}${usd ? '$' : ''}${sig3(value)}`;
+}
 
 function asStringList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -85,8 +134,30 @@ function formatCoef(value: number, decimals: number, signed = false): string {
 }
 
 /** What a fit was asked for, whatever order its terms were ticked in. */
-function modelKey(outcome: string, predictors: string[], controls: string[]): string {
-  return JSON.stringify([outcome, [...predictors].sort(), [...controls].sort()]);
+function modelKey(
+  outcome: string,
+  predictors: string[],
+  controls: string[],
+  options: ModelOptions,
+): string {
+  const roles = [...controls].sort().map((c) => options.roles[c] ?? 'pre_treatment');
+  return JSON.stringify([
+    outcome,
+    [...predictors].sort(),
+    [...controls].sort(),
+    roles,
+    options.basis ?? 'per_order',
+    options.excludeWholesale,
+  ]);
+}
+
+/** The model options a request carries, as the form keeps them. */
+function requestOptions(payload: RegressionRequest): ModelOptions {
+  return {
+    roles: (payload.control_roles ?? {}) as Record<string, ControlRole>,
+    basis: payload.outcome_basis ?? null,
+    excludeWholesale: payload.exclude_segment === 'wholesale',
+  };
 }
 
 function residualCaption(family: string, breuschPaganP: number | null | undefined): string {
@@ -111,6 +182,10 @@ export function RegressionModule({
   const [predictors, setPredictors] = useState<string[]>(initialForm.predictors);
   const [controls, setControls] = useState<string[]>(initialForm.controls);
   const [includeIntercept, setIncludeIntercept] = useState<boolean>(false);
+  const [controlRoles, setControlRoles] = useState<Record<string, ControlRole>>({});
+  const [outcomeBasis, setOutcomeBasis] = useState<OutcomeBasis>('per_order');
+  const [excludeWholesale, setExcludeWholesale] = useState<boolean>(false);
+  const [standardized, setStandardized] = useState<boolean>(false);
 
   const [response, setResponse] = useState<RegressionResponse | null>(null);
   const [runFamily, setRunFamily] = useState<'ols' | 'logit'>('ols');
@@ -124,6 +199,17 @@ export function RegressionModule({
   const activeOutcomeMeta = outcomeOptions.find((o) => o.name === outcome) ?? null;
   const family: 'ols' | 'logit' = activeOutcomeMeta?.family ?? 'ols';
   const activeGrain = activeOutcomeMeta?.grain ?? 'row';
+  const novaCart = isNovaCart(dataset);
+  // Per-customer outcomes and the wholesale switch exist for NovaCart's order outcomes only.
+  const basisAvailable = novaCart && family === 'ols' && CUSTOMER_OUTCOMES.has(outcome);
+  const wholesaleAvailable = novaCart && activeGrain === 'order';
+  const basis: OutcomeBasis | null = basisAvailable ? outcomeBasis : null;
+  const perCustomer = basis === 'per_customer';
+  const formOptions: ModelOptions = {
+    roles: controlRoles,
+    basis,
+    excludeWholesale: wholesaleAvailable && excludeWholesale,
+  };
   const featureOptions = useMemo(
     () => options.regression.predictors.filter((feat) => feat.name !== outcome),
     [options, outcome],
@@ -146,7 +232,14 @@ export function RegressionModule({
         if (controller.signal.aborted) return;
         setResponse(res);
         setRunFamily(payload.family);
-        setRunModel(modelKey(payload.outcome, payload.predictors, payload.controls ?? []));
+        setRunModel(
+          modelKey(
+            payload.outcome,
+            payload.predictors,
+            payload.controls ?? [],
+            requestOptions(payload),
+          ),
+        );
         setLoading(false);
       })
       .catch((err: unknown) => {
@@ -171,6 +264,10 @@ export function RegressionModule({
     if (typeof p.outcome === 'string') setOutcome(p.outcome);
     setPredictors(asStringList(p.predictors));
     setControls(asStringList(p.controls));
+    const sent = requestOptions(presetRequest<RegressionRequest>(preset));
+    setControlRoles(sent.roles);
+    setOutcomeBasis(sent.basis ?? 'per_order');
+    setExcludeWholesale(sent.excludeWholesale);
 
     const controller = executeRun(presetRequest<RegressionRequest>(preset));
     return () => {
@@ -213,6 +310,19 @@ export function RegressionModule({
     });
   };
 
+  const handleBasisChange = (next: OutcomeBasis) => {
+    setOutcomeBasis(next);
+    if (next === 'per_customer') {
+      // Session columns (channel, device) have no single value per customer.
+      setPredictors((prev) => prev.filter((name) => CUSTOMER_FEATURES.has(name)));
+      setControls((prev) => prev.filter((name) => CUSTOMER_FEATURES.has(name)));
+    }
+  };
+
+  const setRole = (control: string, role: ControlRole) => {
+    setControlRoles((prev) => ({ ...prev, [control]: role }));
+  };
+
   const handleSubmit = () => {
     if (predictors.length === 0) {
       setError({
@@ -221,23 +331,162 @@ export function RegressionModule({
       });
       return;
     }
+    const roles = Object.fromEntries(
+      controls.map((name) => [name, controlRoles[name] ?? 'pre_treatment']),
+    );
     executeRun({
       filters,
       outcome,
       predictors,
       controls,
       family,
+      ...(controls.length > 0 ? { control_roles: roles } : {}),
+      ...(basis ? { outcome_basis: basis } : {}),
+      ...(formOptions.excludeWholesale ? { exclude_segment: 'wholesale' as const } : {}),
     });
   };
 
   const charts = (response?.charts ?? {}) as RegressionChartsPayload;
+  const hasStandardized = Boolean(
+    response?.standardized &&
+      response.standardized.some((c, i) => c.estimate !== response.adjusted[i]?.estimate),
+  );
+  const showStandardized = standardized && hasStandardized;
+  const ranOutcome = runModel ? ((JSON.parse(runModel) as unknown[])[0] as string) : outcome;
+  const usd = metricUnit(dataset, ranOutcome) === 'usd';
+  const treatmentTerm = response?.treatment ?? response?.adjusted[1]?.term ?? null;
+  const treatmentCoef = useMemo(
+    () => response?.adjusted.find((c) => c.term === treatmentTerm) ?? null,
+    [response, treatmentTerm],
+  );
+  const sensitivityRows: SensitivityRow[] = useMemo(
+    () => response?.sensitivity ?? [],
+    [response],
+  );
+
+  const sensitivityPlot = useMemo(() => {
+    if (sensitivityRows.length < 2) return null;
+    const rows = sensitivityRows.slice().reverse(); // main on top
+    const colorOf = (kind: string) =>
+      kind === 'main' ? theme.colors.adjusted : theme.colors.raw;
+    const data: Data[] = [
+      {
+        type: 'scatter',
+        mode: 'markers',
+        x: rows.map((r) => r.estimate),
+        y: rows.map((_, i) => i),
+        marker: {
+          size: 10,
+          color: rows.map((r) => colorOf(r.kind)),
+          symbol: rows.map((r) => (r.kind === 'main' ? 'diamond' : 'circle')),
+        },
+        error_x: {
+          type: 'data',
+          symmetric: false,
+          array: rows.map((r) => (isFiniteNumber(r.ci_high) ? r.ci_high - r.estimate : 0)),
+          arrayminus: rows.map((r) => (isFiniteNumber(r.ci_low) ? r.estimate - r.ci_low : 0)),
+          color: theme.colors.textMuted,
+          thickness: 1.75,
+          width: 4,
+        },
+        customdata: rows.map((r) => [
+          r.label,
+          formatInterval(r.ci_low, r.ci_high, (v) => v.toFixed(2)),
+          formatInt(r.n),
+        ]),
+        hovertemplate:
+          '<b>%{customdata[0]}</b><br>Estimate: %{x:.2f}<br>95% CI: %{customdata[1]}<br>n = %{customdata[2]}<extra></extra>',
+      },
+    ];
+    const layout: Partial<Layout> = {
+      showlegend: false,
+      margin: { l: 150, r: 20, t: 12, b: 44 },
+      xaxis: {
+        title: { text: usd ? 'Treatment estimate (USD, 95% CI)' : 'Treatment estimate (95% CI)' },
+        zeroline: false,
+      },
+      yaxis: {
+        tickmode: 'array',
+        tickvals: rows.map((_, i) => i),
+        ticktext: rows.map((r) => SENSITIVITY_SHORT[r.kind] ?? r.kind),
+        zeroline: false,
+        range: [-0.6, rows.length - 0.4],
+      },
+      shapes: [
+        {
+          type: 'line',
+          x0: 0,
+          x1: 0,
+          y0: -0.6,
+          y1: rows.length - 0.4,
+          line: { color: theme.colors.textMuted, width: 1.25, dash: 'dash' },
+        },
+      ],
+    };
+    return { data, layout, heightPx: Math.max(190, rows.length * 44 + 70) };
+  }, [sensitivityRows, usd]);
+
+  const influencePlot = useMemo(() => {
+    const influence = response?.influence;
+    if (!influence || influence.top_rows.length === 0) return null;
+    const rows = influence.top_rows;
+    const flagged = (d: number) => d > influence.threshold;
+    const data: Data[] = [
+      {
+        type: 'bar',
+        x: rows.map((r) => `#${r.row_id}`),
+        y: rows.map((r) => r.cooks_d),
+        marker: {
+          color: rows.map((r) => (flagged(r.cooks_d) ? theme.colors.caution : theme.colors.raw)),
+        },
+        customdata: rows.map((r) => [
+          isFiniteNumber(r.outcome) ? r.outcome.toFixed(2) : 'n/a',
+          isFiniteNumber(r.leverage) ? r.leverage.toFixed(4) : 'n/a',
+        ]),
+        hovertemplate:
+          "<b>Row %{x}</b><br>Cook's distance: %{y:.4f}<br>Outcome: %{customdata[0]}<br>Leverage: %{customdata[1]}<extra></extra>",
+      },
+    ];
+    const layout: Partial<Layout> = {
+      showlegend: false,
+      margin: { l: 56, r: 16, t: 12, b: 56 },
+      xaxis: { title: { text: 'Row (largest first)' }, type: 'category' },
+      yaxis: { title: { text: "Cook's distance" }, type: 'log' },
+      shapes: [
+        {
+          type: 'line',
+          xref: 'paper',
+          x0: 0,
+          x1: 1,
+          y0: influence.threshold,
+          y1: influence.threshold,
+          line: { color: theme.colors.textMuted, width: 1.25, dash: 'dash' },
+        },
+      ],
+      annotations: [
+        {
+          xref: 'paper',
+          x: 1,
+          y: Math.log10(influence.threshold),
+          yanchor: 'bottom',
+          xanchor: 'right',
+          text: `flag line 4/n = ${influence.threshold.toPrecision(2)}`,
+          showarrow: false,
+          font: { size: 10, color: theme.colors.textMuted },
+        },
+      ],
+    };
+    return { data, layout };
+  }, [response]);
 
   const { mergedTerms, signReversals } = useMemo(() => {
     if (!response) return { mergedTerms: [], signReversals: [] as string[] };
     const naiveMap = new Map<string, Coef>();
     for (const c of response.naive) naiveMap.set(c.term, c);
     const adjMap = new Map<string, Coef>();
-    for (const c of response.adjusted) adjMap.set(c.term, c);
+    const adjustedCoefs =
+      showStandardized && response.standardized ? response.standardized : response.adjusted;
+    for (const c of adjustedCoefs) adjMap.set(c.term, c);
 
     const orderedTerms = Array.from(
       new Set([
@@ -265,7 +514,7 @@ export function RegressionModule({
       mergedTerms: rows,
       signReversals: rows.filter((r) => r.reversed).map((r) => r.term),
     };
-  }, [response]);
+  }, [response, showStandardized]);
 
   const highVifs = useMemo(
     () => (response?.vif ?? []).filter((v) => v.vif >= VIF_WARN_THRESHOLD),
@@ -596,7 +845,9 @@ export function RegressionModule({
                 </div>
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {featureOptions.map((feat) => {
-                    const disabled = !feat.grains.includes(activeGrain);
+                    const disabled =
+                      !feat.grains.includes(activeGrain) ||
+                      (perCustomer && !CUSTOMER_FEATURES.has(feat.name));
                     const selected = predictors.includes(feat.name);
                     return (
                       <button
@@ -634,7 +885,9 @@ export function RegressionModule({
                 </div>
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {featureOptions.map((feat) => {
-                    const disabled = !feat.grains.includes(activeGrain);
+                    const disabled =
+                      !feat.grains.includes(activeGrain) ||
+                      (perCustomer && !CUSTOMER_FEATURES.has(feat.name));
                     const selected = controls.includes(feat.name);
                     return (
                       <button
@@ -657,13 +910,78 @@ export function RegressionModule({
                 </div>
               </div>
             </div>
+
+            {controls.length > 0 && (
+              <fieldset
+                data-testid="regression-control-roles"
+                className="rounded-md border border-border bg-surface-subtle px-3 py-2.5"
+              >
+                <legend className="px-1 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                  When was each control measured?
+                </legend>
+                <p className="text-xs text-ink-muted">
+                  Hold equal only what was fixed before the treatment. A control the treatment can
+                  move (a <Term id="mediator">mediator</Term>) or that both sides move (a{' '}
+                  <Term id="collider">collider</Term>) biases the estimate.
+                </p>
+                <div className="mt-2 flex flex-wrap gap-x-5 gap-y-2">
+                  {controls.map((name) => (
+                    <label key={name} className="inline-flex items-center gap-2 text-xs text-ink">
+                      <span className="font-medium">{predictorLabel(dataset, name)}</span>
+                      <select
+                        data-testid={`regression-role-${name}`}
+                        value={controlRoles[name] ?? 'pre_treatment'}
+                        onChange={(e) => setRole(name, e.target.value as ControlRole)}
+                        className="rounded-md border border-border bg-surface px-2 py-1 text-xs text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      >
+                        <option value="pre_treatment">Before treatment</option>
+                        <option value="post_treatment">After treatment</option>
+                      </select>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            )}
+
+            {(basisAvailable || wholesaleAvailable) && (
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs">
+                {basisAvailable && (
+                  <label className="inline-flex items-center gap-2 text-ink">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                      Outcome per
+                    </span>
+                    <select
+                      data-testid="regression-outcome-basis"
+                      value={outcomeBasis}
+                      onChange={(e) => handleBasisChange(e.target.value as OutcomeBasis)}
+                      className="rounded-md border border-border bg-surface-subtle px-2 py-1 text-xs text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    >
+                      <option value="per_order">Order (buyers only)</option>
+                      <option value="per_customer">Customer (non-buyers count as $0)</option>
+                    </select>
+                  </label>
+                )}
+                {wholesaleAvailable && (
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-ink-secondary">
+                    <input
+                      type="checkbox"
+                      data-testid="regression-exclude-wholesale"
+                      checked={excludeWholesale}
+                      onChange={(e) => setExcludeWholesale(e.target.checked)}
+                      className="rounded border-border-strong text-accent focus:ring-accent"
+                    />
+                    Leave out wholesale accounts
+                  </label>
+                )}
+              </div>
+            )}
           </>
         )}
       </form>
 
       {error && <ModuleErrorBanner error={error} onRetry={handleSubmit} />}
 
-      {response && !loading && runModel !== modelKey(outcome, predictors, controls) && (
+      {response && !loading && runModel !== modelKey(outcome, predictors, controls, formOptions) && (
         <p
           role="status"
           data-testid="regression-stale"
@@ -692,6 +1010,88 @@ export function RegressionModule({
 
       {response && (
         <div className="space-y-4">
+          {/* What this model can and cannot say (D16), with the driver vs confounder concept */}
+          <div
+            data-testid="regression-evidence"
+            className="flex flex-wrap items-start gap-3 rounded-lg border px-4 py-3 text-xs text-ink"
+            style={{
+              background: semanticColors.adjusted.bg,
+              borderColor: semanticColors.adjusted.border,
+            }}
+          >
+            <EvidenceBadge
+              level={response.interpretation.evidence_level ?? 'adjusted_association'}
+            />
+            <p className="min-w-0 flex-1">
+              This is an <Term id="adjusted_association">adjusted association</Term>: what is left
+              of the {treatmentTerm ?? 'driver'} gap once the controls are held equal. A{' '}
+              <Term id="confounder">confounder</Term> you did not include can still explain it, so
+              it is not the effect of {treatmentTerm ?? 'the driver'}. A randomized holdout
+              settles it.
+            </p>
+            <ConceptButton id="driver_vs_confounder" label="Explain drivers vs. confounders" />
+          </div>
+
+          {response.plausibility_warning && (
+            <div
+              role="alert"
+              data-testid="regression-plausibility"
+              className="rounded-lg border px-4 py-3 text-xs text-ink"
+              style={{
+                background: semanticColors.caution.bg,
+                borderColor: semanticColors.caution.border,
+              }}
+            >
+              <span className="font-semibold" style={{ color: semanticColors.caution.fg }}>
+                ▲ Implausible size:{' '}
+              </span>
+              {response.plausibility_warning}
+            </div>
+          )}
+
+          {(response.control_warnings ?? []).length > 0 && (
+            <div
+              role="alert"
+              data-testid="regression-control-warnings"
+              className="space-y-1 rounded-lg border px-4 py-3 text-xs text-ink"
+              style={{
+                background: semanticColors.caution.bg,
+                borderColor: semanticColors.caution.border,
+              }}
+            >
+              {(response.control_warnings ?? []).map((w) => (
+                <p key={w.control}>
+                  <span className="font-semibold" style={{ color: semanticColors.caution.fg }}>
+                    ▲ Control measured after the treatment ({predictorLabel(dataset, w.control)}):{' '}
+                  </span>
+                  {w.message}
+                </p>
+              ))}
+            </div>
+          )}
+
+          {isFiniteNumber(response.treatment_vif) &&
+            response.treatment_vif >= TREATMENT_VIF_WARN && (
+              <div
+                role="alert"
+                data-testid="regression-overlap-warning"
+                className="rounded-lg border px-4 py-3 text-xs text-ink"
+                style={{
+                  background: semanticColors.caution.bg,
+                  borderColor: semanticColors.caution.border,
+                }}
+              >
+                <span className="font-semibold" style={{ color: semanticColors.caution.fg }}>
+                  ▲ Overlap warning (<Term id="vif">VIF</Term>{' '}
+                  {formatNum(response.treatment_vif, 2)}):{' '}
+                </span>
+                the controls explain{' '}
+                {Math.max(0, 100 * (1 - 1 / response.treatment_vif)).toFixed(0)}% of{' '}
+                {treatmentTerm ?? 'the treatment'}, so the adjusted estimate rests on the few rows
+                where they disagree.
+              </div>
+            )}
+
           {highVifs.length > 0 && (
             <div
               role="alert"
@@ -725,74 +1125,183 @@ export function RegressionModule({
             onInspectSql={onInspectSql}
           />
 
-          {/* Fit Summary Strip */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
+          {/* Treatment summary: the adjusted association and how far to trust it */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <div
+              data-testid="regression-treatment-card"
+              className="rounded-lg border border-border bg-surface p-4 shadow-card"
+            >
               <div className="text-[11px] font-medium text-ink-muted">
-                {runFamily === 'logit' ? (
-                  <>
-                    Model Fit (<Term id="roc_auc">ROC AUC</Term>)
-                  </>
-                ) : (
-                  <>
-                    Model Fit (<Term id="r_squared">R²</Term>)
-                  </>
-                )}
+                <Term id="adjusted_association">Adjusted association</Term>
+                {treatmentTerm ? ` · ${treatmentTerm}` : ''}
               </div>
-              <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
-                {runFamily === 'logit'
-                  ? formatNum(response.fit.auc, 3)
-                  : isFiniteNumber(response.fit.r2)
-                    ? `${(response.fit.r2 * 100).toFixed(1)}% (${response.fit.r2.toFixed(3)})`
-                    : formatNum(response.fit.auc, 3)}
+              <div
+                className="mt-1 tabular-nums text-xl font-semibold"
+                style={{ color: theme.colors.adjusted }}
+              >
+                {formatEffect(treatmentCoef?.estimate, runFamily, usd)}
               </div>
               <div className="mt-1 text-xs text-ink-secondary">
-                {runFamily === 'logit'
-                  ? 'Discrimination on controlled model'
-                  : 'Variance explained by adjusted model'}
+                <Term id="confidence_interval">95% CI</Term>{' '}
+                {treatmentCoef
+                  ? formatInterval(treatmentCoef.ci_low, treatmentCoef.ci_high, (v) =>
+                      formatEffect(v, runFamily, usd),
+                    )
+                  : 'n/a'}
+                {response.clustered_by ? ' · errors clustered by customer' : ''}
+              </div>
+            </div>
+
+            <div
+              data-testid="regression-evalue-card"
+              className="rounded-lg border border-border bg-surface p-4 shadow-card"
+            >
+              <div
+                className="text-[11px] font-medium text-ink-muted"
+                title="E-value (VanderWeele & Ding 2017): the risk ratio a hidden confounder would need with both the treatment and the outcome to explain the association away."
+              >
+                Hidden-confounder strength needed (E-value)
+              </div>
+              <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
+                {response.e_value ? sig3(response.e_value.estimate) : 'n/a'}
+              </div>
+              <div className="mt-1 text-xs text-ink-secondary">
+                {response.e_value
+                  ? response.e_value.ci_limit === 1
+                    ? 'The interval already includes no association.'
+                    : `${sig3(response.e_value.ci_limit ?? 1)} to pull the interval to zero. Larger is sturdier.`
+                  : 'Not available for this model.'}
               </div>
             </div>
 
             <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
               <div className="text-[11px] font-medium text-ink-muted">
-                Observations (n)
+                Treatment overlap (<Term id="vif">VIF</Term>)
               </div>
+              <div className="mt-1 flex items-center gap-2">
+                <span className="tabular-nums text-xl font-semibold text-ink">
+                  {formatNum(response.treatment_vif, 2)}
+                </span>
+                {isFiniteNumber(response.treatment_vif) && (
+                  <span
+                    className="inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[11px] font-semibold"
+                    style={
+                      response.treatment_vif >= TREATMENT_VIF_WARN
+                        ? {
+                            color: semanticColors.caution.fg,
+                            background: semanticColors.caution.bg,
+                            borderColor: semanticColors.caution.border,
+                          }
+                        : undefined
+                    }
+                  >
+                    {response.treatment_vif >= TREATMENT_VIF_WARN ? '▲ Thin overlap' : '✓ Good overlap'}
+                  </span>
+                )}
+              </div>
+              <div className="mt-1 text-xs text-ink-secondary">
+                {isFiniteNumber(response.treatment_vif)
+                  ? `Controls explain ${Math.max(0, 100 * (1 - 1 / response.treatment_vif)).toFixed(0)}% of the treatment.`
+                  : 'n/a'}
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
+              <div className="text-[11px] font-medium text-ink-muted">Observations (n)</div>
               <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
                 {formatInt(response.fit.n)}
               </div>
               <div className="mt-1 text-xs text-ink-secondary">
-                Complete cases in modeling frame
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
-              <div className="text-[11px] font-medium text-ink-muted">
-                Max Variance Inflation (<Term id="vif">VIF</Term>)
-              </div>
-              <div className="mt-1 flex items-center gap-2">
-                <span className="tabular-nums text-xl font-semibold text-ink">
-                  {formatNum(maxVif, 2)}
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[11px] font-semibold ${
-                    isFiniteNumber(maxVif) && maxVif >= VIF_WARN_THRESHOLD
-                      ? 'border-warning/30 bg-warning-subtle text-warning'
-                      : 'border-signal/25 bg-signal-subtle text-signal'
-                  }`}
-                >
-                  <span aria-hidden="true">
-                    {isFiniteNumber(maxVif) && maxVif >= VIF_WARN_THRESHOLD ? '▲' : '✓'}
-                  </span>
-                  {isFiniteNumber(maxVif) && maxVif >= VIF_WARN_THRESHOLD
-                    ? 'Elevated (≥ 5)'
-                    : 'Low (< 5)'}
-                </span>
-              </div>
-              <div className="mt-1 text-xs text-ink-secondary">
-                {response.vif.length} design terms checked
+                {response.outcome_basis === 'per_customer'
+                  ? 'Customers, non-buyers included'
+                  : response.outcome_basis === 'per_order'
+                    ? 'Orders (buyers only)'
+                    : 'Complete rows'}
+                {response.exclude_segment === 'wholesale' ? ', wholesale left out' : ''}
+                {isFiniteNumber(response.rows_dropped) && response.rows_dropped > 0
+                  ? ` · ${formatInt(response.rows_dropped)} incomplete rows dropped`
+                  : ''}
               </div>
             </div>
           </div>
+
+          {/* Model details: fit quality is context, not the headline */}
+          <p
+            data-testid="regression-model-details"
+            className="text-xs text-ink-muted"
+          >
+            Model details:{' '}
+            {runFamily === 'logit' ? (
+              <>
+                <Term id="roc_auc">ROC AUC</Term> {formatNum(response.fit.auc, 3)}
+              </>
+            ) : (
+              <>
+                <Term id="r_squared">R²</Term>{' '}
+                {isFiniteNumber(response.fit.r2) ? `${(response.fit.r2 * 100).toFixed(1)}%` : 'n/a'}
+              </>
+            )}{' '}
+            of the adjusted model · largest <Term id="vif">VIF</Term> {formatNum(maxVif, 2)} across{' '}
+            {response.vif.length} inputs · a good fit does not make the association causal.
+          </p>
+
+          {/* Sensitivity: does the estimate survive other reasonable models? */}
+          {sensitivityRows.length > 1 && (
+            <div
+              data-testid="regression-sensitivity"
+              className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card"
+            >
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                Sensitivity · the treatment estimate under other reasonable models
+              </h4>
+              <p className="mt-0.5 text-xs text-ink-muted">
+                If these disagree, the number depends on modelling choices; a randomized holdout
+                settles it.
+              </p>
+              <div className="mt-2 grid grid-cols-1 gap-4 xl:grid-cols-2">
+                <div className="min-w-0">
+                  {sensitivityPlot && (
+                    <ChartFrame
+                      data={sensitivityPlot.data}
+                      layout={sensitivityPlot.layout}
+                      heightPx={sensitivityPlot.heightPx}
+                    />
+                  )}
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-border text-[11px] font-semibold text-ink-muted">
+                      <tr>
+                        <th className="px-2 py-1.5">Model</th>
+                        <th className="px-2 py-1.5 text-right">Estimate (95% CI)</th>
+                        <th className="px-2 py-1.5 text-right">n</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {sensitivityRows.map((row) => (
+                        <tr key={row.kind} data-testid={`regression-sensitivity-${row.kind}`}>
+                          <td className="px-2 py-1.5 text-ink">{row.label}</td>
+                          <td className="px-2 py-1.5 text-right tabular-nums">
+                            <span className="font-semibold text-ink">
+                              {formatEffect(row.estimate, runFamily, usd)}
+                            </span>{' '}
+                            <span className="text-[11px] text-ink-muted">
+                              {formatInterval(row.ci_low, row.ci_high, (v) =>
+                                formatEffect(v, runFamily, usd),
+                              )}
+                            </span>
+                          </td>
+                          <td className="px-2 py-1.5 text-right tabular-nums text-ink-secondary">
+                            {formatInt(row.n)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Forest Plot */}
           <div
@@ -806,17 +1315,33 @@ export function RegressionModule({
                 </h4>
                 <p className="mt-0.5 text-xs text-ink-muted">
                   <Term id="confidence_interval">95% confidence intervals</Term> for each term before and after adding controls.
+                  {showStandardized &&
+                    ' Adjusted terms for numeric inputs are per 2 standard deviations, so they compare with a yes/no input; the naive model stays in raw units.'}
                 </p>
               </div>
-              <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink-secondary">
-                <input
-                  type="checkbox"
-                  checked={includeIntercept}
-                  onChange={(e) => setIncludeIntercept(e.target.checked)}
-                  className="rounded border-border-strong text-accent focus:ring-accent"
-                />
-                Include intercept
-              </label>
+              <div className="flex flex-wrap items-center gap-4">
+                {hasStandardized && (
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink-secondary">
+                    <input
+                      type="checkbox"
+                      data-testid="regression-standardized-toggle"
+                      checked={standardized}
+                      onChange={(e) => setStandardized(e.target.checked)}
+                      className="rounded border-border-strong text-accent focus:ring-accent"
+                    />
+                    Numeric inputs per 2 SD
+                  </label>
+                )}
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink-secondary">
+                  <input
+                    type="checkbox"
+                    checked={includeIntercept}
+                    onChange={(e) => setIncludeIntercept(e.target.checked)}
+                    className="rounded border-border-strong text-accent focus:ring-accent"
+                  />
+                  Include intercept
+                </label>
+              </div>
             </div>
             <div className="mt-2">
               {forestPlot.count > 0 ? (
@@ -882,6 +1407,37 @@ export function RegressionModule({
               </div>
             )}
           </div>
+
+          {/* Influence: rows that move the estimate most */}
+          {influencePlot && response.influence && (
+            <div
+              data-testid="regression-influence"
+              className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card"
+            >
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                <Term id="cooks_distance">Influential-row check</Term> · largest Cook&apos;s
+                distances
+              </h4>
+              <p className="mt-0.5 text-xs text-ink-muted">
+                {(() => {
+                  const over = response.influence.top_rows.filter(
+                    (r) => r.cooks_d > response.influence!.threshold,
+                  ).length;
+                  const strong = response.influence.top_rows.filter((r) => r.cooks_d > 0.05).length;
+                  return strong > 0
+                    ? `${strong} row${strong === 1 ? '' : 's'} pull the fit far more than the rest (log scale); compare the sensitivity rows before trusting the size.`
+                    : `${over} of the ${response.influence.top_rows.length} rows listed cross the 4/n screening line; none dominates the fit.`;
+                })()}
+              </p>
+              <div className="mt-2">
+                <ChartFrame
+                  data={influencePlot.data}
+                  layout={influencePlot.layout}
+                  heightPx={240}
+                />
+              </div>
+            </div>
+          )}
 
           {/* Coefficient & VIF Tables */}
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
@@ -1006,6 +1562,10 @@ export function RegressionModule({
                   )}
                 </tbody>
               </table>
+              <p className="border-t border-border px-4 py-2 text-[11px] text-ink-muted">
+                One row per input. A factor with several levels shows GVIF^(1/df), so the same
+                &lt; 5 rule applies.
+              </p>
             </div>
           </div>
         </div>
