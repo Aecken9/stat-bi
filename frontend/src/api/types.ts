@@ -157,6 +157,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/dashboard/channel-economics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Channel Economics */
+        post: operations["channel_economics_api_dashboard_channel_economics_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/insights/explore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Explore */
+        post: operations["explore_api_insights_explore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/insights/what-changed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** What Changed */
+        post: operations["what_changed_api_insights_what_changed_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/insights/root-cause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Root Cause */
+        post: operations["root_cause_api_insights_root_cause_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/insights/session-budget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Session Budget */
+        post: operations["session_budget_api_insights_session_budget_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/statlab/hypothesis": {
         parameters: {
             query?: never;
@@ -219,6 +304,74 @@ export interface paths {
         put?: never;
         /** Statlab Distribution */
         post: operations["statlab_distribution_api_statlab_distribution_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/statlab/event-impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Event Impact */
+        post: operations["event_impact_api_statlab_event_impact_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sql/schema/{dataset}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Sql Schema */
+        get: operations["sql_schema_api_sql_schema__dataset__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sql/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sql Query */
+        post: operations["sql_query_api_sql_query_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sql/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sql Export */
+        post: operations["sql_export_api_sql_export_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -353,6 +506,161 @@ export interface components {
             /** P Value */
             p_value: number;
         };
+        /**
+         * ChannelEconomicsCi
+         * @description 95% bootstrap intervals for channel/campaign economics (statistical lens only).
+         */
+        ChannelEconomicsCi: {
+            /** Cost Per Order Ci */
+            cost_per_order_ci?: [
+                number,
+                number
+            ] | null;
+            /** Roas Ci */
+            roas_ci?: [
+                number,
+                number
+            ] | null;
+            /** Margin Per Session Ci */
+            margin_per_session_ci?: [
+                number,
+                number
+            ] | null;
+            /** Net Contribution Per Session Ci */
+            net_contribution_per_session_ci?: [
+                number,
+                number
+            ] | null;
+        };
+        /** ChannelEconomicsRequest */
+        ChannelEconomicsRequest: {
+            filters: components["schemas"]["Filters"];
+            /**
+             * Lens
+             * @enum {string}
+             */
+            lens: "traditional" | "statistical";
+            /**
+             * Level
+             * @description Aggregation level; default channel
+             */
+            level?: ("channel" | "campaign") | null;
+            /** Comparison Mode */
+            comparison_mode?: ("mom" | "qoq" | "custom") | null;
+            comparison_window?: components["schemas"]["ComparisonWindowSpec"] | null;
+        };
+        /** ChannelEconomicsResponse */
+        ChannelEconomicsResponse: {
+            /**
+             * Level
+             * @enum {string}
+             */
+            level: "channel" | "campaign";
+            /** Comparison Window */
+            comparison_window?: string | null;
+            /** Rows */
+            rows: components["schemas"]["ChannelEconomicsRow"][];
+            overall: components["schemas"]["ChannelEconomicsSummary"];
+            /** Spend Note */
+            spend_note?: string | null;
+            verdict?: components["schemas"]["Verdict"] | null;
+            /**
+             * Evidence Level
+             * @enum {string}
+             */
+            evidence_level: "randomized" | "quasi_experimental" | "adjusted_association" | "descriptive";
+            /** Sql */
+            sql: components["schemas"]["SqlTraceEntry"][];
+        };
+        /** ChannelEconomicsRow */
+        ChannelEconomicsRow: {
+            /** Name */
+            name: string;
+            /** Channel */
+            channel?: string | null;
+            /** Campaign Id */
+            campaign_id?: number | null;
+            /** Sessions */
+            sessions: number;
+            /** Orders */
+            orders: number;
+            /**
+             * Spend
+             * @description USD; null when spend-scope filters hide spend
+             */
+            spend: number | null;
+            /**
+             * Revenue
+             * @description USD
+             */
+            revenue: number;
+            /**
+             * Net Margin
+             * @description USD
+             */
+            net_margin: number;
+            /**
+             * Cost Per Order
+             * @description spend / orders in USD; null if unpaid/0
+             */
+            cost_per_order: number | null;
+            /**
+             * Roas
+             * @description revenue / spend ratio; null if unpaid/0
+             */
+            roas: number | null;
+            /**
+             * Margin Per Session
+             * @description net_margin / sessions in USD
+             */
+            margin_per_session: number | null;
+            /**
+             * Net Contribution Per Session
+             * @description (net_margin - spend) / sessions in USD; null if spend is hidden
+             */
+            net_contribution_per_session: number | null;
+            /**
+             * Small Cell
+             * @description True when sessions < 30 or orders < 5
+             * @default false
+             */
+            small_cell: boolean;
+            /** @description Statistical lens only; null in traditional mode or small cells */
+            ci?: components["schemas"]["ChannelEconomicsCi"] | null;
+        };
+        /** ChannelEconomicsSummary */
+        ChannelEconomicsSummary: {
+            /** Sessions */
+            sessions: number;
+            /** Orders */
+            orders: number;
+            /** Spend */
+            spend: number | null;
+            /** Revenue */
+            revenue: number;
+            /** Net Margin */
+            net_margin: number;
+            /**
+             * Cost Per Order
+             * @description Paid-channels-only (spend > 0) spend / orders in USD
+             */
+            cost_per_order: number | null;
+            /**
+             * Roas
+             * @description Paid-channels-only (spend > 0) revenue / spend ratio
+             */
+            roas: number | null;
+            /** Margin Per Session */
+            margin_per_session: number | null;
+            /** Net Contribution Per Session */
+            net_contribution_per_session: number | null;
+            /**
+             * Paid Only Ratios
+             * @description True: overall cost_per_order and roas cover paid channels (spend > 0) only
+             * @default true
+             */
+            paid_only_ratios: boolean;
+        };
         /** ChartOptions */
         ChartOptions: {
             /**
@@ -365,6 +673,23 @@ export interface components {
              * @description revenue_bridge only; default revenue
              */
             target?: ("revenue" | "net_profit") | null;
+            /**
+             * Metric
+             * @description trend chart metric picker; default conversion_pct
+             */
+            metric?: ("conversion_pct" | "revenue" | "orders" | "aov" | "sessions" | "net_margin") | null;
+            /**
+             * Split By
+             * @description trend chart small multiples by device or region
+             */
+            split_by?: ("device" | "region") | null;
+            /**
+             * Comparison Mode
+             * @description Global comparison mode override (mom | qoq | custom)
+             */
+            comparison_mode?: ("mom" | "qoq" | "custom") | null;
+            /** @description Explicit date bounds when comparison_mode is custom */
+            comparison_window?: components["schemas"]["ComparisonWindowSpec"] | null;
         };
         /** ChartRequest */
         ChartRequest: {
@@ -422,6 +747,32 @@ export interface components {
             bin_edges: number[];
             /** Counts */
             counts: number[];
+        };
+        /**
+         * ComparisonWindowSpec
+         * @description Explicit custom comparison periods (API.md Wave 6 pin 1b).
+         */
+        ComparisonWindowSpec: {
+            /**
+             * Current From
+             * Format: date
+             */
+            current_from: string;
+            /**
+             * Current To
+             * Format: date
+             */
+            current_to: string;
+            /**
+             * Previous From
+             * Format: date
+             */
+            previous_from: string;
+            /**
+             * Previous To
+             * Format: date
+             */
+            previous_to: string;
         };
         /** Concentration */
         Concentration: {
@@ -545,6 +896,29 @@ export interface components {
             /** Series */
             series: components["schemas"]["PeriodCount"][];
         };
+        /** DidGroupMeans */
+        DidGroupMeans: {
+            /** Treated Pre */
+            treated_pre: number;
+            /** Treated Post */
+            treated_post: number;
+            /** Control Pre */
+            control_pre: number;
+            /** Control Post */
+            control_post: number;
+            /** Treated Diff */
+            treated_diff: number;
+            /** Control Diff */
+            control_diff: number;
+            /** N Treated Pre */
+            n_treated_pre: number;
+            /** N Treated Post */
+            n_treated_post: number;
+            /** N Control Pre */
+            n_control_pre: number;
+            /** N Control Post */
+            n_control_post: number;
+        };
         /** DistributionRequest */
         DistributionRequest: {
             filters: components["schemas"]["Filters"];
@@ -651,13 +1025,173 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "bad_filter" | "dataset_not_found" | "insufficient_data" | "upload_invalid";
+            code: "bad_filter" | "dataset_not_found" | "insufficient_data" | "upload_invalid" | "sql_forbidden" | "sql_syntax_error" | "sql_timeout";
             /** Message */
             message: string;
+            /** Line */
+            line?: number | null;
+            /** Column */
+            column?: number | null;
         };
         /** ErrorResponse */
         ErrorResponse: {
             error: components["schemas"]["ErrorDetail"];
+        };
+        /**
+         * EventImpactOptions
+         * @description Vocabulary for the Event Impact (DiD) studio (API.md Wave 6 pin 3).
+         */
+        EventImpactOptions: {
+            /** Metrics */
+            metrics: components["schemas"]["MetricOption"][];
+            /** Segment By */
+            segment_by: components["schemas"]["GroupOption"][];
+            /** Date Min */
+            date_min?: string | null;
+            /** Date Max */
+            date_max?: string | null;
+            default_preset?: components["schemas"]["StatLabPreset"] | null;
+        };
+        /** EventImpactRequest */
+        EventImpactRequest: {
+            filters: components["schemas"]["Filters"];
+            /** Metric */
+            metric: string;
+            /**
+             * Event Date
+             * Format: date
+             * @description First day of the post-event window (ISO date)
+             */
+            event_date: string;
+            /**
+             * Segment By
+             * @description Grouping dimension, e.g. "device"
+             */
+            segment_by: string;
+            /**
+             * Treated
+             * @description Treated segment, e.g. "mobile"
+             */
+            treated: string;
+            /**
+             * Control
+             * @description Control segment, e.g. "desktop"
+             */
+            control: string;
+            /**
+             * Pre Weeks
+             * @description Default 8 weeks
+             */
+            pre_weeks?: number;
+            /**
+             * Post Weeks
+             * @description Default 8 weeks
+             */
+            post_weeks?: number;
+            /**
+             * Freq
+             * @description Default W
+             * @enum {string}
+             */
+            freq?: "W" | "D";
+            /**
+             * Alpha
+             * @description Default 0.05
+             */
+            alpha?: number;
+            /**
+             * Threshold
+             * @description Action threshold in `unit`; omitted uses metric default
+             */
+            threshold?: number | null;
+        };
+        /** EventImpactResponse */
+        EventImpactResponse: {
+            /** Metric */
+            metric: string;
+            /**
+             * Event Date
+             * Format: date
+             */
+            event_date: string;
+            /** Segment By */
+            segment_by: string;
+            /** Treated */
+            treated: string;
+            /** Control */
+            control: string;
+            /**
+             * Freq
+             * @enum {string}
+             */
+            freq: "W" | "D";
+            /**
+             * Att
+             * @description Difference-in-differences ATT estimate, in `unit`
+             */
+            att: number;
+            /**
+             * Se
+             * @description Week-clustered standard error, in `unit`
+             */
+            se: number;
+            /** Ci Low */
+            ci_low: number;
+            /** Ci High */
+            ci_high: number;
+            /** P Value */
+            p_value: number;
+            /**
+             * Unit
+             * @enum {string}
+             */
+            unit: "pp" | "pct" | "usd" | "count" | "ms" | "units";
+            /**
+             * Cluster Unit
+             * @constant
+             */
+            cluster_unit: "week";
+            /** N Clusters */
+            n_clusters: number;
+            /** Df */
+            df?: number | null;
+            verdict: components["schemas"]["Verdict"];
+            pre_trend: components["schemas"]["PreTrendCheck"];
+            group_means: components["schemas"]["DidGroupMeans"];
+            /** Event Study */
+            event_study: components["schemas"]["EventStudyPoint"][];
+            /** Parallel Trends */
+            parallel_trends: components["schemas"]["ParallelTrendPoint"][];
+            dollar_impact?: components["schemas"]["DollarImpact"] | null;
+            interpretation: components["schemas"]["Interpretation"];
+            /** Sql */
+            sql: components["schemas"]["SqlTraceEntry"][];
+        };
+        /** EventStudyPoint */
+        EventStudyPoint: {
+            /**
+             * Rel Period
+             * @description Periods relative to event_date (-1 is omitted reference)
+             */
+            rel_period: number;
+            /**
+             * Period Start
+             * Format: date
+             */
+            period_start: string;
+            /** Estimate */
+            estimate: number;
+            /** Ci Low */
+            ci_low?: number | null;
+            /** Ci High */
+            ci_high?: number | null;
+            /** P Value */
+            p_value?: number | null;
+            /**
+             * Is Reference
+             * @default false
+             */
+            is_reference: boolean;
         };
         /** ExecutiveSummary */
         ExecutiveSummary: {
@@ -667,6 +1201,117 @@ export interface components {
             takeaway: string;
             /** Action */
             action: string;
+        };
+        /** ExploreFinding */
+        ExploreFinding: {
+            /** Id */
+            id: string;
+            /**
+             * Family
+             * @enum {string}
+             */
+            family: "rate_mix" | "segment_diff" | "changepoint" | "association";
+            /** Title */
+            title: string;
+            /** Summary */
+            summary: string;
+            /** Metric */
+            metric: string;
+            /** Dimension */
+            dimension?: string | null;
+            /** Segment */
+            segment?: string | null;
+            verdict: components["schemas"]["Verdict"];
+            /**
+             * Evidence Level
+             * @enum {string}
+             */
+            evidence_level: "randomized" | "quasi_experimental" | "adjusted_association" | "descriptive";
+            /** P Value */
+            p_value: number | null;
+            /**
+             * Q Value
+             * @description BH-FDR adjusted across the entire scan
+             */
+            q_value: number | null;
+            /** Significant After Fdr */
+            significant_after_fdr: boolean;
+            dollar_impact?: components["schemas"]["DollarImpact"] | null;
+            /** Effect Rank Score */
+            effect_rank_score: number;
+            /**
+             * Small Cell
+             * @default false
+             */
+            small_cell: boolean;
+            /**
+             * Adjusted Estimate
+             * @description Small-sample adjusted estimate when small_cell is true
+             */
+            adjusted_estimate?: number | null;
+            investigate: components["schemas"]["StatLabPreset"];
+            /**
+             * Sql
+             * @description Exact parameterized SQL that produced this finding
+             */
+            sql: components["schemas"]["SqlTraceEntry"][];
+        };
+        /** ExploreRequest */
+        ExploreRequest: {
+            filters: components["schemas"]["Filters"];
+            /**
+             * Families
+             * @description Finding families to scan; omitted means all four
+             */
+            families?: ("rate_mix" | "segment_diff" | "changepoint" | "association")[] | null;
+            /**
+             * Alpha
+             * @description Default 0.05
+             */
+            alpha?: number;
+            /**
+             * Min N
+             * @description Small-cell floor; slices below this are flagged and shrunk
+             */
+            min_n?: number;
+            /**
+             * Max Findings
+             * @description Max ranked findings returned
+             */
+            max_findings?: number;
+            /**
+             * Comparison Mode
+             * @description Period-comparison mode for rate_mix and segment_diff checks
+             */
+            comparison_mode?: ("mom" | "qoq" | "custom") | null;
+            /** @description Explicit date bounds when comparison_mode is custom */
+            comparison_window?: components["schemas"]["ComparisonWindowSpec"] | null;
+        };
+        /** ExploreResponse */
+        ExploreResponse: {
+            /** Dataset */
+            dataset: string;
+            /** Comparison Window */
+            comparison_window?: string | null;
+            /**
+             * Fdr Method
+             * @constant
+             */
+            fdr_method: "bh";
+            /** Alpha */
+            alpha: number;
+            /** N Tests */
+            n_tests: number;
+            /** N Significant */
+            n_significant: number;
+            /** Min N */
+            min_n: number;
+            /** Small Cells Suppressed */
+            small_cells_suppressed: number;
+            /** Findings */
+            findings: components["schemas"]["ExploreFinding"][];
+            /** Sql */
+            sql: components["schemas"]["SqlTraceEntry"][];
         };
         /** FilterOptionsResponse */
         FilterOptionsResponse: {
@@ -898,7 +1543,7 @@ export interface components {
              * Basis
              * @description What the headline change compares: per_day for flows
              */
-            basis?: ("per_day" | "total" | "rate" | "mean" | "median") | null;
+            basis?: ("per_day" | "total" | "rate" | "mean" | "median" | "rank") | null;
             /**
              * Per Day Value
              * @description Flows: `value` / days
@@ -929,6 +1574,11 @@ export interface components {
              * @description e.g. "Nov 2026 vs Oct 2026 · per day"
              */
             comparison_window?: string | null;
+            /**
+             * Sparkline
+             * @description Optional monthly sparkline points over the filtered range
+             */
+            sparkline?: components["schemas"]["SparklinePoint"][] | null;
         };
         /**
          * KpiLens
@@ -990,6 +1640,18 @@ export interface components {
             lens: "traditional" | "statistical";
             /** @description Per-KPI thresholds; a missing KPI uses its default */
             thresholds?: components["schemas"]["KpiThresholds"] | null;
+            /**
+             * Comparison Mode
+             * @description mom | qoq | custom; default preserves MoM
+             */
+            comparison_mode?: ("mom" | "qoq" | "custom") | null;
+            /** @description Required when comparison_mode is custom */
+            comparison_window?: components["schemas"]["ComparisonWindowSpec"] | null;
+            /**
+             * Include Sparklines
+             * @description True: include monthly sparkline series on each KPI
+             */
+            include_sparklines?: boolean | null;
         };
         /** KpisResponse */
         KpisResponse: {
@@ -1141,6 +1803,24 @@ export interface components {
              */
             evidence_level?: ("randomized" | "quasi_experimental" | "adjusted_association" | "descriptive") | null;
         };
+        /** ParallelTrendPoint */
+        ParallelTrendPoint: {
+            /** Rel Period */
+            rel_period: number;
+            /**
+             * Period Start
+             * Format: date
+             */
+            period_start: string;
+            /** Treated Value */
+            treated_value: number;
+            /** Control Value */
+            control_value: number;
+            /** Treated N */
+            treated_n: number;
+            /** Control N */
+            control_n: number;
+        };
         /** PeriodCount */
         PeriodCount: {
             /**
@@ -1173,6 +1853,34 @@ export interface components {
              * @description Per group, for 80% power
              */
             n_needed: number | null;
+        };
+        /** PreTrendCheck */
+        PreTrendCheck: {
+            /**
+             * Joint P Value
+             * @description p-value from pre-period gap slope t-test (df = pre_weeks - 2) or equal-gap F-test
+             */
+            joint_p_value: number | null;
+            /** Passed */
+            passed: boolean;
+            /** Lead Periods */
+            lead_periods: number;
+            /** Max Abs Lead */
+            max_abs_lead?: number | null;
+            /**
+             * Slope
+             * @description Linear slope per relative week across pre-event gaps, in `unit`
+             */
+            slope?: number | null;
+            /** Slope Se */
+            slope_se?: number | null;
+            /**
+             * Test
+             * @description Pre-trend test method on the weekly treated-minus-control gaps
+             */
+            test?: ("slope_t" | "gap_f") | null;
+            /** Note */
+            note: string;
         };
         /** QqPoint */
         QqPoint: {
@@ -1407,12 +2115,368 @@ export interface components {
             /** Ci High Pct */
             ci_high_pct: number | null;
         };
+        /** RootCauseDimension */
+        RootCauseDimension: {
+            /** Dimension */
+            dimension: string;
+            /** Total Change */
+            total_change: number;
+            /** Total Change Ci */
+            total_change_ci?: [
+                number,
+                number
+            ] | null;
+            /** Rate Effect */
+            rate_effect: number;
+            /** Rate Effect Ci */
+            rate_effect_ci?: [
+                number,
+                number
+            ] | null;
+            /** Mix Effect */
+            mix_effect: number;
+            /** Mix Effect Ci */
+            mix_effect_ci?: [
+                number,
+                number
+            ] | null;
+            /**
+             * Mix Share Pct
+             * @description Share of |rate| + |mix| attributable to mix
+             */
+            mix_share_pct?: number | null;
+            /** Simpson Detected */
+            simpson_detected: boolean;
+            /** Segments Up */
+            segments_up: number;
+            /** Segments Total */
+            segments_total: number;
+            /** Sign Test P */
+            sign_test_p?: number | null;
+            /** Cmh P */
+            cmh_p?: number | null;
+            /** Small Cells */
+            small_cells: number;
+            /** Drivers */
+            drivers: components["schemas"]["RootCauseSegmentDriver"][];
+            verdict: components["schemas"]["Verdict"];
+            /**
+             * Evidence Level
+             * @enum {string}
+             */
+            evidence_level: "randomized" | "quasi_experimental" | "adjusted_association" | "descriptive";
+            investigate: components["schemas"]["StatLabPreset"];
+            /** Sql */
+            sql: components["schemas"]["SqlTraceEntry"][];
+        };
+        /** RootCauseRequest */
+        RootCauseRequest: {
+            filters: components["schemas"]["Filters"];
+            /**
+             * Metric
+             * @description Default converted
+             */
+            metric?: string;
+            /**
+             * Dimensions
+             * @description Dimensions to decompose; omitted means all eligible
+             */
+            dimensions?: string[] | null;
+            /** Comparison Mode */
+            comparison_mode?: ("mom" | "qoq" | "custom") | null;
+            comparison_window?: components["schemas"]["ComparisonWindowSpec"] | null;
+        };
+        /** RootCauseResponse */
+        RootCauseResponse: {
+            /** Dataset */
+            dataset: string;
+            /** Metric */
+            metric: string;
+            /**
+             * Unit
+             * @enum {string}
+             */
+            unit: "pp" | "pct" | "usd" | "count" | "ms" | "units";
+            /** Comparison Window */
+            comparison_window: string;
+            /** Overall Previous */
+            overall_previous: number;
+            /** Overall Current */
+            overall_current: number;
+            /** Total Change */
+            total_change: number;
+            /** Dimensions */
+            dimensions: components["schemas"]["RootCauseDimension"][];
+            /** Sql */
+            sql: components["schemas"]["SqlTraceEntry"][];
+        };
+        /** RootCauseSegmentDriver */
+        RootCauseSegmentDriver: {
+            /** Segment */
+            segment: string;
+            /** N Previous */
+            n_previous: number;
+            /** N Current */
+            n_current: number;
+            /** Previous Value */
+            previous_value: number;
+            /** Current Value */
+            current_value: number;
+            /** Change */
+            change: number;
+            /** Change Ci */
+            change_ci?: [
+                number,
+                number
+            ] | null;
+            /** Previous Share Pct */
+            previous_share_pct: number;
+            /** Current Share Pct */
+            current_share_pct: number;
+            /** Rate Effect */
+            rate_effect: number;
+            /** Mix Effect */
+            mix_effect: number;
+            /**
+             * Small Cell
+             * @default false
+             */
+            small_cell: boolean;
+            /** Adjusted Value */
+            adjusted_value?: number | null;
+        };
         /** SensitivityPoint */
         SensitivityPoint: {
             /** Trim Pct */
             trim_pct: number;
             /** Mean */
             mean: number;
+        };
+        /** SessionBudgetEntry */
+        SessionBudgetEntry: {
+            /** Id */
+            id: string;
+            /** Ran At */
+            ran_at: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "hypothesis" | "regression" | "timeseries" | "distribution" | "event_impact" | "explore" | "root_cause" | "kpi";
+            /** Label */
+            label: string;
+            /** Metric */
+            metric: string;
+            /** P Value */
+            p_value: number | null;
+            /** Q Value */
+            q_value: number | null;
+            /** Raw Significant */
+            raw_significant: boolean;
+            /** Fdr Significant */
+            fdr_significant: boolean;
+            /** Flipped By Fdr */
+            flipped_by_fdr: boolean;
+            /** Verdict State */
+            verdict_state?: ("clear_change" | "inconclusive" | "no_meaningful_change" | "insufficient_data") | null;
+            /** Sql */
+            sql: components["schemas"]["SqlTraceEntry"][];
+        };
+        /** SessionBudgetRequest */
+        SessionBudgetRequest: {
+            /**
+             * Alpha
+             * @description Default 0.05
+             */
+            alpha?: number;
+            /** Tests */
+            tests: components["schemas"]["SessionTestRecord"][];
+        };
+        /** SessionBudgetResponse */
+        SessionBudgetResponse: {
+            /** N Tests */
+            n_tests: number;
+            /** N With P */
+            n_with_p: number;
+            /** Alpha */
+            alpha: number;
+            /**
+             * Fdr Method
+             * @constant
+             */
+            fdr_method: "bh";
+            /** N Raw Significant */
+            n_raw_significant: number;
+            /** N Fdr Significant */
+            n_fdr_significant: number;
+            /**
+             * Badge Text
+             * @description e.g. "7 tests this session · FDR-adjusted"
+             */
+            badge_text: string;
+            /** Warning */
+            warning?: string | null;
+            /** Entries */
+            entries: components["schemas"]["SessionBudgetEntry"][];
+            /**
+             * Sql
+             * @description Aggregated SQL audit trail of every logged session test
+             */
+            sql: components["schemas"]["SqlTraceEntry"][];
+        };
+        /** SessionTestRecord */
+        SessionTestRecord: {
+            /** Id */
+            id: string;
+            /**
+             * Ran At
+             * @description ISO-8601 UTC timestamp
+             */
+            ran_at: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "hypothesis" | "regression" | "timeseries" | "distribution" | "event_impact" | "explore" | "root_cause" | "kpi";
+            /** Label */
+            label: string;
+            /** Metric */
+            metric: string;
+            /** P Value */
+            p_value?: number | null;
+            /** Verdict State */
+            verdict_state?: ("clear_change" | "inconclusive" | "no_meaningful_change" | "insufficient_data") | null;
+            /** Sql */
+            sql: components["schemas"]["SqlTraceEntry"][];
+            /**
+             * Family Size
+             * @description Total hypotheses tested by a scan (default 1); expands BH-FDR family size
+             */
+            family_size?: number | null;
+            /**
+             * Scan Id
+             * @description Optional identifier grouping findings from one Explore scan
+             */
+            scan_id?: string | null;
+            /**
+             * Scan P Values
+             * @description Optional full p-value vector of a multi-test scan for exact BH-FDR
+             */
+            scan_p_values?: number[] | null;
+        };
+        /** SparklinePoint */
+        SparklinePoint: {
+            /** Period */
+            period: string;
+            /** Value */
+            value: number;
+        };
+        /** SqlExportRequest */
+        SqlExportRequest: {
+            /** Dataset */
+            dataset: string;
+            /** Sql */
+            sql: string;
+            /** Params */
+            params?: unknown[] | null;
+        };
+        /** SqlQueryRequest */
+        SqlQueryRequest: {
+            /** Dataset */
+            dataset: string;
+            /** Sql */
+            sql: string;
+            /**
+             * Params
+             * @description Optional bound ? parameters (e.g. from SQL Inspector)
+             */
+            params?: unknown[] | null;
+            /**
+             * Limit
+             * @description Display row cap; default 1000, max 10000
+             */
+            limit?: number;
+        };
+        /** SqlQueryResponse */
+        SqlQueryResponse: {
+            /** Dataset */
+            dataset: string;
+            /** Columns */
+            columns: components["schemas"]["SqlResultColumn"][];
+            /** Rows */
+            rows: unknown[][];
+            /** Row Count */
+            row_count: number;
+            /** Truncated */
+            truncated: boolean;
+            /** Limit */
+            limit: number;
+            /** Elapsed Ms */
+            elapsed_ms: number;
+            /** Sql */
+            sql: components["schemas"]["SqlTraceEntry"][];
+        };
+        /** SqlResultColumn */
+        SqlResultColumn: {
+            /** Name */
+            name: string;
+            /** Dtype */
+            dtype: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "numeric" | "date" | "categorical" | "boolean" | "id";
+        };
+        /** SqlSchemaColumn */
+        SqlSchemaColumn: {
+            /** Name */
+            name: string;
+            /** Dtype */
+            dtype: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "numeric" | "date" | "categorical" | "boolean" | "id";
+            /**
+             * Nullable
+             * @default true
+             */
+            nullable: boolean;
+        };
+        /** SqlSchemaObject */
+        SqlSchemaObject: {
+            /** Name */
+            name: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "view" | "table";
+            /** Row Count */
+            row_count: number;
+            /** Columns */
+            columns: components["schemas"]["SqlSchemaColumn"][];
+        };
+        /** SqlSchemaResponse */
+        SqlSchemaResponse: {
+            /** Dataset */
+            dataset: string;
+            /** Dataset Name */
+            dataset_name: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "builtin" | "upload";
+            /** Total Rows */
+            total_rows: number;
+            /**
+             * Objects
+             * @description Governed vw_* views first, then tables
+             */
+            objects: components["schemas"]["SqlSchemaObject"][];
         };
         /** SqlTraceEntry */
         SqlTraceEntry: {
@@ -1449,6 +2513,7 @@ export interface components {
             regression: components["schemas"]["RegressionOptions"];
             timeseries: components["schemas"]["MetricList"];
             distribution: components["schemas"]["MetricList"];
+            event_impact?: components["schemas"]["EventImpactOptions"] | null;
         };
         /** StatLabPreset */
         StatLabPreset: {
@@ -1456,7 +2521,7 @@ export interface components {
              * Module
              * @enum {string}
              */
-            module: "hypothesis" | "regression" | "timeseries" | "distribution";
+            module: "hypothesis" | "regression" | "timeseries" | "distribution" | "event_impact";
             /** Params */
             params: {
                 [key: string]: unknown;
@@ -1631,7 +2696,7 @@ export interface components {
              * Basis
              * @enum {string}
              */
-            basis: "per_day" | "total" | "rate" | "mean" | "median";
+            basis: "per_day" | "total" | "rate" | "mean" | "median" | "rank";
         };
         /** Vif */
         Vif: {
@@ -1639,6 +2704,63 @@ export interface components {
             term: string;
             /** Vif */
             vif: number;
+        };
+        /** WhatChangedFinding */
+        WhatChangedFinding: {
+            /** Id */
+            id: string;
+            /** Rank */
+            rank: number;
+            /**
+             * Category
+             * @enum {string}
+             */
+            category: "rate_mix" | "segment_diff" | "changepoint" | "association";
+            /** Title */
+            title: string;
+            /** Summary */
+            summary: string;
+            /** Metric */
+            metric: string;
+            verdict: components["schemas"]["Verdict"];
+            /**
+             * Evidence Level
+             * @enum {string}
+             */
+            evidence_level: "randomized" | "quasi_experimental" | "adjusted_association" | "descriptive";
+            dollar_impact?: components["schemas"]["DollarImpact"] | null;
+            /** Q Value */
+            q_value?: number | null;
+            investigate: components["schemas"]["StatLabPreset"];
+            /** Sql */
+            sql: components["schemas"]["SqlTraceEntry"][];
+        };
+        /** WhatChangedRequest */
+        WhatChangedRequest: {
+            filters: components["schemas"]["Filters"];
+            /**
+             * Limit
+             * @description Default 3 findings
+             */
+            limit?: number;
+            /** Comparison Mode */
+            comparison_mode?: ("mom" | "qoq" | "custom") | null;
+            comparison_window?: components["schemas"]["ComparisonWindowSpec"] | null;
+        };
+        /** WhatChangedResponse */
+        WhatChangedResponse: {
+            /** Dataset */
+            dataset: string;
+            /** Comparison Window */
+            comparison_window: string;
+            /** Headline */
+            headline: string;
+            /** Findings */
+            findings: components["schemas"]["WhatChangedFinding"][];
+            /** N Total Scanned */
+            n_total_scanned: number;
+            /** Sql */
+            sql: components["schemas"]["SqlTraceEntry"][];
         };
     };
     responses: never;
@@ -2019,6 +3141,216 @@ export interface operations {
             };
         };
     };
+    channel_economics_api_dashboard_channel_economics_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChannelEconomicsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelEconomicsResponse"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    explore_api_insights_explore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExploreRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExploreResponse"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    what_changed_api_insights_what_changed_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WhatChangedRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WhatChangedResponse"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    root_cause_api_insights_root_cause_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RootCauseRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RootCauseResponse"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    session_budget_api_insights_session_budget_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionBudgetRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionBudgetResponse"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     statlab_hypothesis_api_statlab_hypothesis_post: {
         parameters: {
             query?: never;
@@ -2165,6 +3497,173 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DistributionResponse"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    event_impact_api_statlab_event_impact_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EventImpactRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventImpactResponse"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    sql_schema_api_sql_schema__dataset__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SqlSchemaResponse"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    sql_query_api_sql_query_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SqlQueryRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SqlQueryResponse"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    sql_export_api_sql_export_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SqlExportRequest"];
+            };
+        };
+        responses: {
+            /** @description Streaming UTF-8 CSV export (capped at 1,000,000 rows) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                    "text/csv": string;
                 };
             };
             /** @description Client error */

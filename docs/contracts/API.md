@@ -12,10 +12,12 @@ parameters filled in, the query string dropped, and `/` replaced by `-`. Each fi
 
 `health`, `datasets`, `datasets-upload`, `dashboard-filter-options`, `dashboard-kpis`,
 `dashboard-chart-trend`, `dashboard-chart-channel`, `dashboard-chart-campaigns`, `dashboard-chart-aov`,
-`dashboard-chart-revenue_bridge` (CCR #16, 2026-12-08),
-`dashboard-blindspots`, `statlab-hypothesis`, `statlab-regression`, `statlab-timeseries`,
-`statlab-distribution`, `datasets-upload_7f3a9c-overview`, `statlab-options-novacart`,
-`statlab-options-upload_7f3a9c`
+`dashboard-chart-revenue_bridge` (CCR #16, 2026-12-08), `dashboard-channel-economics`,
+`dashboard-blindspots`, `insights-explore`, `insights-what-changed`, `insights-root-cause`,
+`insights-session-budget`, `statlab-hypothesis`, `statlab-regression`, `statlab-timeseries`,
+`statlab-distribution`, `statlab-event-impact`, `datasets-upload_7f3a9c-overview`,
+`statlab-options-novacart`, `statlab-options-upload_7f3a9c`, `sql-schema-novacart`,
+`sql-schema-upload_7f3a9c`, `sql-query`
 
 There is no per-lens variant: fixtures include the statistical-lens fields (`lens`, `lens_overlay`).
 
@@ -451,3 +453,407 @@ The routes already carry every new input to the code that will use it, so no W5b
 W5b lanes keep `schemas.py` untouched; anything these pins leave open is the lane's decision inside an open dict or
 the `*Additions` models' extra keys, written into its handoff. A change to a typed field still needs a Contract Change
 Request.
+
+
+## Wave 6 pins (L-CONTRACT-W6, 2026-12-08): insight engine, core charts & SQL Workbench
+These pin every shape the five W6b feature lanes need (`L-VIZ`, `L-INSIGHTS`, `L-DID`, `L-SQL-API`, `L-SQL-UI`) per
+`docs/stats-audit.md` §6–§7 and `docs/DESIGN.md` §6.1, so no W6b lane edits `backend/app/schemas.py`. Every change to an
+existing model is **additive and optional**. Existing Wave 1–5 endpoints, fixtures, and DATA_SPEC story numbers are
+unchanged.
+
+### 0. How to use these pins
+- **Models and OpenAPI:** Every new endpoint and additive field is defined in `backend/app/schemas.py` and wired through
+  stub routers in `backend/app/routers/` (registered in `main.py`), so `/openapi.json` and `frontend/src/api/types.ts`
+  expose every Wave 6 type up front.
+- **Stub behaviour:** Until its owning W6b lane replaces it, each new JSON stub route serves its matching main fixture
+  from `frontend/src/mocks/` (validating the request body first; `POST /api/sql/query` and `POST /api/sql/export` also
+  run `services/sql_guard.validate_sql()` before returning the stub response, and `GET /api/sql/schema/{dataset}`
+  returns `404 dataset_not_found` for unknown datasets). `POST /api/sql/export` returns a stub `text/csv` payload.
+- **Mock fixtures:** One main fixture per new JSON endpoint lives in `frontend/src/mocks/` and is listed in the mock
+  list above: `dashboard-channel-economics`, `insights-explore`, `insights-what-changed`, `insights-root-cause`,
+  `insights-session-budget`, `statlab-event-impact`, `sql-schema-novacart`, `sql-schema-upload_7f3a9c`, `sql-query`.
+  Existing main fixtures are **not** modified so live W5 tests stay green; when `L-VIZ` or `L-DID` fills an additive
+  field on an existing endpoint (`Kpi.sparkline`, `TrendLensAdditions.expected_range`, `StatLabOptionsResponse.event_impact`),
+  it updates that endpoint's fixture in the same PR.
+- **Reuse Wave 5 vocabulary:** Every statistical claim across Wave 6 reuses `Verdict`, `EvidenceLevel`, `Interpretation`,
+  `DollarImpact`, and `StatLabPreset` rather than inventing parallel types. Three contract updates close Wave 5
+  carry-overs and enable Wave 6 (`VerdictUnit` stays unchanged from Wave 5; ROAS changes use `"pct"` or `"units"`):
+  - `StatLabModule` adds `"event_impact"`.
+  - `VerdictBasis` adds `"rank"` (closes L-LAB-TESTS Mann-Whitney carry-over).
+  - **CCR #18 (`HypothesisTestName`):** adds `"two_proportion_t_clustered"` to the allowed hypothesis `result.test`
+    values (`"two_proportion_z" | "two_proportion_t_clustered" | "welch_t" | "quantile_diff" | "mann_whitney_u" |
+    "bh_fdr_vs_pooled"`), so clustered two-proportion tests that use t-inference can report their exact test name
+    (follow-up for the `L-LAB-TESTS` owner in W6 to emit `"two_proportion_t_clustered"`).
+- **p-value display & flooring rule:** permutation and bootstrap p-values from `B` resamples (e.g. `999`) are floored
+  at `1 / (B + 1)` (e.g. `0.001`) and displayed as `"< 0.001"`. Analytic p-values are kept at full floating precision
+  (never rounded to `0.0`) and displayed as `"< 0.001"` when below `0.001`.
+- **SqlTrace rule (unchanged and extended):**
+  - Every BI, Insights, Stat Lab, and SQL Workbench query response carries `sql: SqlTrace` (`{label, sql, params}[]`).
+  - Every finding inside `ExploreResponse.findings`, `WhatChangedResponse.findings`, and `RootCauseResponse.dimensions`
+    carries its own `sql: SqlTrace` (the exact parameterized query that produced that finding), and the top-level `sql`
+    lists the scan/summary queries.
+  - Every entry in `SessionBudgetRequest.tests` and `SessionBudgetResponse.entries` carries its `sql: SqlTrace`; the
+    response's top-level `sql` concatenates every logged test's trace into one session SQL audit trail.
+
+### 1. Core charts, cross-filtering, expected-range band & channel economics (`L-VIZ`)
+
+#### 1a. Cross-filtering onto global `Filters` (client contract, no new filter semantics)
+Cross-filtering maps chart interactions directly onto the existing `Filters` model (`dataset`, `date_from`, `date_to`,
+`channels`, `regions`, `devices`, `tiers`) — no new filter fields are added to `Filters`.
+- **Brush on a time-series / trend chart:** sets `date_from` and `date_to` to the inclusive ISO calendar bounds of the
+  brushed months/days (first day of first brushed month to last day of last brushed month when brushing monthly points).
+  If `date_from > date_to`, ignore the brush.
+- **Click on a channel bar / channel economics row / Simpson dot:** toggles that channel in `filters.channels` (single
+  click selects or toggles; clicking the only active value clears `channels` back to all).
+- **Click on a small-multiple panel (`device` or `region`):** toggles that value in `filters.devices` or
+  `filters.regions`.
+- **Click on a campaign row:** filters `filters.channels` to that campaign's channel (since `Filters` does not carry
+  `campaign_ids` in v1–W6; clicking opens or highlights the campaign detail without adding a new backend filter key).
+- **Undo stack:** client-side state in `frontend/src/state/` pushes the prior `Filters` snapshot before each chart-driven
+  filter mutation and renders an **Undo filter** chip in the sticky filter bar (plus Reset all). Re-clicking the same
+  active slice or clicking Undo pops the previous `Filters`.
+
+#### 1b. Global comparison mode (`D14`)
+Optional on every period-comparing endpoint (`KpisRequest`, `ChartOptions` for Channel/AOV/Revenue Bridge,
+`ChannelEconomicsRequest`, `ExploreRequest`, `WhatChangedRequest`, and `RootCauseRequest`; **not** `BlindspotsRequest`),
+resolved through one shared helper `backend/app/services/comparison.py::resolve_comparison_window`:
+- `comparison_mode: "mom" | "qoq" | "custom" | null` (default `null`, which preserves the v1/W5 defaults: MoM for KPIs,
+  Revenue Bridge, and What-changed; QoQ for Channel and AOV).
+- `comparison_window: { current_from, current_to, previous_from, previous_to } | null` (ISO dates; **required** when
+  `comparison_mode == "custom"`, rejected with `400 bad_filter` if `from > to`, if omitted when `custom`, or if supplied
+  when `comparison_mode != "custom"`). Fewer than two full months (`mom`) or quarters (`qoq`) in range ⇒ `422
+  insufficient_data`. Every card echoes the resolved human-readable label in `comparison_window: string` (e.g.
+  `"Nov 2026 vs Oct 2026"`, `"2026-Q3 vs 2026-Q2"`, `"Aug 12 – Nov 30, 2026 vs Apr 23 – Aug 11, 2026"`).
+
+#### 1c. KPI sparklines (`KpisRequest` / `Kpi`)
+- `KpisRequest.include_sparklines: bool | None = None` (default `false` until L-VIZ enables it; when `true`, each `Kpi`
+  carries `sparkline: { period: string, value: number }[]`).
+- `Kpi.sparkline` holds monthly points over the filtered date range (same grain as the trend chart; `value` in the KPI's
+  own `unit`: count for sessions, % for conversion, USD for revenue/retail AOV/net profit). `null` or omitted when fewer
+  than 2 periods exist or `include_sparklines` is false.
+
+#### 1d. Trend chart metric picker, expected-range band & small multiples (`POST /api/dashboard/chart/trend`)
+- `ChartOptions` adds optional:
+  - `metric: "conversion_pct" | "revenue" | "orders" | "aov" | "sessions" | "net_margin" | null` (default
+    `"conversion_pct"`). The existing `data.points` already returns all monthly columns (`net_margin` added optionally
+    per point); `options.metric` controls which metric `lens_overlay.expected_range` and `data.small_multiples` cover.
+  - `split_by: "device" | "region" | null` (small multiples). When set, `data` adds `small_multiples: { group: string,
+    points: { period, sessions, orders, conversion_pct, revenue, aov, net_margin? }[] }[]` (pinned in
+    `TrendDataAdditions` in `schemas.py`; open dict like other v1 chart data).
+- **`lens_overlay.expected_range`** (already pinned in `TrendLensAdditions` in Wave 5 pin 10, delivered by L-VIZ):
+  `{ period: string, metric: string, low: number, high: number }[]`. Computed from a trailing rolling window of prior
+  months (default trailing 6 months, minimum 3 prior months; earlier months omitted from the array) using a t-based
+  prediction interval `mean ± t_{df, 0.975} × s × sqrt(1 + 1/k)` on the selected `metric` (using per-day normalized values
+  multiplied by the month's calendar days for flow metrics `sessions`, `orders`, `revenue`, `net_margin` so 30- vs 31-day
+  months do not trigger false alarms). Non-negative metrics are floored at `0`.
+
+#### 1e. Channel economics (`POST /api/dashboard/channel-economics`)
+Answers whether Paid Social growth (and every paid channel/campaign) paid off (`docs/stats-audit.md` §7).
+- **Request (`ChannelEconomicsRequest`):** `{ filters, lens, level?: "channel" | "campaign", comparison_mode?,
+  comparison_window? }`. Default `level` is `"channel"`. Uploads return `400 bad_filter`.
+- **Response (`ChannelEconomicsResponse`):**
+  - `level`: `"channel" | "campaign"`
+  - `comparison_window`: human-readable window string (e.g. `"Dec 2025 – Nov 2026 · whole range"` or `"2026-Q3 vs 2026-Q2"`)
+  - `rows: ChannelEconomicsRow[]`: each row has `name`, `channel` (populated for campaign level; equals `name` for
+    channel level), `campaign_id` (null for channel level), `sessions`, `orders`, `spend` (USD, nullable), `revenue`
+    (USD), `net_margin` (USD), `cost_per_order` (`spend / orders`, USD, null when `spend` is null/0 or `orders == 0`),
+    `roas` (`revenue / spend`, ratio, null when `spend` is null or 0), `margin_per_session` (`net_margin / sessions`,
+    USD, null when `sessions == 0`), `net_contribution_per_session` (`(net_margin - spend) / sessions`, USD, null when
+    `spend` is null or `sessions == 0`), `small_cell` (`true` when `sessions < 30` or `orders < 5`), and in
+    `lens == "statistical"` only: `ci: { cost_per_order_ci, roas_ci, margin_per_session_ci, net_contribution_per_session_ci }`
+    (95% bootstrap `[low, high]` intervals, each null when its point estimate is null or `small_cell` is true).
+  - `overall: ChannelEconomicsSummary`: totals (`sessions`, `orders`, `spend`, `revenue`, `net_margin`,
+    `margin_per_session`, `net_contribution_per_session`) across all rows in scope, while `cost_per_order` and `roas`
+    are computed over **paid channels only (`spend > 0`)** (`paid_only_ratios: true`, clearly labelled in `spend_note`),
+    so $0-spend organic/direct orders do not artificially inflate blended ROAS or depress blended CPO.
+  - `spend_note: string | null`: enforces Wave 2 pin 2 spend-scope rule — when `filters.regions`, `filters.devices`, or
+    `filters.tiers` is active, `spend`, `cost_per_order`, `roas`, and `net_contribution_per_session` are `null` and
+    `spend_note` explains why (spend is only attributed by date and channel). When unfiltered, notes unpaid channels
+    (`Organic Search`, `Direct` have $0 spend so CPO and ROAS are n/a and overall CPO/ROAS cover paid channels only).
+  - `verdict: Verdict | null`: statistical lens only. Null on a single whole-range snapshot; when comparing two periods
+    (`comparison_mode` set), `verdict` judges the change in **`net_contribution_per_session` (USD)** (or
+    `margin_per_session` when spend is hidden by region/device/tier filters).
+  - `evidence_level: EvidenceLevel` (`"descriptive"`).
+  - `sql: SqlTrace`.
+
+### 2. Insight engine: Explore, What-changed, Root cause & Session budget (`L-INSIGHTS`)
+
+All four endpoints work on **NovaCart and uploaded CSVs** (except dollar impact, which is null on uploads without a
+known revenue column). Every statistical test uses `services/inference.py` and BH-FDR (`services/hypothesis.bh_fdr`).
+
+#### 2a. Explore mode scan (`POST /api/insights/explore`)
+Scans the dataset across every eligible dimension and metric for four finding families:
+`ExploreFamily = "rate_mix" | "segment_diff" | "changepoint" | "association"`.
+- **Request (`ExploreRequest`):** `{ filters, families?: ExploreFamily[], alpha?: 0.05, min_n?: 30, max_findings?: 20,
+  comparison_mode?, comparison_window? }`. `alpha` strictly in `(0, 1)`; `min_n` in `[5, 1000]` (default 30);
+  `max_findings` in `[1, 100]` (default 20). Omitting `families` scans all four. `comparison_mode`/`comparison_window`
+  govern period-comparison families (`rate_mix`, `segment_diff`) via `services/comparison.py`.
+- **Response (`ExploreResponse`):**
+  - `dataset`, `comparison_window` (nullable), `fdr_method: "bh"`, `alpha`, `n_tests` (total hypotheses tested across
+    the scan before truncation to `max_findings`), `n_significant` (count with `q_value < alpha`), `min_n`,
+    `small_cells_suppressed` (count of slices below `min_n` that were flagged or held back from raw ranking).
+  - `findings: ExploreFinding[]`: ranked `significant_after_fdr` first, then `|dollar_impact.per_month|` descending when
+    available else `|standardized effect|` descending (`effect_rank_score` captures the numeric sort key; UI also offers
+    a client-side sort toggle). Each finding carries:
+    - `id`, `family`, `title`, `summary` (plain language; associational verbs per D16), `metric`, `dimension` (nullable
+      for whole-series changepoints), `segment` (nullable).
+    - `verdict: Verdict` (reused from Wave 5 pin 1), `evidence_level: EvidenceLevel`.
+    - `p_value`, `q_value` (BH-FDR across all `n_tests` in the scan), `significant_after_fdr: bool`.
+    - `dollar_impact: DollarImpact | None` (reused from Wave 5 pin 6; USD/month at stake where computable).
+    - `effect_rank_score: float` (non-negative ranking score).
+    - `small_cell: bool`, `adjusted_estimate: float | None` (when `small_cell` is true, the UI greys out the raw slice
+      and shows the small-sample shrunk/adjusted estimate).
+    - `investigate: StatLabPreset` (one-click "Open in studio" handoff; may target any of the 5 `StatLabModule` values
+      including `"event_impact"`).
+    - `sql: SqlTrace` (the exact parameterized SQL for this finding).
+  - `sql: SqlTrace` (scan-level SQL summary).
+
+#### 2b. What-changed brief (`POST /api/insights/what-changed`)
+Powers the collapsible **What changed** brief at the top of the dashboard (`docs/stats-audit.md` §3 D15, §6).
+- **Request (`WhatChangedRequest`):** `{ filters, limit?: 3, comparison_mode?, comparison_window? }` (`limit` in `1..10`,
+  default `3`; defaults to `mom` via `services/comparison.py`).
+- **Window coherence rule:** **"changed in the window" means every returned finding must be computed strictly over the
+  resolved `comparison_window`** (current vs. previous period — or a changepoint whose date falls inside the current
+  period). Never mix findings from a different window (e.g. Q2→Q3) into a `"Nov 2026 vs Oct 2026"` brief. If no finding
+  in the window clears significance, return the top `limit` movements honestly labelled `inconclusive` /
+  `no_meaningful_change` and say so in `headline`.
+- **Response (`WhatChangedResponse`):**
+  - `dataset`, `comparison_window`, `headline` (one plain sentence summarizing the window), `n_total_scanned`.
+  - `findings: WhatChangedFinding[]` (at most `limit`, ranked by FDR-significance, dollar impact, and evidence level):
+    `id`, `rank` (1-based), `category: ExploreFamily`, `title`, `summary`, `metric`, `verdict: Verdict`,
+    `evidence_level: EvidenceLevel`, `dollar_impact: DollarImpact | None`, `q_value: Probability | None`,
+    `investigate: StatLabPreset`, `sql: SqlTrace`.
+  - `sql: SqlTrace`.
+
+#### 2c. Automated root cause (`POST /api/insights/root-cause`)
+Generalizes Kitagawa rate-and-mix decomposition across every eligible dimension (`channel`, `device`, `region`, `tier` on
+NovaCart; categorical columns with 2–50 values on uploads).
+- **Request (`RootCauseRequest`):** `{ filters, metric?: "converted", dimensions?: string[], comparison_mode?,
+  comparison_window? }`. Default `metric` is `"converted"` on NovaCart (also accepts `"aov"`, `"gross_revenue"`,
+  `"net_margin"`, `"checkout_latency_ms"`, or any numeric column on uploads). Unknown metric/dimension ⇒ `400 bad_filter`.
+- **Response (`RootCauseResponse`):**
+  - `dataset`, `metric`, `unit: VerdictUnit` (`"pp"` for binary conversion, else `"usd"` / `"ms"` / `"units"`),
+    `comparison_window`, `overall_previous`, `overall_current`, `total_change`.
+  - `dimensions: RootCauseDimension[]` (ordered by `abs(mix_effect)` + `abs(rate_effect)` / explanatory strength):
+    `dimension`, `total_change`, `total_change_ci: Interval | None`, `rate_effect`, `rate_effect_ci: Interval | None`,
+    `mix_effect`, `mix_effect_ci: Interval | None`, `mix_share_pct: float | None` (percent of `|rate_effect| + |mix_effect|`
+    attributable to mix), `simpson_detected: bool`, `segments_up: int`, `segments_total: int`, `sign_test_p`, `cmh_p`
+    (binary metrics only; null for continuous), `small_cells: int`, `drivers: RootCauseSegmentDriver[]` (per-segment
+    `segment`, `n_previous`, `n_current`, `previous_value`, `current_value`, `change`, `change_ci`, `previous_share_pct`,
+    `current_share_pct`, `rate_effect`, `mix_effect`, `small_cell`, `adjusted_value`), `verdict: Verdict`,
+    `evidence_level: EvidenceLevel` (`"descriptive"`), `investigate: StatLabPreset`, `sql: SqlTrace`.
+  - `sql: SqlTrace`.
+
+#### 2d. Session multiplicity budget (`POST /api/insights/session-budget`)
+Stateless, **advisory** FDR controller and SQL audit trail for tests run during a browser session. The ledger is
+**client-held in `sessionStorage`** (with an explicit logged **"Reset session"** action) — it is an analytical safeguard
+against p-hacking, **not** a security or compliance control.
+- **Request (`SessionBudgetRequest`):** `{ alpha?: 0.05, tests: SessionTestRecord[] }`. Each `SessionTestRecord` has
+  `id`, `ran_at` (ISO-8601 timestamp), `source` (`"hypothesis" | "regression" | "timeseries" | "distribution" |
+  "event_impact" | "explore" | "root_cause" | "kpi"`), `label`, `metric`, `p_value: Probability | None`,
+  `verdict_state: VerdictState | None`, `sql: SqlTrace`, plus optional multi-test scan fields:
+  - `family_size: int | None` (≥ 1, default 1): when an Explore scan (or multi-group test) runs `m` hypotheses, setting
+    `family_size = m` ensures the session budget counts all `m` hypotheses in `n_tests` and BH-FDR instead of counting
+    the scan as 1 test.
+  - `scan_id: str | None`: groups multiple logged findings from the same Explore scan so `family_size` is not
+    double-counted across findings sharing a `scan_id`.
+  - `scan_p_values: Probability[] | None`: optional full vector of p-values from a scan for exact BH-FDR rank order;
+    when omitted and `family_size > 1`, the extra `family_size - 1` hypotheses enter BH conservatively as `p = 1.0`.
+- **De-duplication rule:** re-running the identical test (matching `(source, normalized_sql, params)` where
+  `normalized_sql` collapses whitespace) updates the existing entry's `ran_at` rather than double-counting it in
+  `n_tests`.
+- **Response (`SessionBudgetResponse`):**
+  - `n_tests` (effective hypothesis count after de-duplication and `family_size` accounting), `n_with_p`, `alpha`,
+    `fdr_method: "bh"`, `n_raw_significant` (`p_value < alpha`), `n_fdr_significant` (`q_value < alpha`).
+  - `badge_text` (e.g. `"7 tests this session · FDR-adjusted"`).
+  - `warning: string | None` (populated when `n_raw_significant > n_fdr_significant`, explaining how many raw findings no
+    longer clear FDR).
+  - `entries: SessionBudgetEntry[]` (de-duplicated records enriched with `q_value`, `raw_significant`, `fdr_significant`,
+    `flipped_by_fdr`).
+  - `sql: SqlTrace`: flattened audit trail of every logged test's SQL entries (prefixed with `[<test id>]` in `label`),
+    ready for the SQL Inspector.
+
+### 3. Event Impact studio — 5th Stat Lab module (`L-DID`)
+
+Difference-in-differences (DiD) for a dated intervention with a treated and a control segment, an event-study plot
+(pre-trend check), relative-week-clustered standard errors, and monthly revenue at stake (`docs/stats-audit.md` §6).
+First flagship NovaCart case: the **2026-08-12** mobile checkout latency step (`device = "mobile"` treated vs
+`"desktop"` control; DATA_SPEC T6 step `+168.85 ms`, 16-week window DiD `+171.63 ms`).
+
+- **Options (`GET /api/statlab/options/{dataset}`):** adds optional `event_impact: EventImpactOptions | null`:
+  `{ metrics: MetricOption[], segment_by: GroupOption[], date_min: date | null, date_max: date | null, default_preset:
+  StatLabPreset | null }`. For NovaCart, `metrics` lists `checkout_latency_ms`, `converted`, `gross_revenue`,
+  `net_margin`, `sessions`, `orders`; `segment_by` lists `device`, `channel`, `region`, `tier`; `default_preset` points
+  at `2026-08-12`, `device`, `mobile` vs `desktop`, `checkout_latency_ms`. For uploads without a date column or eligible
+  categorical column, `event_impact` is `null`.
+- **Endpoint:** `POST /api/statlab/event-impact`
+- **Request (`EventImpactRequest`):**
+  - `filters: Filters`. **Global filter on `segment_by`:** the backend automatically drops any global filter matching
+    `segment_by` (e.g. `filters.devices` when `segment_by == "device"`) so both `treated` and `control` arms are
+    fetched, and records the dropped filter explicitly in both `sql: SqlTrace` and `interpretation.details.assumptions`.
+    `treated == control` ⇒ `400 bad_filter`.
+  - `metric: str` (unknown metric ⇒ `400 bad_filter`).
+  - `event_date: dt.date` (first day of the post-event window; must leave at least 2 pre-event and 2 post-event
+    relative-week bins, else `422 insufficient_data`).
+  - `segment_by: str`, `treated: str`, `control: str`.
+  - `pre_weeks: int` (optional, default `8`, range `2..52`) and `post_weeks: int` (optional, default `8`, range `2..52`):
+    symmetric or asymmetric event-study window around `event_date`.
+  - `freq: "W" | "D"` (optional, default `"W"`): display granularity for `parallel_trends` / `event_study`.
+  - `alpha: float` (optional, default `0.05`, strictly `(0, 1)`).
+  - `threshold: float | None` (optional, `> 0`, in `unit`; defaults: `converted` `0.5` pp, `checkout_latency_ms` `25` ms,
+    `gross_revenue` / `net_margin` `5` USD; `null` for uploads).
+- **Estimation & inference model (weekly treated−control gap series):**
+  - **Relative-week bins (also the clusters):** every row is assigned `rel_period = floor((date - event_date) / 7)` for
+    `rel_period in [-pre_weeks, post_weeks - 1]`. These `G = pre_weeks + post_weeks` relative-week bins are the clusters
+    (`cluster_unit: "week"`, `n_clusters = G`, `df = G - 1`) — not Monday-aligned calendar weeks, so the event boundary
+    never splits a cluster.
+  - **Weekly gap series:** for each bin `w`, compute `gap_w = y_bar(treated, w) - y_bar(control, w)` (difference in arm
+    means or conversion rates in bin `w`).
+  - **Static ATT:** `att = mean(gap_w for w >= 0) - mean(gap_w for w < 0)` with Welch / cluster-robust SE across the
+    relative-week bins (`se = sqrt(s_pre^2 / n_pre + s_post^2 / n_post)`), `t(G - 1)` CI and p-value. (This equals the
+    static TWFE DiD estimate on equal-weight weekly cells and is invariant to within-week shared shocks.)
+  - **Event-study leads & lags:** do **not** run saturated arm×week dummies with week-clustered SEs (which yields
+    degenerate SE = 0 and singular Wald tests). Instead, each lead/lag is `estimate_w = gap_w - gap_{-1}` (with
+    `rel_period == -1` omitted as reference: `estimate = 0.0`, `ci_low = ci_high = p_value = null`,
+    `is_reference = true`), with SE derived from the pooled within-pre / within-post residual SD `s_gap` of `gap_w`:
+    `se_w = s_gap * sqrt(2)` and `t(G - 2)` confidence intervals.
+  - **Pre-trend check (`PreTrendCheck`):** linear slope t-test on the pre-event gap series (`gap_w ~ rel_period` for
+    `w < 0`, `df = pre_weeks - 2`, reporting `slope`, `slope_se`, `joint_p_value`, `test: "slope_t"`), and/or F-test of
+    equal pre-period gaps against the residual gap variance (`test: "gap_f"`). `passed = (joint_p_value >= alpha)`. A
+    failed pre-trend check fails the `"Parallel pre-trends"` assumption and adds a prominent caution to `takeaway`.
+  - **Key assumptions (always reported in `interpretation.details.assumptions`):**
+    1. *Parallel pre-trends* (from `pre_trend.passed`).
+    2. *Enough clusters* (`n_clusters >= 12`; when `G < 12`, uses `t(G - 1)` and fails this assumption with a caveat —
+       wild cluster bootstrap is deferred to W7).
+    3. *No serial correlation across relative weeks* (weekly gap inference handles arbitrary within-week correlation and
+       shared shocks, but assumes week-to-week gap residuals are approximately uncorrelated; note lag-1 residual
+       autocorrelation when `|r_1| > 0.4`).
+    4. *No concurrent control shock* (reports `control_diff`).
+- **Response (`EventImpactResponse`):**
+  - Echoes: `metric`, `event_date`, `segment_by`, `treated`, `control`, `freq`.
+  - Headline DiD estimate: `att`, `se`, `ci_low`, `ci_high`, `p_value` (never rounded to `0.0`), `unit: VerdictUnit`.
+  - Clustering metadata: `cluster_unit: "week"`, `n_clusters`, `df`.
+  - `verdict: Verdict` (reusing Wave 5 pin 1; `basis: "rate"` for `converted`, `"mean"` for continuous/latency, `"per_day"`
+    for flow counts).
+  - `pre_trend: PreTrendCheck`: `{ joint_p_value, passed, lead_periods, max_abs_lead, slope?, slope_se?, test?, note }`.
+  - `group_means: DidGroupMeans`: `{ treated_pre, treated_post, control_pre, control_post, treated_diff, control_diff,
+    n_treated_pre, n_treated_post, n_control_pre, n_control_post }`, where `att == treated_diff - control_diff`.
+  - `event_study: EventStudyPoint[]` and `parallel_trends: ParallelTrendPoint[]`.
+  - `dollar_impact: DollarImpact | None` (reusing Wave 5 pin 6): monthly USD at stake (`per_month`, `ci_low`, `ci_high`).
+    For `converted`: `(att / 100) × treated post-event sessions/month × AOV`; for `gross_revenue` / `net_margin`:
+    `att × treated post-event orders/month`; for `checkout_latency_ms` or uploads: `null` (never fabricate a
+    latency-to-revenue elasticity).
+  - `interpretation: Interpretation` with `evidence_level: "quasi_experimental"`.
+  - `sql: SqlTrace`.
+
+### 4. SQL Workbench (`L-SQL-API`, `L-SQL-UI`)
+
+Follows `docs/DESIGN.md` §6.1. Dataset listing reuses `GET /api/datasets`.
+
+#### 4a. Endpoints
+| Method & path | Body / params | Response |
+|---|---|---|
+| `GET /api/sql/schema/{dataset}` | path `dataset` | `SqlSchemaResponse`: `{ dataset, dataset_name, source, total_rows, objects: { name, kind: "view"\|"table", row_count, columns: { name, dtype, role, nullable }[] }[] }` (governed `vw_*` views first, then base tables; `404 dataset_not_found` if unknown) |
+| `POST /api/sql/query` | `SqlQueryRequest`: `{ dataset, sql, params?, limit? }` (`limit` default 1,000, range `1..10_000`) | `SqlQueryResponse`: `{ dataset, columns: { name, dtype, role }[], rows: unknown[][], row_count, truncated, limit, elapsed_ms, sql: SqlTrace }` |
+| `POST /api/sql/export` | `SqlExportRequest`: `{ dataset, sql, params? }` | `200 text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="<dataset>_<yyyymmdd-hhmm>.csv"`, streaming up to **1,000,000** rows. Optional headers `X-StatLens-Row-Count` and `X-StatLens-Truncated` (`true`\|`false`) may be sent on a small buffered fast path and omitted on true streaming exports. |
+
+- **`params`:** optional list of bound `?` parameters, so "Open in SQL Workbench" from the SQL Inspector can load and
+  execute parameterized queries verbatim without string interpolation. Placeholder count is computed from the SQL
+  tokenizer (`services/sql_guard.count_placeholders`), so `?` inside string literals or comments is never counted;
+  length mismatch ⇒ `400 bad_filter`.
+- **Column `role`:** `"numeric" | "date" | "categorical" | "boolean" | "id"` (powers the schema panel & results grid
+  type icons).
+- **JSON value serialization in `rows`:** numbers as JSON numbers (non-finite `NaN`/`±Inf` serialized as `null`),
+  booleans as JSON booleans, `DATE`/`TIMESTAMP` as ISO-8601 strings, `DECIMAL` as float, `NULL` as JSON `null`.
+
+#### 4b. Security model (non-negotiable — hardened connection primary + `services/sql_guard.py` second layer)
+Because DuckDB shares one database instance per file per process (so per-cursor `SET` leaks across requests and a
+second connection with different config fails), **the hardened read-only connection in `app.db.database.get_conn(...,
+read_only=True)` is the primary security control**, and `services/sql_guard.py` is the **second defense-in-depth
+layer**. Resource caps are mandatory on both NovaCart and upload connections.
+
+1. **Primary control — hardened read-only connection (`app.db.database.READ_ONLY_CONFIG`):**
+   Every read-only connection (NovaCart and uploads) opens with `read_only=True` and:
+   - `enable_external_access = False` (blocks all filesystem, HTTP, and extension file access)
+   - `autoload_known_extensions = False` and `autoinstall_known_extensions = False` (blocks `httpfs`, `autocomplete` /
+     `sql_auto_complete`, `spatial` / `st_read`, `aws`, `sqlite`, `postgres`, etc.)
+   - `memory_limit = "1GB"`, `threads = 2`, `max_temp_directory_size = "128MB"` (mandatory resource caps)
+   - `lock_configuration = True` (prevents `SET`/`RESET` from ever mutating connection settings)
+   Error messages never echo server filesystem paths.
+2. **Second layer — single statement only (`services/sql_guard.py`):** validated with DuckDB's own `extract_statements`
+   (never regex). Empty / comment-only input ⇒ `400 sql_syntax_error`; `len(statements) > 1` ⇒ `400 sql_forbidden`.
+   Unknown DuckDB `StatementType` (`ValueError`, e.g. `UPDATE EXTENSIONS`) ⇒ `400 sql_forbidden`.
+3. **Second layer — statement allow-list (consistent with `DESIGN.md §6.1`):**
+   - Allowed: `SELECT ...`, `WITH ... SELECT ...`, `DESCRIBE ...` (`DESC`), `SHOW TABLES` / `SHOW <table>` (rejecting
+     `SHOW DATABASES` and `SHOW ALL TABLES`), and `EXPLAIN` / `EXPLAIN ANALYZE` wrapping an allowed read-only query
+     (subject to the same row/memory/timeout caps).
+   - **No `PRAGMA` statements** (matching `DESIGN.md §6.1` "no PRAGMA"; `DESCRIBE <table>` and
+     `SELECT * FROM pragma_table_info('<table>')` cover table-metadata inspection).
+   - Every other statement type (`INSERT`, `UPDATE`, `DELETE`, `MERGE_INTO`, `CREATE`, `CREATE_FUNC`, `DROP`, `ALTER`,
+     `COPY`, `COPY_DATABASE`, `ATTACH`, `DETACH`, `LOAD`/`INSTALL`, `EXTENSION`, `SET`, `VARIABLE_SET`, `CALL`,
+     `EXECUTE`, `PREPARE`, `TRANSACTION`, `VACUUM`, `EXPORT`, `ANALYZE`, `PRAGMA`, `MULTI`, top-level `FROM`/`TABLE`/
+     `SUMMARIZE`) is rejected with `400 sql_forbidden`.
+4. **Second layer — AST walk via `json_serialize_sql()`:**
+   - **Table functions (strict allow-list):** `TABLE_FUNCTION` nodes must be in `{"range", "generate_series", "unnest",
+     "pragma_table_info"}` (no catalog/non-`main` schema prefix). Every external, file, HTTP, extension, and catalog
+     table function (`read_csv*`, `read_parquet*`, `parquet_kv_metadata`, `parquet_bloom_probe`, `read_json*`,
+     `read_json_objects_auto`, `read_ndjson*`, `read_text`, `read_blob`, `read_xlsx`, `sniff_csv`, `glob`, `query`,
+     `query_table`, `iceberg_*`, `delta_*`, `postgres_*`, `mysql_*`, `sqlite_*`, `st_read`, `load_aws_credentials`,
+     `sql_auto_complete`, `duckdb_*`, `pragma_database_list`, `pragma_database_size`, `repeat_row`, etc.) is rejected
+     automatically with `400 sql_forbidden`.
+   - **Base tables & replacement scans:** DuckDB treats **both** string literals (`'secret.csv'`, `$$x.csv$$`,
+     `E'x.csv'`) **and** double-quoted identifiers (`"C:/x/secret.csv"`, `"secret.csv"`) in table position (including
+     `FROM`, `JOIN`, comma joins after subqueries, and `DESCRIBE`/`SHOW`) as file replacement scans. Every `BASE_TABLE`
+     AST node that is not a local CTE must be in `main` (no external catalog/schema), must belong to the active
+     dataset's `allowed_tables` catalog when provided by `L-SQL-API`, and must never be a string-literal or
+     quoted-identifier replacement scan (offline validation rejects all quoted identifiers and non-identifier names in
+     table position).
+   - **Scalar functions:** `FUNCTION` AST nodes reject environment/config/secret/file/HTTP functions (`getenv`,
+     `current_setting`, `which_secret`, `load_aws_credentials`, `http_get`, `http_post`, `sql_auto_complete`, etc.).
+5. **Row caps and query timeout:**
+   - `/api/sql/query`: server fetches at most `limit + 1` rows (default `limit = 1,000`, max `10,000`); if `limit + 1` rows
+     exist, returns `limit` rows with `truncated: true`. `limit < 1` or `limit > 10_000` ⇒ `422 bad_filter`.
+   - `/api/sql/export`: streams at most `1,000,000` rows as UTF-8 CSV.
+   - **Timeout:** `10` seconds per query (watchdog calls `conn.interrupt()`), returning `408 sql_timeout`.
+6. **Error shape (extends `ErrorResponse`):**
+   - Uses `{ error: { code, message, line?, column? } }`.
+   - New `ErrorCode` values: `"sql_forbidden"` (HTTP 400), `"sql_syntax_error"` (HTTP 400, with optional 1-based `line`
+     and `column` parsed from DuckDB's error when available), `"sql_timeout"` (HTTP 408).
+   - `line` and `column` are optional on `ErrorDetail` and omitted when null so existing error payloads do not change.
+
+#### 4c. Frontend modal contract (`L-SQL-UI`)
+- New dependencies (installed by `L-SQL-UI` only, **not** by `L-CONTRACT-W6`): `codemirror`, `@codemirror/lang-sql`,
+  `@codemirror/autocomplete`, `@codemirror/view`, `@codemirror/state`, `@codemirror/commands` (note in `L-SQL-UI` handoff).
+- Opened from a **SQL** button in `HeaderBar` and from an **"Open in SQL Workbench"** button inside `SqlDrawer` (passing
+  `{ dataset, sql, params }`).
+- Consumes `GET /api/datasets`, `GET /api/sql/schema/{dataset}`, `POST /api/sql/query`, and `POST /api/sql/export`.
+
+### 5. Plumbing and ownership (W6b; matches `docs/workflow/briefs/W6-COMMON.md`)
+- **`L-VIZ`:** `backend/app/routers/channel_economics.py`, new `backend/app/services/viz_*.py`, `backend/tests/test_viz_*.py`,
+  `backend/tests/test_api_channel_economics.py`, `frontend/src/components/ChannelEconomics*.tsx`,
+  `frontend/src/components/{DashboardGrid,KpiStrip}.tsx`, `frontend/src/charts/**`, `dashboard-channel-economics` +
+  trend mocks.
+- **`L-INSIGHTS`:** `backend/app/routers/insights.py`, new `backend/app/services/insights*.py`,
+  `backend/tests/test_insights_*.py`, `frontend/src/components/insights/**`, `insights-*.json` mocks.
+- **`L-DID`:** `backend/app/routers/event_impact.py`, new `backend/app/services/did.py`,
+  `backend/tests/test_stats_did.py`, `backend/tests/test_api_event_impact.py`,
+  `frontend/src/components/StatLab/EventImpactModule.tsx`, additive 4 DiD glossary entries in
+  `frontend/src/explain/glossary.ts`, `statlab-event-impact` + options mocks.
+- **`L-SQL-API`:** `backend/app/routers/sql_workbench.py`, `backend/app/services/{sql_workbench,sql_guard}.py`,
+  `backend/tests/test_sql_*.py`, additive `SqlTimeoutError` handler in `backend/app/main.py`, `sql-*.json` mocks.
+- **`L-SQL-UI`:** `frontend/src/components/SqlWorkbench/**`, CodeMirror deps in `frontend/package*.json`.
+- **Shared files (additive edits only, inside each lane's named slot; orchestrator resolves rebases):**
+  - `backend/app/routers/charts.py` (`L-VIZ`: `trend()` only) · `backend/app/routers/kpis.py` (`L-VIZ`: sparklines &
+    comparison mode) · `backend/app/services/profiler.py` & `backend/app/routers/datasets.py` (`L-DID`: `event_impact`
+    options) · `backend/app/services/bi_queries.py` (`L-VIZ`, `L-INSIGHTS`, `L-DID`: additive parameterized helpers) ·
+    `backend/app/services/upload_queries.py` (`L-INSIGHTS`, `L-DID`: additive helpers).
+  - `frontend/src/App.tsx` (`L-INSIGHTS`: Explore nav + What-changed brief slot; `L-SQL-UI`: workbench modal mount) ·
+    `frontend/src/components/HeaderBar.tsx` (`L-VIZ`: sticky filter bar / comparison mode / undo chip; `L-INSIGHTS`:
+    session budget pill; `L-SQL-UI`: SQL Workbench trigger button) · `frontend/src/components/SqlDrawer.tsx` (`L-SQL-UI`:
+    "Open in SQL Workbench" button) · `frontend/src/state/**` (`L-VIZ`: cross-filter undo stack; `L-INSIGHTS`:
+    session-budget `sessionStorage` ledger; `L-DID`: `"event_impact"` in `urlSync.ts`) ·
+    `frontend/src/components/StatLab/{StatLabWorkbench.tsx,vocabulary.ts,types.ts}` (`L-DID`: 5th tab).
+  - `backend/tests/test_schemas.py`: each W6b lane is pre-authorized to remove its own endpoint name(s) from
+    `W6_STUB_ENDPOINTS` when replacing its stub with live code (no CCR required).
+- W6b lanes keep `backend/app/schemas.py` and `docs/contracts/**` untouched; any typed-field change needs a Contract
+  Change Request in `BOARD.md`.

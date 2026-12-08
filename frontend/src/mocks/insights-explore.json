@@ -1,0 +1,306 @@
+{
+  "dataset": "novacart",
+  "comparison_window": "Dec 2025 – Nov 2026",
+  "fdr_method": "bh",
+  "alpha": 0.05,
+  "n_tests": 18,
+  "n_significant": 3,
+  "min_n": 30,
+  "small_cells_suppressed": 1,
+  "findings": [
+    {
+      "id": "exp-confounding-promo",
+      "family": "association",
+      "title": "SAVE20 promo is associated with −$41.41 lower net profit per order after adjusting for tier and tenure",
+      "summary": "Unadjusted averages make SAVE20 look profitable (+$6.47/order) because VIP customers use it 10× more often; adjusting for tier and tenure reverses the association to −$41.41/order (95% CI [−$49.88, −$32.95]).",
+      "metric": "net_margin",
+      "dimension": "promo",
+      "segment": "SAVE20",
+      "verdict": {
+        "state": "clear_change",
+        "estimate": -41.41,
+        "ci_low": -49.88,
+        "ci_high": -32.95,
+        "ci_level": 0.95,
+        "relative_pct": null,
+        "unit": "usd",
+        "threshold": 5.0,
+        "p_value": 0.0001,
+        "tost_p": 1.0,
+        "method": "Customer-clustered OLS adjusted for customer tier and tenure",
+        "basis": "mean"
+      },
+      "evidence_level": "adjusted_association",
+      "p_value": 0.0001,
+      "q_value": 0.0009,
+      "significant_after_fdr": true,
+      "dollar_impact": {
+        "per_month": -4830.0,
+        "ci_low": -5818.0,
+        "ci_high": -3843.0
+      },
+      "effect_rank_score": 96.4,
+      "small_cell": false,
+      "adjusted_estimate": null,
+      "investigate": {
+        "module": "regression",
+        "params": {
+          "outcome": "net_margin",
+          "predictors": [
+            "promo"
+          ],
+          "controls": [
+            "tenure_days",
+            "tier"
+          ],
+          "family": "ols"
+        },
+        "filters": {
+          "dataset": "novacart"
+        }
+      },
+      "sql": [
+        {
+          "label": "Promo net margin adjusted for tier and tenure",
+          "sql": "SELECT promo_code, tier, tenure_days, net_margin FROM vw_sessions WHERE order_id IS NOT NULL AND date BETWEEN ? AND ?",
+          "params": [
+            "2025-12-01",
+            "2026-11-30"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "exp-changepoint-mobile-latency",
+      "family": "changepoint",
+      "title": "Mobile checkout latency stepped up +168.85 ms on Aug 12, 2026 while desktop stayed flat",
+      "summary": "A level-shift intervention and mobile-vs-desktop DiD both isolate a sharp +20.6% jump in mobile checkout latency starting 2026-08-12.",
+      "metric": "checkout_latency_ms",
+      "dimension": "device",
+      "segment": "mobile",
+      "verdict": {
+        "state": "clear_change",
+        "estimate": 168.85,
+        "ci_low": 164.24,
+        "ci_high": 173.45,
+        "ci_level": 0.95,
+        "relative_pct": 20.61,
+        "unit": "ms",
+        "threshold": 25.0,
+        "p_value": 0.0001,
+        "tost_p": 1.0,
+        "method": "OLS level-shift intervention with Newey-West HAC SEs + block-bootstrap CUSUM",
+        "basis": "mean"
+      },
+      "evidence_level": "quasi_experimental",
+      "p_value": 0.0001,
+      "q_value": 0.0009,
+      "significant_after_fdr": true,
+      "dollar_impact": null,
+      "effect_rank_score": 91.2,
+      "small_cell": false,
+      "adjusted_estimate": null,
+      "investigate": {
+        "module": "event_impact",
+        "params": {
+          "metric": "checkout_latency_ms",
+          "event_date": "2026-08-12",
+          "segment_by": "device",
+          "treated": "mobile",
+          "control": "desktop"
+        },
+        "filters": {
+          "dataset": "novacart"
+        }
+      },
+      "sql": [
+        {
+          "label": "Daily checkout latency by device",
+          "sql": "SELECT date, device, avg_checkout_latency_ms FROM vw_mobile_latency_daily WHERE device IN (?, ?) ORDER BY date",
+          "params": [
+            "mobile",
+            "desktop"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "exp-ratemix-channel",
+      "family": "rate_mix",
+      "title": "Paid Social traffic growth created a −0.98 pp channel mix headwind in Q3",
+      "summary": "Every acquisition channel rose from Q2 to Q3 (6/6 up, sign test p = 0.031; rate effect +0.59 pp), yet Paid Social's +13.9 pp traffic share gain pulled the blended conversion rate down by −0.39 pp.",
+      "metric": "converted",
+      "dimension": "channel",
+      "segment": "Paid Social",
+      "verdict": {
+        "state": "clear_change",
+        "estimate": -0.9821,
+        "ci_low": -1.12,
+        "ci_high": -0.85,
+        "ci_level": 0.95,
+        "relative_pct": null,
+        "unit": "pp",
+        "threshold": 0.5,
+        "p_value": 0.001,
+        "tost_p": 1.0,
+        "method": "Kitagawa mix component with 2,000 bootstrap resamples",
+        "basis": "rate"
+      },
+      "evidence_level": "descriptive",
+      "p_value": 0.001,
+      "q_value": 0.006,
+      "significant_after_fdr": true,
+      "dollar_impact": {
+        "per_month": -6240.0,
+        "ci_low": -7120.0,
+        "ci_high": -5400.0
+      },
+      "effect_rank_score": 84.5,
+      "small_cell": false,
+      "adjusted_estimate": null,
+      "investigate": {
+        "module": "hypothesis",
+        "params": {
+          "metric": "converted",
+          "group_by": "quarter",
+          "groups": [
+            "2026-Q2",
+            "2026-Q3"
+          ]
+        },
+        "filters": {
+          "dataset": "novacart"
+        }
+      },
+      "sql": [
+        {
+          "label": "Channel funnel Q2 vs Q3",
+          "sql": "SELECT channel, quarter, COUNT(*) AS sessions, SUM(CASE WHEN converted THEN 1 ELSE 0 END) AS orders FROM vw_sessions WHERE quarter IN (?, ?) GROUP BY channel, quarter",
+          "params": [
+            "2026-Q2",
+            "2026-Q3"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "exp-segment-wholesale-aov",
+      "family": "segment_diff",
+      "title": "Q3 mean order value jumped +$22.54 (+17.6%) while median order value slipped −4.0%",
+      "summary": "Six Q3 wholesale orders ($6.6k–$12.6k) accounted for 6.0% of annual revenue and pulled the Q3 mean up despite retail AOV declining.",
+      "metric": "gross_revenue",
+      "dimension": "quarter",
+      "segment": "2026-Q3",
+      "verdict": {
+        "state": "clear_change",
+        "estimate": 22.54,
+        "ci_low": 3.4,
+        "ci_high": 58.05,
+        "ci_level": 0.95,
+        "relative_pct": 17.65,
+        "unit": "usd",
+        "threshold": 5.0,
+        "p_value": 0.016,
+        "tost_p": 0.895823,
+        "method": "Customer-clustered BCa bootstrap mean difference (Q3 vs Q2)",
+        "basis": "mean"
+      },
+      "evidence_level": "descriptive",
+      "p_value": 0.016,
+      "q_value": 0.072,
+      "significant_after_fdr": false,
+      "dollar_impact": {
+        "per_month": 14759.0,
+        "ci_low": 2226.0,
+        "ci_high": 38004.0
+      },
+      "effect_rank_score": 71.0,
+      "small_cell": false,
+      "adjusted_estimate": null,
+      "investigate": {
+        "module": "distribution",
+        "params": {
+          "metric": "gross_revenue",
+          "trim_pct": 0,
+          "segment": "all",
+          "qq": "lognormal"
+        },
+        "filters": {
+          "dataset": "novacart",
+          "date_from": "2026-07-01",
+          "date_to": "2026-09-30"
+        }
+      },
+      "sql": [
+        {
+          "label": "Q2 and Q3 order values",
+          "sql": "SELECT order_id, gross_revenue, is_wholesale FROM vw_order_values WHERE order_ts BETWEEN ? AND ?",
+          "params": [
+            "2026-04-01",
+            "2026-09-30"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "exp-smallcell-alumni-pilot",
+      "family": "segment_diff",
+      "title": "Alumni Pilot leads raw conversion (22.2%) on only 18 sessions — shrunk to 14.8%",
+      "summary": "This slice falls below the minimum sample threshold (n = 18 < 30). Small-sample hierarchical adjustment pulls its rate to 14.75% (within-channel average), not significant after FDR (q = 0.288).",
+      "metric": "converted",
+      "dimension": "campaign_name",
+      "segment": "Alumni Pilot",
+      "verdict": {
+        "state": "inconclusive",
+        "estimate": 8.94,
+        "ci_low": -10.2,
+        "ci_high": 28.08,
+        "ci_level": 0.95,
+        "relative_pct": 67.3,
+        "unit": "pp",
+        "threshold": 0.5,
+        "p_value": 0.0801,
+        "tost_p": 0.80628,
+        "method": "Exact binomial vs pooled rate with within-channel hierarchical shrinkage",
+        "basis": "rate"
+      },
+      "evidence_level": "descriptive",
+      "p_value": 0.0801,
+      "q_value": 0.28836,
+      "significant_after_fdr": false,
+      "dollar_impact": null,
+      "effect_rank_score": 18.2,
+      "small_cell": true,
+      "adjusted_estimate": 14.75,
+      "investigate": {
+        "module": "hypothesis",
+        "params": {
+          "metric": "converted",
+          "group_by": "campaign_name"
+        },
+        "filters": {
+          "dataset": "novacart"
+        }
+      },
+      "sql": [
+        {
+          "label": "Campaign performance",
+          "sql": "SELECT campaign_name, channel, sessions, orders, conversion_rate FROM vw_campaign_performance WHERE campaign_name = ?",
+          "params": [
+            "Alumni Pilot"
+          ]
+        }
+      ]
+    }
+  ],
+  "sql": [
+    {
+      "label": "Explore scan overview",
+      "sql": "SELECT COUNT(*) AS sessions, SUM(CASE WHEN converted THEN 1 ELSE 0 END) AS orders FROM vw_sessions WHERE date BETWEEN ? AND ?",
+      "params": [
+        "2025-12-01",
+        "2026-11-30"
+      ]
+    }
+  ]
+}

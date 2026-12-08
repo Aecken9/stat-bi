@@ -1,0 +1,892 @@
+{
+  "dataset": "novacart",
+  "dataset_name": "NovaCart E-Commerce & Digital Marketing",
+  "source": "builtin",
+  "total_rows": 71272,
+  "objects": [
+    {
+      "name": "vw_campaign_performance",
+      "kind": "view",
+      "row_count": 18,
+      "columns": [
+        {
+          "name": "campaign_id",
+          "dtype": "INTEGER",
+          "role": "id",
+          "nullable": true
+        },
+        {
+          "name": "campaign_name",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": true
+        },
+        {
+          "name": "channel",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": true
+        },
+        {
+          "name": "start_date",
+          "dtype": "DATE",
+          "role": "date",
+          "nullable": true
+        },
+        {
+          "name": "end_date",
+          "dtype": "DATE",
+          "role": "date",
+          "nullable": true
+        },
+        {
+          "name": "sessions",
+          "dtype": "BIGINT",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "orders",
+          "dtype": "BIGINT",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "conversion_rate",
+          "dtype": "DOUBLE",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "spend",
+          "dtype": "DOUBLE",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "revenue",
+          "dtype": "DOUBLE",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "net_margin",
+          "dtype": "DOUBLE",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "roi",
+          "dtype": "DOUBLE",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "monthly_spend",
+          "dtype": "DOUBLE",
+          "role": "numeric",
+          "nullable": true
+        }
+      ]
+    },
+    {
+      "name": "vw_channel_funnel",
+      "kind": "view",
+      "row_count": 72,
+      "columns": [
+        {
+          "name": "channel",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": true
+        },
+        {
+          "name": "month",
+          "dtype": "DATE",
+          "role": "date",
+          "nullable": true
+        },
+        {
+          "name": "sessions",
+          "dtype": "BIGINT",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "orders",
+          "dtype": "BIGINT",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "conversion_rate",
+          "dtype": "DOUBLE",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "revenue",
+          "dtype": "DOUBLE",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "net_margin",
+          "dtype": "DOUBLE",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "spend",
+          "dtype": "DOUBLE",
+          "role": "numeric",
+          "nullable": true
+        }
+      ]
+    },
+    {
+      "name": "vw_customer_ltv",
+      "kind": "view",
+      "row_count": 4500,
+      "columns": [
+        {
+          "name": "customer_id",
+          "dtype": "INTEGER",
+          "role": "id",
+          "nullable": true
+        },
+        {
+          "name": "signup_date",
+          "dtype": "DATE",
+          "role": "date",
+          "nullable": true
+        },
+        {
+          "name": "region",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": true
+        },
+        {
+          "name": "tier",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": true
+        },
+        {
+          "name": "is_wholesale",
+          "dtype": "BOOLEAN",
+          "role": "boolean",
+          "nullable": true
+        },
+        {
+          "name": "tenure_days",
+          "dtype": "BIGINT",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "order_count",
+          "dtype": "BIGINT",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "lifetime_revenue",
+          "dtype": "DOUBLE",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "lifetime_net_margin",
+          "dtype": "DOUBLE",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "used_promo",
+          "dtype": "BOOLEAN",
+          "role": "boolean",
+          "nullable": true
+        }
+      ]
+    },
+    {
+      "name": "vw_daily_kpis",
+      "kind": "view",
+      "row_count": 365,
+      "columns": [
+        {
+          "name": "date",
+          "dtype": "DATE",
+          "role": "date",
+          "nullable": true
+        },
+        {
+          "name": "sessions",
+          "dtype": "BIGINT",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "orders",
+          "dtype": "BIGINT",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "conversion_rate",
+          "dtype": "DOUBLE",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "revenue",
+          "dtype": "DOUBLE",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "aov",
+          "dtype": "DOUBLE",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "net_margin",
+          "dtype": "DOUBLE",
+          "role": "numeric",
+          "nullable": true
+        }
+      ]
+    },
+    {
+      "name": "vw_dataset_row_counts",
+      "kind": "view",
+      "row_count": 5,
+      "columns": [
+        {
+          "name": "table_name",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": true
+        },
+        {
+          "name": "row_count",
+          "dtype": "BIGINT",
+          "role": "numeric",
+          "nullable": true
+        }
+      ]
+    },
+    {
+      "name": "vw_mobile_latency_daily",
+      "kind": "view",
+      "row_count": 1095,
+      "columns": [
+        {
+          "name": "date",
+          "dtype": "DATE",
+          "role": "date",
+          "nullable": true
+        },
+        {
+          "name": "device",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": true
+        },
+        {
+          "name": "sessions",
+          "dtype": "BIGINT",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "avg_checkout_latency_ms",
+          "dtype": "DOUBLE",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "p75_checkout_latency_ms",
+          "dtype": "DOUBLE",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "p95_checkout_latency_ms",
+          "dtype": "DOUBLE",
+          "role": "numeric",
+          "nullable": true
+        }
+      ]
+    },
+    {
+      "name": "vw_monthly_kpis",
+      "kind": "view",
+      "row_count": 12,
+      "columns": [
+        {
+          "name": "month",
+          "dtype": "DATE",
+          "role": "date",
+          "nullable": true
+        },
+        {
+          "name": "sessions",
+          "dtype": "BIGINT",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "orders",
+          "dtype": "BIGINT",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "conversion_rate",
+          "dtype": "DOUBLE",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "revenue",
+          "dtype": "DOUBLE",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "aov",
+          "dtype": "DOUBLE",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "net_margin",
+          "dtype": "DOUBLE",
+          "role": "numeric",
+          "nullable": true
+        }
+      ]
+    },
+    {
+      "name": "vw_order_values",
+      "kind": "view",
+      "row_count": 7634,
+      "columns": [
+        {
+          "name": "order_id",
+          "dtype": "BIGINT",
+          "role": "id",
+          "nullable": false
+        },
+        {
+          "name": "session_id",
+          "dtype": "BIGINT",
+          "role": "id",
+          "nullable": false
+        },
+        {
+          "name": "customer_id",
+          "dtype": "INTEGER",
+          "role": "id",
+          "nullable": false
+        },
+        {
+          "name": "campaign_id",
+          "dtype": "INTEGER",
+          "role": "id",
+          "nullable": true
+        },
+        {
+          "name": "product_id",
+          "dtype": "INTEGER",
+          "role": "id",
+          "nullable": false
+        },
+        {
+          "name": "category",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": false
+        },
+        {
+          "name": "order_ts",
+          "dtype": "TIMESTAMP",
+          "role": "date",
+          "nullable": false
+        },
+        {
+          "name": "quantity",
+          "dtype": "INTEGER",
+          "role": "numeric",
+          "nullable": false
+        },
+        {
+          "name": "gross_revenue",
+          "dtype": "DECIMAL(12,2)",
+          "role": "numeric",
+          "nullable": false
+        },
+        {
+          "name": "discount_amount",
+          "dtype": "DECIMAL(12,2)",
+          "role": "numeric",
+          "nullable": false
+        },
+        {
+          "name": "cogs",
+          "dtype": "DECIMAL(12,2)",
+          "role": "numeric",
+          "nullable": false
+        },
+        {
+          "name": "net_margin",
+          "dtype": "DECIMAL(12,2)",
+          "role": "numeric",
+          "nullable": false
+        },
+        {
+          "name": "promo_code",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": true
+        },
+        {
+          "name": "is_wholesale",
+          "dtype": "BOOLEAN",
+          "role": "boolean",
+          "nullable": false
+        },
+        {
+          "name": "channel",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": false
+        },
+        {
+          "name": "device",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": false
+        },
+        {
+          "name": "region",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": false
+        },
+        {
+          "name": "tier",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": false
+        }
+      ]
+    },
+    {
+      "name": "vw_sessions",
+      "kind": "view",
+      "row_count": 59000,
+      "columns": [
+        {
+          "name": "session_id",
+          "dtype": "BIGINT",
+          "role": "id",
+          "nullable": false
+        },
+        {
+          "name": "session_ts",
+          "dtype": "TIMESTAMP",
+          "role": "date",
+          "nullable": false
+        },
+        {
+          "name": "date",
+          "dtype": "DATE",
+          "role": "date",
+          "nullable": true
+        },
+        {
+          "name": "month",
+          "dtype": "DATE",
+          "role": "date",
+          "nullable": true
+        },
+        {
+          "name": "customer_id",
+          "dtype": "INTEGER",
+          "role": "id",
+          "nullable": true
+        },
+        {
+          "name": "tier",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": false
+        },
+        {
+          "name": "is_wholesale",
+          "dtype": "BOOLEAN",
+          "role": "boolean",
+          "nullable": true
+        },
+        {
+          "name": "campaign_id",
+          "dtype": "INTEGER",
+          "role": "id",
+          "nullable": true
+        },
+        {
+          "name": "channel",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": false
+        },
+        {
+          "name": "device",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": false
+        },
+        {
+          "name": "region",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": false
+        },
+        {
+          "name": "checkout_latency_ms",
+          "dtype": "INTEGER",
+          "role": "numeric",
+          "nullable": false
+        },
+        {
+          "name": "converted",
+          "dtype": "BOOLEAN",
+          "role": "boolean",
+          "nullable": false
+        },
+        {
+          "name": "order_id",
+          "dtype": "BIGINT",
+          "role": "id",
+          "nullable": false
+        },
+        {
+          "name": "product_id",
+          "dtype": "INTEGER",
+          "role": "id",
+          "nullable": false
+        },
+        {
+          "name": "quantity",
+          "dtype": "INTEGER",
+          "role": "numeric",
+          "nullable": false
+        },
+        {
+          "name": "gross_revenue",
+          "dtype": "DECIMAL(12,2)",
+          "role": "numeric",
+          "nullable": false
+        },
+        {
+          "name": "discount_amount",
+          "dtype": "DECIMAL(12,2)",
+          "role": "numeric",
+          "nullable": false
+        },
+        {
+          "name": "promo_code",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": true
+        },
+        {
+          "name": "cogs",
+          "dtype": "DECIMAL(12,2)",
+          "role": "numeric",
+          "nullable": false
+        },
+        {
+          "name": "net_margin",
+          "dtype": "DECIMAL(12,2)",
+          "role": "numeric",
+          "nullable": false
+        },
+        {
+          "name": "quarter",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": true
+        },
+        {
+          "name": "tenure_days",
+          "dtype": "BIGINT",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "campaign_name",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": false
+        }
+      ]
+    },
+    {
+      "name": "dim_campaigns",
+      "kind": "table",
+      "row_count": 18,
+      "columns": [
+        {
+          "name": "campaign_id",
+          "dtype": "INTEGER",
+          "role": "id",
+          "nullable": false
+        },
+        {
+          "name": "campaign_name",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": false
+        },
+        {
+          "name": "channel",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": false
+        },
+        {
+          "name": "monthly_spend",
+          "dtype": "DECIMAL(12,2)",
+          "role": "numeric",
+          "nullable": false
+        },
+        {
+          "name": "start_date",
+          "dtype": "DATE",
+          "role": "date",
+          "nullable": false
+        },
+        {
+          "name": "end_date",
+          "dtype": "DATE",
+          "role": "date",
+          "nullable": false
+        }
+      ]
+    },
+    {
+      "name": "dim_customers",
+      "kind": "table",
+      "row_count": 4500,
+      "columns": [
+        {
+          "name": "customer_id",
+          "dtype": "INTEGER",
+          "role": "id",
+          "nullable": false
+        },
+        {
+          "name": "signup_date",
+          "dtype": "DATE",
+          "role": "date",
+          "nullable": false
+        },
+        {
+          "name": "region",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": false
+        },
+        {
+          "name": "tier",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": false
+        },
+        {
+          "name": "is_wholesale",
+          "dtype": "BOOLEAN",
+          "role": "boolean",
+          "nullable": false
+        }
+      ]
+    },
+    {
+      "name": "dim_products",
+      "kind": "table",
+      "row_count": 120,
+      "columns": [
+        {
+          "name": "product_id",
+          "dtype": "INTEGER",
+          "role": "id",
+          "nullable": false
+        },
+        {
+          "name": "category",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": false
+        },
+        {
+          "name": "unit_price",
+          "dtype": "DECIMAL(10,2)",
+          "role": "numeric",
+          "nullable": false
+        },
+        {
+          "name": "unit_cost",
+          "dtype": "DECIMAL(10,2)",
+          "role": "numeric",
+          "nullable": false
+        }
+      ]
+    },
+    {
+      "name": "fact_orders",
+      "kind": "table",
+      "row_count": 7634,
+      "columns": [
+        {
+          "name": "order_id",
+          "dtype": "BIGINT",
+          "role": "id",
+          "nullable": false
+        },
+        {
+          "name": "session_id",
+          "dtype": "BIGINT",
+          "role": "id",
+          "nullable": false
+        },
+        {
+          "name": "customer_id",
+          "dtype": "INTEGER",
+          "role": "id",
+          "nullable": false
+        },
+        {
+          "name": "campaign_id",
+          "dtype": "INTEGER",
+          "role": "id",
+          "nullable": true
+        },
+        {
+          "name": "product_id",
+          "dtype": "INTEGER",
+          "role": "id",
+          "nullable": false
+        },
+        {
+          "name": "order_ts",
+          "dtype": "TIMESTAMP",
+          "role": "date",
+          "nullable": false
+        },
+        {
+          "name": "quantity",
+          "dtype": "INTEGER",
+          "role": "numeric",
+          "nullable": false
+        },
+        {
+          "name": "gross_revenue",
+          "dtype": "DECIMAL(12,2)",
+          "role": "numeric",
+          "nullable": false
+        },
+        {
+          "name": "discount_amount",
+          "dtype": "DECIMAL(12,2)",
+          "role": "numeric",
+          "nullable": false
+        },
+        {
+          "name": "promo_code",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": true
+        },
+        {
+          "name": "cogs",
+          "dtype": "DECIMAL(12,2)",
+          "role": "numeric",
+          "nullable": false
+        },
+        {
+          "name": "net_margin",
+          "dtype": "DECIMAL(12,2)",
+          "role": "numeric",
+          "nullable": false
+        }
+      ]
+    },
+    {
+      "name": "fact_sessions",
+      "kind": "table",
+      "row_count": 59000,
+      "columns": [
+        {
+          "name": "session_id",
+          "dtype": "BIGINT",
+          "role": "id",
+          "nullable": false
+        },
+        {
+          "name": "session_ts",
+          "dtype": "TIMESTAMP",
+          "role": "date",
+          "nullable": false
+        },
+        {
+          "name": "customer_id",
+          "dtype": "INTEGER",
+          "role": "id",
+          "nullable": true
+        },
+        {
+          "name": "campaign_id",
+          "dtype": "INTEGER",
+          "role": "id",
+          "nullable": true
+        },
+        {
+          "name": "channel",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": false
+        },
+        {
+          "name": "device",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": false
+        },
+        {
+          "name": "region",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": false
+        },
+        {
+          "name": "checkout_latency_ms",
+          "dtype": "INTEGER",
+          "role": "numeric",
+          "nullable": false
+        },
+        {
+          "name": "converted",
+          "dtype": "BOOLEAN",
+          "role": "boolean",
+          "nullable": false
+        }
+      ]
+    }
+  ]
+}

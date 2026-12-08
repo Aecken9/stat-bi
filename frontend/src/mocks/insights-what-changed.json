@@ -1,0 +1,176 @@
+{
+  "dataset": "novacart",
+  "comparison_window": "Nov 2026 vs Oct 2026",
+  "headline": "No metric showed a clear change in Nov 2026 vs Oct 2026: sessions per day stayed within ±5% (no meaningful change), while revenue/day (−7.55%) and conversion (−0.71 pp) remain inconclusive.",
+  "findings": [
+    {
+      "id": "wc-nov-revenue-per-day",
+      "rank": 1,
+      "category": "segment_diff",
+      "title": "Revenue per day moved −7.55% in Nov vs Oct (inconclusive, p = 0.294)",
+      "summary": "Total revenue fell −10.5% partly because November has 30 days vs October's 31. On a per-day basis (−7.55%, 95% CI [−21.8%, +6.73%]), the change spans both zero and the ±5% threshold.",
+      "metric": "gross_revenue",
+      "verdict": {
+        "state": "inconclusive",
+        "estimate": -7.55,
+        "ci_low": -21.8,
+        "ci_high": 6.73,
+        "ci_level": 0.95,
+        "relative_pct": -7.55,
+        "unit": "pct",
+        "threshold": 5.0,
+        "p_value": 0.294,
+        "tost_p": 0.637,
+        "method": "Welch t-test on daily revenue (total ÷ calendar days), delta-method % CI",
+        "basis": "per_day"
+      },
+      "evidence_level": "descriptive",
+      "dollar_impact": {
+        "per_month": -5508.0,
+        "ci_low": -15903.0,
+        "ci_high": 4910.0
+      },
+      "q_value": 0.931,
+      "investigate": {
+        "module": "hypothesis",
+        "params": {
+          "metric": "gross_revenue",
+          "group_by": "month",
+          "groups": [
+            "2026-10",
+            "2026-11"
+          ]
+        },
+        "filters": {
+          "dataset": "novacart"
+        }
+      },
+      "sql": [
+        {
+          "label": "Daily revenue: Oct vs Nov 2026",
+          "sql": "SELECT date, revenue FROM vw_daily_kpis WHERE date BETWEEN ? AND ? ORDER BY date",
+          "params": [
+            "2026-10-01",
+            "2026-11-30"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "wc-nov-conversion",
+      "rank": 2,
+      "category": "rate_mix",
+      "title": "Conversion dipped −0.71 pp (−5.5%) in Nov vs Oct, within sampling noise (p = 0.313)",
+      "summary": "Conversion moved from 12.99% (600/4,620) in October to 12.28% (550/4,480) in November; the customer-clustered 95% CI [−2.09, +0.67] pp spans zero and the ±0.50 pp action threshold.",
+      "metric": "converted",
+      "verdict": {
+        "state": "inconclusive",
+        "estimate": -0.71,
+        "ci_low": -2.09,
+        "ci_high": 0.67,
+        "ci_level": 0.95,
+        "relative_pct": -5.47,
+        "unit": "pp",
+        "threshold": 0.5,
+        "p_value": 0.3126,
+        "tost_p": 0.6172,
+        "method": "Customer-clustered two-proportion interval (6,352 clusters, deff = 1.019)",
+        "basis": "rate"
+      },
+      "evidence_level": "descriptive",
+      "dollar_impact": {
+        "per_month": -4193.0,
+        "ci_low": -12328.0,
+        "ci_high": 3943.0
+      },
+      "q_value": 0.931,
+      "investigate": {
+        "module": "hypothesis",
+        "params": {
+          "metric": "converted",
+          "group_by": "month",
+          "groups": [
+            "2026-10",
+            "2026-11"
+          ]
+        },
+        "filters": {
+          "dataset": "novacart"
+        }
+      },
+      "sql": [
+        {
+          "label": "Conversion rate: Oct vs Nov 2026",
+          "sql": "SELECT month, sessions, orders, conversion_rate FROM vw_monthly_kpis WHERE month IN (?, ?) ORDER BY month",
+          "params": [
+            "2026-10-01",
+            "2026-11-01"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "wc-nov-sessions-per-day",
+      "rank": 3,
+      "category": "segment_diff",
+      "title": "Sessions per day held flat (+0.20%/day) in Nov vs Oct — no meaningful change",
+      "summary": "Total sessions fell −3.03% solely from one fewer calendar day (30 vs 31). Daily traffic moved +0.20% (95% CI [−4.46%, +4.86%]), lying strictly inside ±5% (TOST p = 0.022).",
+      "metric": "sessions",
+      "verdict": {
+        "state": "no_meaningful_change",
+        "estimate": 0.202,
+        "ci_low": -4.46,
+        "ci_high": 4.86,
+        "ci_level": 0.95,
+        "relative_pct": 0.202,
+        "unit": "pct",
+        "threshold": 5.0,
+        "p_value": 0.931,
+        "tost_p": 0.0218,
+        "method": "Welch t-test on daily sessions (total ÷ calendar days), TOST at ±5%",
+        "basis": "per_day"
+      },
+      "evidence_level": "descriptive",
+      "dollar_impact": {
+        "per_month": 142.0,
+        "ci_low": -3130.0,
+        "ci_high": 3414.0
+      },
+      "q_value": 0.931,
+      "investigate": {
+        "module": "timeseries",
+        "params": {
+          "metric": "sessions",
+          "freq": "D",
+          "horizon": 30
+        },
+        "filters": {
+          "dataset": "novacart",
+          "date_from": "2026-10-01",
+          "date_to": "2026-11-30"
+        }
+      },
+      "sql": [
+        {
+          "label": "Daily sessions: Oct vs Nov 2026",
+          "sql": "SELECT date, sessions FROM vw_daily_kpis WHERE date BETWEEN ? AND ? ORDER BY date",
+          "params": [
+            "2026-10-01",
+            "2026-11-30"
+          ]
+        }
+      ]
+    }
+  ],
+  "n_total_scanned": 8,
+  "sql": [
+    {
+      "label": "Nov vs Oct 2026 KPI window",
+      "sql": "SELECT month, sessions, orders, conversion_rate, revenue, aov FROM vw_monthly_kpis WHERE month IN (?, ?) ORDER BY month",
+      "params": [
+        "2026-10-01",
+        "2026-11-01"
+      ]
+    }
+  ]
+}

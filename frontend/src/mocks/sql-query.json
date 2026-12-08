@@ -1,0 +1,99 @@
+{
+  "dataset": "novacart",
+  "columns": [
+    {
+      "name": "channel",
+      "dtype": "VARCHAR",
+      "role": "categorical"
+    },
+    {
+      "name": "sessions",
+      "dtype": "HUGEINT",
+      "role": "numeric"
+    },
+    {
+      "name": "orders",
+      "dtype": "HUGEINT",
+      "role": "numeric"
+    },
+    {
+      "name": "conversion_pct",
+      "dtype": "DOUBLE",
+      "role": "numeric"
+    },
+    {
+      "name": "revenue",
+      "dtype": "DOUBLE",
+      "role": "numeric"
+    },
+    {
+      "name": "spend",
+      "dtype": "DOUBLE",
+      "role": "numeric"
+    }
+  ],
+  "rows": [
+    [
+      "Organic Search",
+      14722,
+      1969,
+      13.37,
+      247322.5,
+      0.0
+    ],
+    [
+      "Email",
+      9632,
+      1598,
+      16.59,
+      205906.27,
+      5760.0
+    ],
+    [
+      "Paid Search",
+      10843,
+      1466,
+      13.52,
+      196144.87,
+      28800.0
+    ],
+    [
+      "Direct",
+      8354,
+      1045,
+      12.51,
+      153578.73,
+      0.0
+    ],
+    [
+      "Referral",
+      6655,
+      911,
+      13.69,
+      122760.93,
+      7568.0
+    ],
+    [
+      "Paid Social",
+      8794,
+      645,
+      7.33,
+      80287.07,
+      14370.0
+    ]
+  ],
+  "row_count": 6,
+  "truncated": false,
+  "limit": 1000,
+  "elapsed_ms": 4.2,
+  "sql": [
+    {
+      "label": "SQL Workbench query",
+      "sql": "SELECT channel, SUM(sessions) AS sessions, SUM(orders) AS orders, ROUND(100.0 * SUM(orders) / NULLIF(SUM(sessions), 0), 2) AS conversion_pct, ROUND(SUM(revenue), 2) AS revenue, ROUND(SUM(spend), 2) AS spend FROM vw_channel_funnel WHERE month BETWEEN ? AND ? GROUP BY channel ORDER BY revenue DESC",
+      "params": [
+        "2025-12-01",
+        "2026-11-01"
+      ]
+    }
+  ]
+}
