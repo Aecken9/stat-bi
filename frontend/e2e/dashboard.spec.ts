@@ -23,7 +23,7 @@ test('loads in Traditional BI with the KPI strip', async ({ page }) => {
   const conversion = kpiCard(page, 'conversion');
   await expect(conversion).toContainText('12.28%');
   await expect(conversion).toContainText('Prev: 12.99%');
-  await expect(conversion).toContainText('-5.5%');
+  await expect(conversion).toContainText('−5.5%'); // U+2212 minus (LANGUAGE.md)
   await expect(conversion).toContainText('Point est.');
   await expect(conversion).not.toContainText('Noise');
   // The audit has arrived, and Traditional BI still shows none of it.
