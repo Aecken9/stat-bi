@@ -174,4 +174,5 @@ def test_logit_reports_its_diagnostics_without_clustering(api_client):
     assert payload["treatment"].startswith("channel[")
     assert [row["kind"] for row in payload["sensitivity"]] == ["main"]
     assert payload["clustered_by"] is None and payload["influence"] is None
+    assert "clusters" not in payload["interpretation"]["details"]["statistics"]
     assert payload["e_value"]["estimate"] >= 1

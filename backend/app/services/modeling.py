@@ -772,8 +772,9 @@ def naive_vs_adjusted(
         "max_vif": max_vif,
         "treatment_vif": treatment_vif,
         "n": len(frame),
-        "clusters": n_clusters if clustered else None,
     }
+    if clustered:  # only a clustered fit has a cluster count to report
+        statistics["clusters"] = n_clusters
     if family == "ols":
         residuals = np.asarray(result.resid, dtype=float)
         fitted = np.asarray(result.fittedvalues, dtype=float)

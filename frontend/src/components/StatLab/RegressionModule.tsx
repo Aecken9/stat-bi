@@ -372,6 +372,14 @@ export function RegressionModule({
   const ranOutcome = runModel ? ((JSON.parse(runModel) as unknown[])[0] as string) : outcome;
   const usd = metricUnit(dataset, ranOutcome) === 'usd';
   const treatmentTerm = response?.treatment ?? response?.adjusted[1]?.term ?? null;
+  // Plain name for prose (LANGUAGE.md §4): `channel[Paid Social]` reads "Channel: Paid Social".
+  const treatmentName = useMemo(() => {
+    if (!treatmentTerm) return null;
+    const match = /^([^[]+)\[(.+)\]$/.exec(treatmentTerm);
+    return match
+      ? `${predictorLabel(dataset, match[1])}: ${match[2]}`
+      : predictorLabel(dataset, treatmentTerm);
+  }, [dataset, treatmentTerm]);
   const treatmentCoef = useMemo(
     () => response?.adjusted.find((c) => c.term === treatmentTerm) ?? null,
     [response, treatmentTerm],
@@ -658,7 +666,7 @@ export function RegressionModule({
           text:
             (runFamily === 'logit'
               ? 'Log-Odds Coefficient (95% CI)'
-              : 'Effect Estimate (95% CI)') +
+              : 'Estimate (95% CI)') +
             (showStandardized ? ' · adjusted numeric inputs per 2 SD' : ''),
         },
         zeroline: true,
@@ -1052,9 +1060,9 @@ export function RegressionModule({
             />
             <p className="min-w-0 flex-1">
               This is an <Term id="adjusted_association">adjusted association</Term>: what is left
-              of the {treatmentTerm ?? 'driver'} gap once the controls are held equal. A{' '}
+              of the {treatmentName ?? 'driver'} gap once the controls are held equal. A{' '}
               <Term id="confounder">confounder</Term> you did not include can still explain it, so
-              it is not the effect of {treatmentTerm ?? 'the driver'}. A randomized holdout
+              it is not the effect of {treatmentName ?? 'the driver'}. A randomized holdout
               settles it.
             </p>
             <ConceptButton id="driver_vs_confounder" label="Explain drivers vs. confounders" />
@@ -1115,7 +1123,7 @@ export function RegressionModule({
                 </span>
                 the controls explain{' '}
                 {Math.max(0, 100 * (1 - 1 / response.treatment_vif)).toFixed(0)}% of{' '}
-                {treatmentTerm ?? 'the treatment'}, so the adjusted estimate rests on the few rows
+                {treatmentName ?? 'the treatment'}, so the adjusted estimate rests on the few rows
                 where they disagree.
               </div>
             )}
@@ -1163,7 +1171,7 @@ export function RegressionModule({
             >
               <div className="text-[11px] font-medium text-ink-muted">
                 <Term id="adjusted_association">Adjusted association</Term>
-                {treatmentTerm ? ` · ${treatmentTerm}` : ''}
+                {treatmentName ? ` · ${treatmentName}` : ''}
               </div>
               <div
                 className="mt-1 tabular-nums text-xl font-semibold"
@@ -1197,9 +1205,11 @@ export function RegressionModule({
               </div>
               <div className="mt-1 text-xs text-ink-secondary">
                 {response.e_value
-                  ? response.e_value.ci_limit === 1
-                    ? 'The interval already includes no association.'
-                    : `${sig3(response.e_value.ci_limit ?? 1)} for the 95% CI to include zero. Larger is sturdier.`
+                  ? !isFiniteNumber(response.e_value.ci_limit)
+                    ? 'No value for the interval.'
+                    : response.e_value.ci_limit === 1
+                      ? 'The interval already includes no association.'
+                      : `${sig3(response.e_value.ci_limit)} for the 95% CI to include zero. Larger is sturdier.`
                   : 'Not available for this model.'}
               </div>
             </div>
