@@ -21,6 +21,7 @@ from typing import Any
 import duckdb
 from fastapi import APIRouter
 from fastapi.responses import Response, StreamingResponse
+from starlette.background import BackgroundTask
 
 from app.db.database import NOVACART_DATASET, get_conn
 from app.routers import registry
@@ -38,6 +39,7 @@ from app.services.sql_guard import count_placeholders, precheck_sql, validate_sq
 router = APIRouter()
 
 TRACE_LABEL = "SQL Workbench query"
+MAX_PARAM_CHARS = 10_000  # a bound value is data for a filter, never a payload
 
 
 @contextmanager
@@ -65,6 +67,8 @@ def _connect(dataset: str) -> tuple[duckdb.DuckDBPyConnection, registry.Upload |
 def _check_params(sql: str, params: list[Any] | None) -> list[Any]:
     values = list(params or [])
     check_input(values)
+    if any(isinstance(v, str) and len(v) > MAX_PARAM_CHARS for v in values):
+        raise ValueError(f"A bound parameter may hold at most {MAX_PARAM_CHARS:,} characters.")
     expected = count_placeholders(sql)
     if len(values) != expected:
         raise ValueError(
@@ -164,4 +168,11 @@ def sql_export(body: SqlExportRequest) -> Response:
         headers["X-StatLens-Row-Count"] = str(export.row_count)
         headers["X-StatLens-Truncated"] = "true" if export.truncated else "false"
         return Response(content=content, media_type=media_type, headers=headers)
-    return StreamingResponse(iter(export), media_type=media_type, headers=headers)
+    # The background task frees the connection and slot even when the client leaves before the
+    # first chunk (then the generator never starts, so its own cleanup never runs).
+    return StreamingResponse(
+        iter(export),
+        media_type=media_type,
+        headers=headers,
+        background=BackgroundTask(export.close),
+    )

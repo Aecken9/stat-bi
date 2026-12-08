@@ -131,17 +131,20 @@ _LINE_RE = re.compile(r"LINE\s+(\d+)\s*:", re.IGNORECASE)
 _DOLLAR_TAG_RE = re.compile(r"\$[A-Za-z_0-9]*\$")
 
 # Scalar functions whose output size is set by an argument. DuckDB builds such a value in one
-# step that `conn.interrupt()` cannot stop (measured on DuckDB 2.0.1: `SELECT range(2000000000)`,
-# `list_resize([1], 500000000)` and `repeat([1, 2, 3], 300000000)` ran for minutes after the
-# interrupt, and `lpad('x', 2000000000, 'y')` for 16 s). Their size arguments must be integer
-# literals, one call may produce at most `MAX_AMPLIFIER_SIZE` items, and the product over all such
-# calls in one statement (which covers nesting, e.g. a `range()` in a lambda over another
-# `range()`) at most `MAX_AMPLIFIER_PRODUCT`. The table-function forms (`FROM range(...)`) stream
-# and stay interruptible, so they are not bounded here.
-MAX_AMPLIFIER_SIZE = 1_000_000
-MAX_AMPLIFIER_PRODUCT = 10_000_000
+# step that `conn.interrupt()` cannot stop and that `memory_limit` does not fully track (measured
+# on DuckDB 2.0.1: `SELECT range(2000000000)`, `list_resize([1], 500000000)` and
+# `repeat([1, 2, 3], 300000000)` ran for minutes after the interrupt; `bitstring('1', 2e9)` and
+# `repeat(<1,500 chars>, 1e6)` peaked at 3-4 GB). So every such call needs integer-literal sizes
+# and literal inputs, and its estimated output must stay under `MAX_AMPLIFIER_BYTES`, multiplied
+# along nesting (an amplifier inside another's arguments, or inside a lambda applied to a list an
+# amplifier built). DuckDB evaluates 2,048 rows per chunk, so one chunk of the largest allowed
+# value stays near 512 MB. The table-function forms (`FROM range(...)`) stream and stay
+# interruptible, so they are not bounded here.
+MAX_AMPLIFIER_BYTES = 256 * 1024
+_LIST_ITEM_BYTES = 8
 _SIZE_ARGUMENT: dict[str, int] = {
     "array_resize": 1,
+    "bitstring": 1,
     "list_resize": 1,
     "lpad": 1,
     "repeat": 1,
@@ -429,13 +432,18 @@ def _not_in_catalog(name: str, allowed_tables: frozenset[str] | None) -> bool:
     return name.lower() not in allowed_tables
 
 
-def _integer_literal(arg: Any) -> int | None:
-    """The value of an integer literal argument (`5`, `-5`, `1e6`), else None."""
+def _literal(arg: Any) -> dict[str, Any] | None:
     expr = arg.get("expression") if isinstance(arg, dict) else None
     if not isinstance(expr, dict) or expr.get("class") != "CONSTANT":
         return None
     literal = expr.get("literal")
-    if not isinstance(literal, dict) or literal.get("kind") not in ("INTEGER", "NUMERIC"):
+    return literal if isinstance(literal, dict) else None
+
+
+def _integer_literal(arg: Any) -> int | None:
+    """The value of an integer literal argument (`5`, `-5`, `1e6`), else None."""
+    literal = _literal(arg)
+    if literal is None or literal.get("kind") not in ("INTEGER", "NUMERIC"):
         return None
     try:
         value = Decimal(str(literal.get("text")))
@@ -447,109 +455,127 @@ def _integer_literal(arg: Any) -> int | None:
 
 
 def _string_literal(arg: Any) -> str | None:
-    expr = arg.get("expression") if isinstance(arg, dict) else None
-    if not isinstance(expr, dict) or expr.get("class") != "CONSTANT":
-        return None
-    literal = expr.get("literal")
-    if not isinstance(literal, dict) or literal.get("kind") != "STRING":
+    literal = _literal(arg)
+    if literal is None or literal.get("kind") != "STRING":
         return None
     return str(literal.get("text") or "")
 
 
-def _too_large(fn_name: str, detail: str) -> SqlGuardError:
+def _literal_bytes(arg: Any) -> int | None:
+    """Byte size of a constant argument (a literal, or a list of literals), else None."""
+    literal = _literal(arg)
+    if literal is not None:
+        return max(len(str(literal.get("text") or "").encode("utf-8")), 1)
+    expr = arg.get("expression") if isinstance(arg, dict) else None
+    if isinstance(expr, dict) and expr.get("function_name") in ("list_value", "array_value"):
+        sizes = [_literal_bytes(a) for a in expr.get("arguments") or []]
+        if all(size is not None for size in sizes):
+            return sum(int(size) for size in sizes) + _LIST_ITEM_BYTES * max(len(sizes), 1)
+    return None
+
+
+def _refuse(fn_name: str, detail: str) -> SqlGuardError:
     return SqlGuardError(
         "sql_forbidden",
-        f"{fn_name}() {detail} In the SQL Workbench its size must be an integer literal of at "
-        f"most {MAX_AMPLIFIER_SIZE:,}; use the table function FROM range(...) for long sequences.",
+        f"{fn_name}() {detail} In the SQL Workbench its size must be an integer literal, its "
+        f"input a literal, and its result under {MAX_AMPLIFIER_BYTES // 1024} KB; use the table "
+        "function FROM range(...) for long sequences.",
     )
 
 
-def _amplifier_size(fn_name: str, args: list[Any]) -> int | None:
-    """Items one call can produce, None for a function that is not size-controlled.
+def _size_literal(fn_name: str, args: list[Any], index: int) -> int:
+    size = _integer_literal(args[index]) if len(args) > index else None
+    if size is None:
+        raise _refuse(fn_name, "needs an integer literal size.")
+    return max(abs(size), 1)
 
-    Raises `SqlGuardError` when the size is not an integer literal within the bound.
+
+def _amplifier_size(fn_name: str, args: list[Any]) -> tuple[int, int] | None:
+    """(estimated bytes, items) one call can produce; None if the function is not bounded.
+
+    Raises `SqlGuardError` when a size or input is not a literal.
     """
     if fn_name in _SEQUENCE_FUNCTIONS:
         values = [_integer_literal(a) for a in args]
         if not 1 <= len(values) <= 3 or any(v is None for v in values):
-            raise _too_large(fn_name, "needs integer literal bounds.")
+            raise _refuse(fn_name, "needs integer literal bounds.")
         ints = [int(v) for v in values if v is not None]
         start, stop = (0, ints[0]) if len(ints) == 1 else (ints[0], ints[1])
         step = ints[2] if len(ints) == 3 else 1
-        span = abs(stop - start) // max(abs(step), 1) + 1
-        if span > MAX_AMPLIFIER_SIZE:
-            raise _too_large(fn_name, "would produce too many values.")
-        return span
-    if fn_name in _SIZE_ARGUMENT:
-        index = _SIZE_ARGUMENT[fn_name]
-        size = _integer_literal(args[index]) if len(args) > index else None
-        if size is None:
-            raise _too_large(fn_name, "needs an integer literal size.")
-        if abs(size) > MAX_AMPLIFIER_SIZE:
-            raise _too_large(fn_name, "would produce too large a value.")
-        return max(abs(size), 1)
+        items = abs(stop - start) // max(abs(step), 1) + 1
+        return items * _LIST_ITEM_BYTES, items
+    if fn_name == "repeat":
+        count = _size_literal(fn_name, args, 1)
+        unit = _literal_bytes(args[0]) if args else None
+        if unit is None:
+            raise _refuse(fn_name, "needs a literal value to repeat.")
+        return count * unit, count
+    if fn_name in ("list_resize", "array_resize"):
+        count = _size_literal(fn_name, args, 1)
+        fill = _literal_bytes(args[2]) if len(args) > 2 else _LIST_ITEM_BYTES
+        if fill is None:
+            raise _refuse(fn_name, "needs a literal fill value.")
+        return count * max(fill, _LIST_ITEM_BYTES), count
+    if fn_name in _SIZE_ARGUMENT:  # lpad, rpad, bitstring: the output length is the size
+        count = _size_literal(fn_name, args, _SIZE_ARGUMENT[fn_name])
+        return count, 1
     if fn_name in _FORMAT_FUNCTIONS:
         fmt = _string_literal(args[0]) if args else None
         if fmt is None:
-            raise SqlGuardError(
-                "sql_forbidden", f"{fn_name}() needs a string literal format in the SQL Workbench."
-            )
+            raise _refuse(fn_name, "needs a string literal format.")
+        plain = fmt.replace("{{", "").replace("}}", "")
+        if re.search(r"\{[^}]*\{", plain):
+            raise _refuse(fn_name, "may not take a field width from an argument.")
         widest = 1
-        for spec in _FORMAT_SPEC_RE.findall(fmt):
+        for spec in _FORMAT_SPEC_RE.findall(plain):
             if "*" in spec:
-                raise SqlGuardError(
-                    "sql_forbidden", f"{fn_name}() widths taken from arguments are not permitted."
-                )
+                raise _refuse(fn_name, "may not take a field width from an argument.")
             for digits in _DIGITS_RE.findall(spec):
-                widest = max(widest, int(digits[:9]) if len(digits) <= 9 else 10**9)
-        if widest > MAX_AMPLIFIER_SIZE:
-            raise _too_large(fn_name, "has a field width that is too large.")
-        return widest
+                widest = max(widest, int(digits) if len(digits) <= 9 else 10**9)
+        return widest, 1
     if fn_name == "bar" and len(args) > _BAR_WIDTH_ARGUMENT:
-        width = _integer_literal(args[_BAR_WIDTH_ARGUMENT])
-        if width is None:
-            raise _too_large(fn_name, "needs an integer literal width.")
-        if abs(width) > MAX_AMPLIFIER_SIZE:
-            raise _too_large(fn_name, "has a width that is too large.")
-        return max(abs(width), 1)
+        return _size_literal(fn_name, args, _BAR_WIDTH_ARGUMENT), 1
     return None
 
 
-def _check_amplifiers(node: Any) -> int:
-    """Validate every size-controlled scalar call; return the product of their sizes."""
-    product = 1
+def _check_amplifiers(node: Any, factor: int = 1) -> int:
+    """Bound every size-controlled scalar call, times the calls it is nested in.
+
+    `factor` is how many times the enclosing calls repeat this subtree (bytes for nested
+    amplifiers, items for a lambda over an amplified list). Returns the largest item count an
+    amplifier in the subtree produces, which a lambda over that list multiplies by.
+    """
     if isinstance(node, list):
-        for item in node:
-            product *= _check_amplifiers(item)
-            _check_product(product)
-        return product
+        return max([_check_amplifiers(item, factor) for item in node] or [1])
     if not isinstance(node, dict):
-        return product
-    children: dict[str, Any] = node
+        return 1
     if node.get("type") == "TABLE_FUNCTION" and isinstance(node.get("function"), dict):
         # The streamed table function itself is not bounded; its arguments are.
-        children = {k: v for k, v in node.items() if k != "function"}
-        product *= _check_amplifiers(node["function"].get("arguments") or [])
-        _check_product(product)
-    elif node.get("class") == "FUNCTION":
+        rest = [v for k, v in node.items() if k != "function"]
+        args = node["function"].get("arguments") or []
+        return max(_check_amplifiers(args, factor), _check_amplifiers(rest, factor))
+    if node.get("class") == "FUNCTION":
         name = str(node.get("function_name") or "").lower()
-        size = _amplifier_size(name, list(node.get("arguments") or []))
+        args = list(node.get("arguments") or [])
+        size = _amplifier_size(name, args)
+        own_items = 1
         if size is not None:
-            product *= size
-            _check_product(product)
-    for value in children.values():
-        product *= _check_amplifiers(value)
-        _check_product(product)
-    return product
+            factor *= size[0]
+            own_items = size[1]
+            if factor > MAX_AMPLIFIER_BYTES:
+                raise _refuse(name, "would build too large a value.")
+        lambdas = [a for a in args if isinstance(a, dict) and _is_lambda(a.get("expression"))]
+        plain = [a for a in args if not any(a is lam for lam in lambdas)]
+        items = _check_amplifiers(plain, factor)
+        for lam in lambdas:  # the lambda runs once per item of the list arguments
+            items = max(items, _check_amplifiers(lam, factor * items))
+        rest = [v for k, v in node.items() if k != "arguments"]
+        return max(own_items, items, _check_amplifiers(rest, factor))
+    return max([_check_amplifiers(value, factor) for value in node.values()] or [1])
 
 
-def _check_product(product: int) -> None:
-    if product > MAX_AMPLIFIER_PRODUCT:
-        raise SqlGuardError(
-            "sql_forbidden",
-            "Together the range(), repeat(), pad, resize and format calls in this query could "
-            f"build more than {MAX_AMPLIFIER_PRODUCT:,} items; use FROM range(...) instead.",
-        )
+def _is_lambda(expr: Any) -> bool:
+    return isinstance(expr, dict) and expr.get("class") == "LAMBDA"
 
 
 def _validate_base_table(
@@ -710,21 +736,25 @@ def _walk_ast(
     node_class = node.get("class")
 
     # Collect CTE names defined at this query node so they are recognized as non-base tables.
+    # A CTE's body sees only the CTEs defined before it: in `WITH duckdb_databases AS (SELECT *
+    # FROM duckdb_databases)` the inner name is DuckDB's system view, not the CTE, so it must be
+    # checked as a table. Only the recursive term of a recursive CTE sees the CTE's own name.
     local_ctes = cte_names
     cte_map = node.get("cte_map")
     if isinstance(cte_map, dict) and isinstance(cte_map.get("map"), list):
-        new_names: set[str] = set(cte_names)
+        visible = frozenset(cte_names)
         for entry in cte_map["map"]:
-            if isinstance(entry, dict) and isinstance(entry.get("key"), str):
-                # Walk CTE body with CTEs visible up to this point (plus self for RECURSIVE).
-                new_names.add(entry["key"].lower())
-                _walk_ast(
-                    entry.get("value"),
-                    sql=sql,
-                    cte_names=frozenset(new_names),
-                    allowed_tables=allowed_tables,
+            if not (isinstance(entry, dict) and isinstance(entry.get("key"), str)):
+                continue
+            name = entry["key"].lower()
+            if name.startswith(_SYSTEM_VIEW_PREFIXES) or name in _SYSTEM_VIEWS:
+                raise SqlGuardError(
+                    "sql_forbidden",
+                    f"A CTE may not be named after the system catalog view '{entry['key']}'.",
                 )
-        local_ctes = frozenset(new_names)
+            _walk_cte(entry.get("value"), name, sql=sql, visible=visible, allowed=allowed_tables)
+            visible = visible | {name}
+        local_ctes = visible
 
     if node_type == "BASE_TABLE":
         _validate_base_table(node, sql=sql, cte_names=local_ctes, allowed_tables=allowed_tables)
@@ -759,12 +789,35 @@ def _walk_ast(
         _walk_ast(value, sql=sql, cte_names=local_ctes, allowed_tables=allowed_tables)
 
 
+def _walk_cte(
+    value: Any,
+    name: str,
+    *,
+    sql: str,
+    visible: frozenset[str],
+    allowed: frozenset[str] | None,
+) -> None:
+    """Walk one CTE body; only a recursive CTE's recursive term may name the CTE itself."""
+    query = value.get("query_node") if isinstance(value, dict) else None
+    if not (isinstance(query, dict) and query.get("type") == "RECURSIVE_CTE_NODE"):
+        _walk_ast(value, sql=sql, cte_names=visible, allowed_tables=allowed)
+        return
+    _walk_ast(query.get("left"), sql=sql, cte_names=visible, allowed_tables=allowed)
+    _walk_ast(query.get("right"), sql=sql, cte_names=visible | {name}, allowed_tables=allowed)
+    rest = {k: v for k, v in query.items() if k not in ("left", "right")}
+    _walk_ast(rest, sql=sql, cte_names=visible, allowed_tables=allowed)
+    others = {k: v for k, v in value.items() if k != "query_node"}
+    _walk_ast(others, sql=sql, cte_names=visible, allowed_tables=allowed)
+
+
 def precheck_sql(sql: str) -> str:
-    """Every `validate_sql` check except membership in the dataset catalog.
+    """`validate_sql` without the checks that need the dataset's catalog.
 
     The workbench runs this before it opens the dataset, so a forbidden or malformed query is
-    refused without touching any database; `validate_sql(..., allowed_tables=...)` then runs on
-    the dataset's own catalog.
+    refused without touching any database. It accepts any table name, quoted identifiers and
+    system catalog views included (`SELECT * FROM "C:/x.csv"`, `FROM sqlite_master`): it is
+    safe only because `validate_sql(..., allowed_tables=...)` always runs afterwards on the
+    dataset's own catalog.
     """
     return validate_sql(sql, allowed_tables=DEFERRED_CATALOG)
 

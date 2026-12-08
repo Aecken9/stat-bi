@@ -99,6 +99,10 @@ def attacks(root: Path) -> dict[str, list[str]]:
         f"SELECT * FROM (FROM vw_sessions) t, '{csv_path}'",
         f"SELECT * FROM range(3) r(x), '{csv_path}'",
         f"WITH s AS (SELECT * FROM '{csv_path}') SELECT * FROM s",
+        # A CTE named after the file: its own body still binds the name to the file.
+        f'WITH "{csv_path}" AS (SELECT * FROM "{csv_path}") SELECT * FROM "{csv_path}"',
+        f'WITH RECURSIVE "{csv_path}"(token) AS (SELECT * FROM "{csv_path}" '
+        f'UNION ALL SELECT token FROM "{csv_path}" WHERE false) SELECT * FROM "{csv_path}"',
         f'WITH s AS (SELECT * FROM "{csv_path}") SELECT * FROM s',
         f"WITH a AS (SELECT 1), b AS (SELECT * FROM a, '{csv_path}') SELECT * FROM b",
         f"SELECT * FROM vw_sessions WHERE channel IN (SELECT token FROM '{csv_path}')",
@@ -226,6 +230,14 @@ def attacks(root: Path) -> dict[str, list[str]]:
         "SELECT * FROM temp.main.x",
         "SELECT * FROM repeat_row(1, num_rows=3)",
         "SELECT * FROM query_table('fact_sessions')",
+        # A CTE named after a system view: its body must not see the CTE, only the real view.
+        "WITH duckdb_databases AS (SELECT * FROM duckdb_databases) SELECT path "
+        "FROM duckdb_databases",
+        "WITH RECURSIVE pg_settings AS (FROM pg_settings) SELECT name, setting FROM pg_settings",
+        "WITH pragma_database_list AS (FROM pragma_database_list) "
+        "SELECT * FROM pragma_database_list",
+        "WITH sqlite_master AS (FROM sqlite_master) SELECT * FROM sqlite_master",
+        "WITH x AS (SELECT 1), duckdb_settings AS (FROM duckdb_settings) FROM duckdb_settings",
         # Size-controlled scalars that `interrupt()` cannot stop (measured, see sql_guard).
         "SELECT range(2000000000)",
         "SELECT len(range(2000000000))",
@@ -242,6 +254,15 @@ def attacks(root: Path) -> dict[str, list[str]]:
         "SELECT printf('%*d', 1000000000, 1)",
         "SELECT bar(1, 0, 10, 1000000000)",
         "SELECT range(?)",
+        "SELECT length(bitstring('1', 2000000000)::VARCHAR)",
+        "SELECT length(format('{:>{}}', 'x', 1000000000))",
+        "SELECT length(repeat(?, 1000000))",
+        "SELECT sum(length(repeat(channel, 50000))) FROM vw_sessions",
+        "SELECT length(repeat('" + "x" * 1500 + "', 1000000))",
+        "SELECT repeat(repeat('x', 1000), 1000)",
+        "SELECT len(list_resize([], 100000, repeat('x', 100)))",
+        "SELECT len(list_resize([], 1000, session_id::VARCHAR)) FROM vw_sessions",
+        "SELECT range(100000)",
     ]
     return {"primary": primary, "guard": guard}
 
@@ -269,14 +290,14 @@ def test_guard_refuses_every_attack_with_the_catalog(secret_dir):
 @pytest.mark.parametrize("path", ["/api/sql/query", "/api/sql/export"])
 def test_endpoints_refuse_every_attack(api_client, secret_dir, path):
     for sql in _all_attacks(secret_dir):
-        params = [3] if "?" in sql else None
+        params = [3] * sql.count("?") or None
         response = api_client.post(path, json={"dataset": "novacart", "sql": sql, "params": params})
         _assert_refused(response, sql)
 
 
 def test_endpoints_refuse_every_attack_on_an_upload(api_client, secret_dir, upload_id):
     for sql in _all_attacks(secret_dir):
-        params = [3] if "?" in sql else None
+        params = [3] * sql.count("?") or None
         response = api_client.post(
             "/api/sql/query", json={"dataset": upload_id, "sql": sql, "params": params}
         )
@@ -422,8 +443,18 @@ def test_error_messages_never_show_server_paths(api_client, secret_dir):
         assert data_dir not in message and data_dir.replace("\\", "/") not in message
         assert ".duckdb" not in message
     assert wb.sanitize_message(r"IO Error: Cannot open file C:\Users\me\data\x.duckdb: denied") == (
-        "IO Error: Cannot open file <path> denied"
+        "IO Error: Cannot open file <path>: denied"
     )
+    assert wb.sanitize_message(r"Cannot open C:\Users\John Smith\data\x.tmp: denied") == (
+        "Cannot open <path>: denied"
+    )
+    assert wb.sanitize_message(r'IO Error: "C:\Program Files\x\y.duckdb" is locked') == (
+        'IO Error: "<path>" is locked'
+    )
+    assert wb.sanitize_message("Cannot read '/home/john doe/x.csv' now") == (
+        "Cannot read '<path>' now"
+    )
+    assert "john" not in wb.sanitize_message("Cannot read /home/john doe/x.csv")
     assert wb.sanitize_message('Cannot open "/srv/app/data/novacart.duckdb"') == (
         'Cannot open "<path>"'
     )
@@ -533,3 +564,84 @@ def test_too_many_concurrent_queries_time_out_instead_of_queueing_forever(monkey
             wb.acquire_slot(0.1)
     finally:
         wb.release_slot()
+
+
+def test_bound_parameters_are_capped_in_length(api_client):
+    response = api_client.post(
+        "/api/sql/query",
+        json={"dataset": "novacart", "sql": "SELECT length(?)", "params": ["x" * 10_001]},
+    )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "bad_filter"
+
+
+def _free_slots() -> int:
+    return wb._SLOTS._value  # BoundedSemaphore has no public counter
+
+
+def test_export_frees_its_slot_when_the_client_leaves_before_the_stream(api_client, monkeypatch):
+    import anyio
+
+    from app.routers import sql_workbench as router
+    from app.schemas import SqlExportRequest
+
+    made: list[wb.CsvExport] = []
+
+    class Recording(wb.CsvExport):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            made.append(self)
+
+    monkeypatch.setattr(wb, "EXPORT_BATCH_ROWS", 100)
+    monkeypatch.setattr(wb, "CsvExport", Recording)
+    free = _free_slots()
+    for _ in range(wb.MAX_CONCURRENT_QUERIES + 2):
+        response = router.sql_export(
+            SqlExportRequest(dataset="novacart", sql="SELECT * FROM range(1000000)")
+        )
+        export = made.pop()
+        assert _free_slots() == free - 1 and not export.closed
+
+        async def gone():
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            await anyio.sleep(0.05)
+
+        # uvicorn speaks ASGI 2.3, where Starlette watches `receive` for the disconnect.
+        scope = {"type": "http", "asgi": {"spec_version": "2.3"}, "method": "POST"}
+        anyio.run(response, scope, gone, send)
+        assert export.closed
+        assert _free_slots() == free
+        del response, export
+
+
+def test_an_export_that_is_dropped_unstarted_frees_its_slot(novacart_path, monkeypatch):
+    monkeypatch.setattr(wb, "EXPORT_BATCH_ROWS", 100)
+    free = _free_slots()
+    conn = duckdb.connect(str(novacart_path), read_only=True)
+    export = wb.CsvExport(conn, "SELECT * FROM fact_sessions", [])
+    stream = iter(export)  # created, never started: its finally clause never runs
+    assert _free_slots() == free - 1
+    del stream, export
+    assert _free_slots() == free
+    with pytest.raises(duckdb.ConnectionException):
+        conn.execute("SELECT 1")
+
+
+def test_export_wall_clock_cap(novacart_path, monkeypatch):
+    monkeypatch.setattr(wb, "MAX_EXPORT_SECONDS", -1.0)
+    free = _free_slots()
+    conn = duckdb.connect(str(novacart_path), read_only=True)
+    with pytest.raises(wb.SqlTimeoutError):
+        wb.CsvExport(conn, "SELECT * FROM fact_sessions", [])
+    assert _free_slots() == free
+    with pytest.raises(duckdb.ConnectionException):
+        conn.execute("SELECT 1")
+
+
+def test_io_errors_get_a_fixed_message():
+    exc = duckdb.IOException(r"IO Error: Cannot open C:\Users\x y\t.tmp")
+    err = wb.query_error(exc, "SELECT 1")
+    assert err.code == "sql_syntax_error"
+    assert "Users" not in err.message and "file or disk access" in err.message

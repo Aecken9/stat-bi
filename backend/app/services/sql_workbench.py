@@ -26,6 +26,7 @@ import re
 import threading
 import time
 import uuid
+import weakref
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -48,16 +49,24 @@ MAX_BATCH_CELLS = 20_000
 # `truncated`); Download CSV streams without it.
 MAX_RESULT_BYTES = 32 * 1024 * 1024
 # Workbench queries running at once; DuckDB runs them on the shared 2-thread instance, so a
-# burst of slow queries cannot also take every server worker thread from the dashboards.
+# burst of slow queries cannot also take every server worker thread from the dashboards. A
+# request waits at most `SLOT_WAIT_S` for a slot, so waiting requests never pile up either.
 MAX_CONCURRENT_QUERIES = 4
+SLOT_WAIT_S = 0.5
+# Wall-clock cap on one streaming export, so a client that stops reading cannot hold a slot and
+# a connection forever (the 10 s budget counts DuckDB time only).
+MAX_EXPORT_SECONDS = 600.0
 
 ColumnRole = Literal["numeric", "date", "categorical", "boolean", "id"]
 T = TypeVar("T")
 
 _SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT_QUERIES)
-_WINDOWS_PATH_RE = re.compile(r"(?:(?<![\w/])[A-Za-z]:|\\\\[^\\\s'\"]+)[\\/][^\s'\"]*")
-_POSIX_PATH_RE = re.compile(r"(?<![\w.:/])/(?:[^\s/'\"]+/)+[^\s'\"]*")
-_FILE_URL_RE = re.compile(r"file:/+[^\s'\"]*", re.IGNORECASE)
+# A path inside quotes may hold spaces: redact up to the closing quote. Unquoted, a path runs to
+# the end of the line or to a colon (Windows paths have none after the drive).
+_QUOTED_PATH_RE = re.compile(r"([\"'])(?:[A-Za-z]:[\\/]|\\\\|/|file:)[^\"'\n]*\1")
+_WINDOWS_PATH_RE = re.compile(r"(?:(?<![\w/])[A-Za-z]:|\\\\[^\\\s'\"]+)[\\/][^'\"\n:]*")
+_POSIX_PATH_RE = re.compile(r"(?<![\w.:/])/[^\s/'\":]+(?:/[^'\"\n:/]*)+")
+_FILE_URL_RE = re.compile(r"file:/+[^'\"\n]*", re.IGNORECASE)
 
 
 class SqlTimeoutError(Exception):
@@ -200,6 +209,7 @@ def _approx_size(value: Any) -> int:
 
 def sanitize_message(text: str) -> str:
     """Drop server filesystem paths from a DuckDB message."""
+    text = _QUOTED_PATH_RE.sub(r"\1<path>\1", text)
     text = _FILE_URL_RE.sub("<path>", text)
     text = _WINDOWS_PATH_RE.sub("<path>", text)
     return _POSIX_PATH_RE.sub("<path>", text)
@@ -214,6 +224,9 @@ def query_error(exc: Exception, original_sql: str) -> SqlGuardError:
             "The query needed more than the SQL Workbench's memory limit (1 GB). Aggregate, "
             "filter or add a LIMIT before sorting or joining large tables."
         )
+    elif isinstance(exc, duckdb.IOException | duckdb.PermissionException):
+        # These name server files and directories; the workbench has no file access to report.
+        message = "The query needed file or disk access, which the SQL Workbench does not allow."
     else:
         message = text.split("\n\nLINE ")[0].split("\nLINE ")[0].strip() or "Query failed."
         message = sanitize_message(message)[:2000]
@@ -277,7 +290,7 @@ class QueryBudget:
             self.remaining -= time.perf_counter() - started
 
 
-def acquire_slot(timeout_s: float) -> None:
+def acquire_slot(timeout_s: float = SLOT_WAIT_S) -> None:
     """Wait for a free workbench slot, at most `timeout_s`; else `SqlTimeoutError`."""
     if not _SLOTS.acquire(timeout=max(timeout_s, 0.0)):
         raise SqlTimeoutError(
@@ -357,7 +370,7 @@ def run_query(
     seconds = QUERY_TIMEOUT_S if timeout_s is None else timeout_s
     original = sql if original_sql is None else original_sql
     started = time.perf_counter()
-    acquire_slot(seconds)
+    acquire_slot(SLOT_WAIT_S)
     try:
         budget = QueryBudget(conn, seconds)
         _execute(budget, conn, sql, params, original)
@@ -385,13 +398,23 @@ def run_query(
     return QueryResult(columns, rows, truncated, (time.perf_counter() - started) * 1000)
 
 
+def _release(conn: duckdb.DuckDBPyConnection, slot: list[bool]) -> None:
+    if slot[0]:
+        slot[0] = False
+        release_slot()
+    conn.close()
+
+
 class CsvExport:
     """A query streamed as UTF-8 CSV, at most `max_rows` rows.
 
     The constructor runs the query and fetches the first batch, so syntax errors and early
     timeouts surface before any byte is sent. `done` is then True when the whole export is
-    already in memory (the buffered fast path). Iterate to get the CSV text in chunks; the
-    connection is closed when iteration ends, fails, or the export is closed.
+    already in memory (the buffered fast path). Iterate to get the CSV text in chunks.
+
+    The export owns the connection and a workbench slot and gives both back exactly once: when
+    iteration ends or fails, on `close()`, or, for an export whose stream never started (a
+    client that left during the prefetch), when the export is garbage-collected.
     """
 
     def __init__(
@@ -408,12 +431,12 @@ class CsvExport:
         self._sql = sql if original_sql is None else original_sql
         self.max_rows = MAX_EXPORT_ROWS if max_rows is None else max_rows
         seconds = QUERY_TIMEOUT_S if timeout_s is None else timeout_s
-        self._lock = threading.Lock()
-        self._closed = False
-        self._slot = False
+        self._slot = [False]
+        self._finalizer = weakref.finalize(self, _release, conn, self._slot)
+        self._started = time.monotonic()
         try:
-            acquire_slot(seconds)
-            self._slot = True
+            acquire_slot(SLOT_WAIT_S)
+            self._slot[0] = True
             self._budget = QueryBudget(conn, seconds)
             _execute(self._budget, conn, sql, params, self._sql)
             self.columns = _columns(conn)
@@ -427,6 +450,10 @@ class CsvExport:
             raise
 
     def _next_batch(self) -> list[Any]:
+        if time.monotonic() - self._started > MAX_EXPORT_SECONDS:
+            raise SqlTimeoutError(
+                f"The export ran for more than {MAX_EXPORT_SECONDS:g} seconds and was stopped."
+            )
         want = min(self._batch, self.max_rows + 1 - self.row_count)
         rows = _fetch(self._budget, self._conn, want, self._sql) if want > 0 else []
         if self.row_count + len(rows) > self.max_rows:
@@ -458,12 +485,10 @@ class CsvExport:
         finally:
             self.close()
 
+    @property
+    def closed(self) -> bool:
+        return not self._finalizer.alive
+
     def close(self) -> None:
-        """Release the slot and close the connection (idempotent)."""
-        with self._lock:
-            if self._closed:
-                return
-            self._closed = True
-        if self._slot:
-            release_slot()
-        self._conn.close()
+        """Release the slot and close the connection (idempotent, thread-safe)."""
+        self._finalizer()
