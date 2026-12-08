@@ -1088,6 +1088,60 @@ function isTailDominated(sorted: number[], skew: number | null): boolean {
   return bodySkew !== null && Math.abs(bodySkew) < 0.5 * Math.abs(skew);
 }
 
+interface AovOverlayExtras {
+  serverSegment: AovSegment | null;
+  tailDominatedByPeriod: Map<string, boolean>;
+  wholesaleByPeriod: Map<string, number[]> | null;
+}
+
+function extractAovOverlayExtras(rawOverlay: unknown): AovOverlayExtras {
+  const tailDominatedByPeriod = new Map<string, boolean>();
+  if (!rawOverlay || typeof rawOverlay !== 'object') {
+    return { serverSegment: null, tailDominatedByPeriod, wholesaleByPeriod: null };
+  }
+  const raw = rawOverlay as Record<string, unknown>;
+  const serverSegment: AovSegment | null =
+    raw.segment === 'all' || raw.segment === 'retail' || raw.segment === 'wholesale'
+      ? raw.segment
+      : null;
+
+  if (Array.isArray(raw.distributions)) {
+    for (const item of raw.distributions) {
+      if (
+        item &&
+        typeof item === 'object' &&
+        typeof (item as Record<string, unknown>).period === 'string' &&
+        typeof (item as Record<string, unknown>).tail_dominated === 'boolean'
+      ) {
+        tailDominatedByPeriod.set(
+          (item as Record<string, unknown>).period as string,
+          (item as Record<string, unknown>).tail_dominated as boolean,
+        );
+      }
+    }
+  }
+
+  let wholesaleByPeriod: Map<string, number[]> | null = null;
+  if (raw.wholesale_by_period && typeof raw.wholesale_by_period === 'object') {
+    const map = new Map<string, number[]>();
+    for (const [period, vals] of Object.entries(
+      raw.wholesale_by_period as Record<string, unknown>,
+    )) {
+      if (Array.isArray(vals)) {
+        map.set(
+          period,
+          vals.filter((v): v is number => typeof v === 'number' && Number.isFinite(v)),
+        );
+      }
+    }
+    if (map.size > 0) {
+      wholesaleByPeriod = map;
+    }
+  }
+
+  return { serverSegment, tailDominatedByPeriod, wholesaleByPeriod };
+}
+
 function matchWholesaleByQuarter(
   distributions: AovLensOverlay['distributions'],
   wholesaleValues: number[],
@@ -1159,14 +1213,14 @@ function summarizeSortedValues(
 export function computeAovQuarterSummaries(
   overlay: AovLensOverlay | null,
   segment: AovSegment,
-  serverSegment: AovSegment | null = null,
+  rawOverlay?: unknown,
 ): QuarterComputedSummary[] {
   if (!overlay || overlay.distributions.length === 0) return [];
-  const wholesaleMap = matchWholesaleByQuarter(
-    overlay.distributions,
-    overlay.wholesale_values,
-  );
-  const alreadyFilteredByServer = serverSegment === segment;
+  const extras = extractAovOverlayExtras(rawOverlay);
+  const wholesaleMap =
+    extras.wholesaleByPeriod ??
+    matchWholesaleByQuarter(overlay.distributions, overlay.wholesale_values);
+  const alreadyFilteredByServer = extras.serverSegment === segment;
 
   const out: QuarterComputedSummary[] = [];
   for (const dist of overlay.distributions) {
@@ -1180,26 +1234,33 @@ export function computeAovQuarterSummaries(
     let active: ComputedDistribution;
     let wholesaleActive: number[];
     let activeSkew: number | null;
+    let tailDominated: boolean;
 
     if (alreadyFilteredByServer || segment === 'all') {
       active = full;
       wholesaleActive = segment === 'retail' ? [] : wholesale;
       activeSkew = dist.skew ?? full.skew;
+      const serverTail = extras.tailDominatedByPeriod.get(dist.period);
+      tailDominated =
+        serverTail !== undefined
+          ? serverTail
+          : isTailDominated(active.values, activeSkew);
     } else if (segment === 'retail') {
       const retailValues = subtractMatchedValues(sorted, wholesale);
       active = summarizeSortedValues(retailValues, sorted.length, p99);
       wholesaleActive = [];
       activeSkew = active.skew;
+      tailDominated = isTailDominated(active.values, activeSkew);
     } else {
       // Client-side wholesale filter (used in mock mode when server isn't queried)
       if (wholesale.length === 0) continue;
       active = summarizeSortedValues(wholesale, sorted.length, p99);
       wholesaleActive = wholesale;
       activeSkew = active.skew;
+      tailDominated = isTailDominated(active.values, activeSkew);
     }
 
     const fullSkew = dist.skew ?? full.skew;
-    const tailDominated = isTailDominated(active.values, activeSkew);
 
     out.push({
       period: dist.period,

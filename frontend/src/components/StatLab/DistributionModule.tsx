@@ -182,7 +182,7 @@ export function DistributionModule({
     ): DistributionRequest => ({
       filters,
       metric: nextMetric,
-      trim_pct: 5,
+      trim_pct: 0,
       ...(novaCart ? { segment: nextSegment } : {}),
       qq: nextQq,
     }),
@@ -881,7 +881,7 @@ export function DistributionModule({
                   {top1TailRow && (
                     <tr className="hover:bg-surface-subtle/60">
                       <td className="px-4 py-2.5 font-medium text-ink">
-                        <Term id="trimmed_mean">Excl. top 1%</Term>{' '}
+                        Excl. top 1%{' '}
                         <span className="text-[11px] font-normal text-ink-muted">
                           (robustness check · {formatInt(top1TailRow.n_removed)} rows)
                         </span>

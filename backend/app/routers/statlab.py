@@ -372,10 +372,13 @@ def _distribution_segment_frame(
             f"allowed: {', '.join(bi_queries.DISTRIBUTION_METRICS)}"
         )
     grain = bi_queries.DISTRIBUTION_METRICS[metric]
+    col_sql = bi_queries._DISTRIBUTION_COL_SQL[metric]
     id_col = "order_id" if grain == "order" else "session_id"
-    extra_conds = ["order_id IS NOT NULL", "is_wholesale = ?"] if grain == "order" else [
-        "is_wholesale = ?"
-    ]
+    extra_conds = (
+        ["order_id IS NOT NULL", "is_wholesale = ?"]
+        if grain == "order"
+        else ["is_wholesale = ?"]
+    )
     where_sql, params = bi_queries.build_filter_clause(
         filters,
         extra_conditions=extra_conds,
@@ -384,7 +387,7 @@ def _distribution_segment_frame(
     sql = (
         f"SELECT\n"
         f"    {id_col} AS id,\n"
-        f"    CAST({metric} AS DOUBLE) AS value\n"
+        f"    {col_sql} AS value\n"
         f"FROM vw_sessions\n"
         f"{where_sql}\n"
         f"ORDER BY {id_col}"

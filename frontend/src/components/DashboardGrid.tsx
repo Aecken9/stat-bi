@@ -681,6 +681,7 @@ export function DashboardGrid({
     useState<CampaignLensMode>('shrinkage');
   const [aovView, setAovView] = useState<'quarters' | 'promo'>('quarters');
   const [aovSegment, setAovSegment] = useState<AovSegment>('all');
+  const [aovSegmentRetry, setAovSegmentRetry] = useState(0);
   const [aovSegmentSlot, setAovSegmentSlot] = useState<{
     key: string;
     data: ChartResponse | null;
@@ -700,9 +701,14 @@ export function DashboardGrid({
   const aovSegmentKey = useMemo(
     () =>
       isStatistical && aovSegment !== 'all'
-        ? JSON.stringify({ filters: dashboardFilters, lens, segment: aovSegment })
+        ? JSON.stringify({
+            filters: dashboardFilters,
+            lens,
+            segment: aovSegment,
+            retry: aovSegmentRetry,
+          })
         : null,
-    [isStatistical, aovSegment, dashboardFilters, lens],
+    [isStatistical, aovSegment, dashboardFilters, lens, aovSegmentRetry],
   );
 
   // Fetch segment-filtered Order value chart from the API so SQL Inspector and
@@ -830,20 +836,16 @@ export function DashboardGrid({
     }
     return map;
   }, [aovSlot.data?.data]);
-  const rawServerAovSegment = (
-    activeAovSlot.data?.lens_overlay as Record<string, unknown> | null | undefined
-  )?.segment;
-  const serverAovSegment: AovSegment | null =
-    rawServerAovSegment === 'all' ||
-    rawServerAovSegment === 'retail' ||
-    rawServerAovSegment === 'wholesale'
-      ? rawServerAovSegment
-      : null;
 
   // Single memoized sort/summary pass for AOV distributions shared by plot & banner
   const aovQuarterSummaries = useMemo(
-    () => computeAovQuarterSummaries(aovOverlay, aovSegment, serverAovSegment),
-    [aovOverlay, aovSegment, serverAovSegment],
+    () =>
+      computeAovQuarterSummaries(
+        aovOverlay,
+        aovSegment,
+        activeAovSlot.data?.lens_overlay,
+      ),
+    [aovOverlay, aovSegment, activeAovSlot.data?.lens_overlay],
   );
 
   // 1. Trend plot (memoized)
@@ -1147,7 +1149,14 @@ export function DashboardGrid({
         <ChartCardShell
           chartId="aov"
           isEmpty={aovSegment === 'all' && aovData.quarters.length === 0}
-          onRetry={onRetry}
+          onRetry={
+            aovSegment !== 'all'
+              ? () => {
+                  setAovSegmentRetry((n) => n + 1);
+                  if (aovSlot.error) onRetry?.();
+                }
+              : onRetry
+          }
           title="Order Value & Promo"
           subtitle={
             activeAovSlot.data?.comparison_window &&

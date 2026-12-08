@@ -845,5 +845,17 @@ threshold defaults, any generator change).
   - `gross_revenue` (`retail`, n=7,628): mean `$124.16`, median `$92.18`, skew `2.18` (`tail_dominated=False`), **80** medcouple vs **527** classic IQR.
   - `gross_revenue` (`wholesale`, n=6): mean `$9,819.02`, median `$9,897.00` (`$6,622–$12,600`), skew `−0.0872`, `0` flagged.
   - Order value card (`2026-Q2 → 2026-Q3`): `all` mean `$127.77 → $150.31` (**+17.6%**), median `$93.30 → $89.60` (**−4.0%**), Q3 skew `18.4`; `retail` mean `$127.77 → $120.68` (**−5.5%**), Q3 skew `2.32`; `wholesale` Q3 only (n=6, mean `$9,819`).
-- Deviations from brief / new deps: no new dependencies. Updated Step 4 in `frontend/src/tour/steps.ts` and `frontend/e2e/tour.spec.ts` (`[data-toggle="exclude-top-1pct"]` → `[data-testid="aov-segment-retail"]`) so the Guided Tour and E2E stay green after replacing "Exclude top 1%" on the Order value card. Kept `mean_excl_top1pct` in backend `aov` overlay so `test_api_story.py` (L-LENS-CARDS) remains green.
-- Open questions / follow-ups: none.
+- Deviations from brief / new deps: no new dependencies.
+  - Updated Step 4 in `frontend/src/tour/steps.ts` and `frontend/e2e/tour.spec.ts` (`[data-toggle="exclude-top-1pct"]` → `[data-testid="aov-segment-retail"]`) so the Guided Tour and E2E stay green after replacing "Exclude top 1%" on the Order value card.
+  - Kept `mean_excl_top1pct` in backend `aov` overlay so `test_api_story.py` (L-LENS-CARDS) remains green.
+  - Raw SQL segment query helpers in `backend/app/routers/statlab.py` and `backend/app/routers/charts.py` duplicate `bi_queries` SQL because `bi_queries.py` is owned by another W5b lane (all column expressions pull from `bi_queries._DISTRIBUTION_COL_SQL` / `_REGRESSION_COL_SQL` and all values are `?`-parameterized).
+  - `backend/app/services/interpret.py` gained an optional `evidence_level` parameter (expect a rebase overlap with other W5b lanes).
+- Open questions / follow-ups:
+  - Give `bi_queries.get_*` an optional `segment` argument and delete the router copies in `routers/statlab.py` and `routers/charts.py`.
+  - Add missing glossary entries in `frontend/src/explain/glossary.ts` for `Lorenz`, `Gini`, `medcouple`, `log-normal Q-Q`, and `top-tail trimming`.
+- Cross-review fix pass (PR #24, Claude LGTM):
+  - `DistributionModule.tsx`: send `trim_pct: 0` so summary omits the retired two-sided 5% trimmed mean; dropped `<Term id="trimmed_mean">` from `"Excl. top 1%"`.
+  - `routers/statlab.py` & `routers/charts.py`: use `bi_queries._DISTRIBUTION_COL_SQL[metric]` and `bi_queries._REGRESSION_COL_SQL`; omit `comparison_window` when fewer than 2 quarters have data (e.g. single-quarter Wholesale).
+  - `DashboardGrid.tsx`: added local `aovSegmentRetry` counter to `aovSegmentKey` and wired AOV card `onRetry` to bump it.
+  - `lensBuilders.ts`: consume server `distributions[].tail_dominated` and `wholesale_by_period` when present (falling back to client computation only in mock mode).
+  - `frontend/src/mocks/dashboard-chart-aov.json`: restored original compact formatting (3-line diff).

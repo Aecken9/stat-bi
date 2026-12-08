@@ -341,16 +341,11 @@ def _promo_regression_segment(
         extra_conditions=["order_id IS NOT NULL", "is_wholesale = ?"],
         extra_params=[segment == "wholesale"],
     )
-    sql = (
-        "SELECT\n"
-        "    CAST(net_margin AS DOUBLE) AS net_margin,\n"
-        "    COALESCE(promo_code = 'SAVE20', FALSE) AS promo,\n"
-        "    tenure_days,\n"
-        "    tier\n"
-        "FROM vw_sessions\n"
-        f"{where_sql}\n"
-        "ORDER BY order_id"
+    cols = ", ".join(
+        bi_queries._REGRESSION_COL_SQL[name]
+        for name in ("net_margin", "promo", "tenure_days", "tier")
     )
+    sql = f"SELECT {cols}\nFROM vw_sessions\n{where_sql}\nORDER BY order_id"
     return bi_queries.QueryResult(
         frame=conn.execute(sql, params).df(),
         trace=[
@@ -368,10 +363,6 @@ def aov(
 ) -> Chart:
     labels = [q.label for q in _quarters(queries, filters)]
     segment = options.segment if options and options.segment is not None else "all"
-    card: Card = {
-        "comparison_window": f"{labels[1]} vs {labels[0]}",
-        "evidence_level": "descriptive",
-    }
     if segment == "all":
         summary = queries.run(bi_queries.get_aov_quarters, filters, periods=labels)
         if len(summary) < len(labels):
@@ -384,6 +375,9 @@ def aov(
                 f"no {segment} orders match in {labels[0]} or {labels[1]}"
             )
         promo = queries.run(_promo_summary_segment, filters, segment=segment)
+    card: Card = {"evidence_level": "descriptive"}
+    if len(summary) >= 2:
+        card["comparison_window"] = f"{labels[1]} vs {labels[0]}"
     data = {
         "quarters": [
             {

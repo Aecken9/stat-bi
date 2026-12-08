@@ -739,9 +739,11 @@ def test_aov_chart_segment_option_filters_orders_and_sets_card_metadata(api_clie
         api_client, "/api/dashboard/chart/aov", DEFAULT | {"options": {"segment": "wholesale"}}
     )
 
-    for res in (all_aov, retail_aov, wholesale_aov):
+    for res in (all_aov, retail_aov):
         assert res["comparison_window"] == "2026-Q3 vs 2026-Q2"
         assert res["evidence_level"] == "descriptive"
+    assert "comparison_window" not in wholesale_aov
+    assert wholesale_aov["evidence_level"] == "descriptive"
 
     # Retail removes the 6 Q3 wholesale orders without deleting legitimate retail orders.
     q2_r, q3_r = retail_aov["data"]["quarters"]
