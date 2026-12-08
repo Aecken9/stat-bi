@@ -203,6 +203,16 @@ def test_e_value_is_one_when_the_interval_spans_the_null():
     assert result.e_value.ci_limit == 1.0
 
 
+def test_e_value_is_null_when_a_tiny_scale_predictor_overflows_it():
+    # A coefficient of 1e6 on an outcome with SD ~3 gives d ~ 3e5: exp(0.91 d) overflows.
+    rng = np.random.default_rng(7)
+    x = rng.uniform(0, 1e-4, 500)
+    frame = pd.DataFrame({"y": 1e6 * x + rng.normal(0, 1, 500), "x": x})
+    result = naive_vs_adjusted(frame, "y", "x", [])
+    assert result.treatment.estimate == pytest.approx(1e6, rel=0.05)
+    assert result.e_value is None
+
+
 def test_e_value_of_a_logit_uses_the_square_root_of_a_common_odds_ratio():
     x = np.r_[np.zeros(100), np.ones(100)]
     y = np.r_[np.ones(20), np.zeros(80), np.ones(50), np.zeros(50)]  # OR 4, 35% events

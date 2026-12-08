@@ -469,18 +469,25 @@ def _customer_level(body: RegressionRequest) -> bool:
     )
 
 
-def _basis_note(basis: str, outcome: str, excluded: bool) -> str:
+def _basis_note(basis: str, outcome: str, excluded: bool, *, promo: bool) -> str:
+    """How the outcome was measured; the SAVE20 sentences only when promo is the treatment."""
     name = bi_queries.PROSE_NAMES.get(outcome, outcome)
     if basis == "per_customer":
         note = (
             f"Outcome: {name} per identified customer with a session in range, zeros included "
-            "for customers who did not buy. A customer must buy to use SAVE20, and frequent "
-            "buyers have more chances to, so this comparison is not like-for-like either."
+            "for customers who did not buy."
         )
+        if promo:
+            note += (
+                " A customer must buy to use SAVE20, and frequent buyers have more chances to, "
+                "so this comparison is not like-for-like either."
+            )
     else:
-        note = (
-            f"Outcome: {name} per order, so only buyers are modelled; whether the code changes "
-            "who buys is not in this number."
+        note = f"Outcome: {name} per order, so only buyers are modelled"
+        note += (
+            "; whether the code changes who buys is not in this number."
+            if promo
+            else "; whether the driver changes who buys is not in this number."
         )
     if excluded:
         note += " Wholesale accounts are left out (filtered after the query)."
@@ -658,7 +665,8 @@ def statlab_regression(body: RegressionRequest, db: Db) -> Any:
         interpretation = with_note(interpretation, profiler.origin_note(origins))
     if novacart and body.family == "ols":
         interpretation = with_note(
-            interpretation, _basis_note(basis, body.outcome, bool(body.exclude_segment))
+            interpretation,
+            _basis_note(basis, body.outcome, bool(body.exclude_segment), promo=term == "promo"),
         )
     response: dict[str, Any] = {
         "naive": models.naive,

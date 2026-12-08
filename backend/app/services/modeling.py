@@ -498,7 +498,7 @@ def _e_value(coef: Coef, family: Family, y: np.ndarray) -> EValue | None:
                 for v in (coef.estimate, coef.ci_low, coef.ci_high)
             ]
             result = e_value(*ratios, scale="or_common" if common else "or")
-    except ValueError:
+    except (ValueError, OverflowError):  # e.g. a tiny-scale predictor: exp(0.91 d) overflows
         return None
     if not math.isfinite(result.e_value):
         return None

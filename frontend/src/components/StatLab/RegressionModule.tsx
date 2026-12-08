@@ -69,6 +69,18 @@ interface ModelOptions {
 }
 
 /**
+ * Plain name for a model term (LANGUAGE.md §4): `tenure_days` reads "Customer Tenure (days)" and
+ * `tier[Plus]` reads "Customer Tier: Plus". The intercept and upload column names stay as they are.
+ */
+function formatTermLabel(dataset: string, term: string): string {
+  if (term === 'Intercept') return term;
+  const match = /^([^[]+)\[(?:T\.)?(.+)\]$/.exec(term);
+  return match
+    ? `${predictorLabel(dataset, match[1])}: ${match[2]}`
+    : predictorLabel(dataset, term);
+}
+
+/**
  * How many of the largest Cook's distances (sorted, largest first) stand apart from the rest:
  * the rows above the widest ratio gap, when that gap is at least 3x. Zero when no gap is that wide.
  */
@@ -373,13 +385,7 @@ export function RegressionModule({
   const usd = metricUnit(dataset, ranOutcome) === 'usd';
   const treatmentTerm = response?.treatment ?? response?.adjusted[1]?.term ?? null;
   // Plain name for prose (LANGUAGE.md §4): `channel[Paid Social]` reads "Channel: Paid Social".
-  const treatmentName = useMemo(() => {
-    if (!treatmentTerm) return null;
-    const match = /^([^[]+)\[(.+)\]$/.exec(treatmentTerm);
-    return match
-      ? `${predictorLabel(dataset, match[1])}: ${match[2]}`
-      : predictorLabel(dataset, treatmentTerm);
-  }, [dataset, treatmentTerm]);
+  const treatmentName = treatmentTerm ? formatTermLabel(dataset, treatmentTerm) : null;
   const treatmentCoef = useMemo(
     () => response?.adjusted.find((c) => c.term === treatmentTerm) ?? null,
     [response, treatmentTerm],
@@ -454,7 +460,9 @@ export function RegressionModule({
   const influencePlot = useMemo(() => {
     const influence = response?.influence;
     if (!influence || influence.top_rows.length === 0) return null;
-    const rows = influence.top_rows;
+    // A log axis cannot show a zero or negative distance (log10(0) is -Infinity): leave those out.
+    const rows = influence.top_rows.filter((r) => isFiniteNumber(r.cooks_d) && r.cooks_d > 0);
+    if (rows.length === 0) return null;
     const flagged = (d: number) => d > influence.threshold;
     const labels = rows.map((r) => `#${r.row_id}`);
     const distances = rows.map((r) => r.cooks_d);
@@ -547,9 +555,9 @@ export function RegressionModule({
 
     return {
       mergedTerms: rows,
-      signReversals: rows.filter((r) => r.reversed).map((r) => r.term),
+      signReversals: rows.filter((r) => r.reversed).map((r) => formatTermLabel(dataset, r.term)),
     };
-  }, [response, showStandardized]);
+  }, [response, showStandardized, dataset]);
 
   const highVifs = useMemo(
     () => (response?.vif ?? []).filter((v) => v.vif >= VIF_WARN_THRESHOLD),
@@ -567,7 +575,7 @@ export function RegressionModule({
       .reverse();
 
     const yPositions = visibleRows.map((_, idx) => idx);
-    const tickLabels = visibleRows.map((r) => r.term);
+    const tickLabels = visibleRows.map((r) => formatTermLabel(dataset, r.term));
 
     const naiveX: number[] = [];
     const naiveY: number[] = [];
@@ -589,7 +597,7 @@ export function RegressionModule({
         naiveErrPlus.push(Math.max(0, row.naive.ci_high - row.naive.estimate));
         naiveErrMinus.push(Math.max(0, row.naive.estimate - row.naive.ci_low));
         naiveCustom.push([
-          row.term,
+          formatTermLabel(dataset, row.term),
           formatInterval(row.naive.ci_low, row.naive.ci_high, (v) => v.toFixed(2)),
           formatPValue(row.naive.p_value),
         ]);
@@ -600,7 +608,7 @@ export function RegressionModule({
         adjErrPlus.push(Math.max(0, row.adjusted.ci_high - row.adjusted.estimate));
         adjErrMinus.push(Math.max(0, row.adjusted.estimate - row.adjusted.ci_low));
         adjCustom.push([
-          row.term,
+          formatTermLabel(dataset, row.term),
           formatInterval(row.adjusted.ci_low, row.adjusted.ci_high, (v) => v.toFixed(2)),
           formatPValue(row.adjusted.p_value),
         ]);
@@ -616,16 +624,16 @@ export function RegressionModule({
         y: naiveY,
         marker: {
           size: 9,
-          color: theme.colors.warning,
+          color: theme.colors.raw,
           symbol: 'circle-open',
-          line: { width: 2, color: theme.colors.warning },
+          line: { width: 2, color: theme.colors.raw },
         },
         error_x: {
           type: 'data',
           symmetric: false,
           array: naiveErrPlus,
           arrayminus: naiveErrMinus,
-          color: theme.colors.warning,
+          color: theme.colors.raw,
           thickness: 1.75,
           width: 4,
         },
@@ -696,7 +704,7 @@ export function RegressionModule({
 
     const heightPx = Math.max(240, Math.min(440, visibleRows.length * 46 + 90));
     return { data, layout, heightPx, count: visibleRows.length };
-  }, [mergedTerms, includeIntercept, runFamily, showStandardized]);
+  }, [mergedTerms, includeIntercept, runFamily, showStandardized, dataset]);
 
   // The tier chart explains the promo effect, so only a model of that effect shows it.
   const showPromoShare = Boolean(response?.naive.some((c) => c.term === 'promo'));
@@ -1138,7 +1146,7 @@ export function RegressionModule({
                 ▲ Multicollinearity Warning (<Term id="vif">VIF</Term> ≥ {VIF_WARN_THRESHOLD}):{' '}
               </span>
               {highVifs
-                .map((v) => `${v.term} (${v.vif.toFixed(2)})`)
+                .map((v) => `${formatTermLabel(dataset, v.term)} (${v.vif.toFixed(2)})`)
                 .join(', ')}
               . Correlated terms inflate standard errors and can make individual
               coefficients unstable.
@@ -1209,7 +1217,7 @@ export function RegressionModule({
                     ? 'No value for the interval.'
                     : response.e_value.ci_limit === 1
                       ? 'The interval already includes no association.'
-                      : `${sig3(response.e_value.ci_limit)} for the 95% CI to include zero. Larger is sturdier.`
+                      : `${sig3(response.e_value.ci_limit)} for the 95% CI to include no association. Larger is sturdier.`
                   : 'Not available for this model.'}
               </div>
             </div>
@@ -1296,10 +1304,14 @@ export function RegressionModule({
               </h4>
               <p className="mt-0.5 text-xs text-ink-muted">
                 If these disagree, the number depends on modelling choices; a randomized holdout
-                settles it. Huber downweights the largest rows, so it understates an association
-                that grows with size, such as a percentage discount. The per-customer row also counts
-                how often people buy: the code can only be used on a purchase, so frequent buyers are
-                more often promo users, and that row can point the other way.
+                settles it.
+                {sensitivityRows.some((r) => r.kind === 'robust_huber') &&
+                  (treatmentTerm === 'promo'
+                    ? ' Huber downweights the largest rows, so it understates an association that grows with size, such as a percentage discount.'
+                    : ' Huber downweights the largest rows, so it understates an association that grows with size.')}
+                {treatmentTerm === 'promo' &&
+                  sensitivityRows.some((r) => r.kind === 'per_customer') &&
+                  ' The per-customer row also counts how often people buy: the code can only be used on a purchase, so frequent buyers are more often promo users, and that row can point the other way.'}
               </p>
               <div className="mt-2 grid grid-cols-1 gap-4 xl:grid-cols-2">
                 <div className="min-w-0">
@@ -1509,7 +1521,7 @@ export function RegressionModule({
                   {mergedTerms.map((row) => (
                     <tr key={row.term} className="hover:bg-surface-subtle/60">
                       <td className="px-4 py-2 font-mono text-xs font-medium text-ink">
-                        <span>{row.term}</span>
+                        <span>{formatTermLabel(dataset, row.term)}</span>
                         {row.reversed && (
                           <span className="ml-2 rounded-sm border border-critical/30 bg-critical-subtle px-1.5 py-0.5 font-sans text-[10px] font-semibold text-critical">
                             Sign flip
@@ -1584,7 +1596,7 @@ export function RegressionModule({
                       return (
                         <tr key={entry.term} className="hover:bg-surface-subtle/60">
                           <td className="px-4 py-2 font-mono text-xs text-ink">
-                            {entry.term}
+                            {formatTermLabel(dataset, entry.term)}
                           </td>
                           <td className="px-4 py-2 text-right tabular-nums font-semibold text-ink">
                             {formatNum(entry.vif, 2)}

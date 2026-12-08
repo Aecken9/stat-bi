@@ -110,6 +110,17 @@ def test_per_customer_basis_includes_customers_who_did_not_buy(api_client):
     assert promo["estimate"] == pytest.approx(21.41, abs=0.01)
     assert list(sensitivity(payload)) == ["main", "robust_huber", "without_wholesale"]
     assert "zeros included" in payload["interpretation"]["details"]["notes"]
+    assert "SAVE20" in payload["interpretation"]["details"]["notes"]
+
+
+@pytest.mark.parametrize("basis", ["per_order", "per_customer"])
+def test_the_basis_note_names_save20_only_for_a_promo_driver(api_client, basis):
+    payload = regression(
+        api_client, predictors=["tenure_days"], controls=["tier"], outcome_basis=basis
+    )
+    notes = payload["interpretation"]["details"]["notes"]
+    assert "Outcome:" in notes
+    assert "SAVE20" not in notes and "the code" not in notes
 
 
 def test_a_single_promo_order_is_not_made_significant_by_clustering(api_client):
