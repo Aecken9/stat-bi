@@ -199,7 +199,9 @@ SELECT
     CAST(s.session_ts AS DATE) AS date,
     s.device,
     COUNT(s.session_id) AS sessions,
-    AVG(CAST(s.checkout_latency_ms AS DOUBLE)) AS avg_checkout_latency_ms
+    AVG(CAST(s.checkout_latency_ms AS DOUBLE)) AS avg_checkout_latency_ms,
+    QUANTILE_CONT(CAST(s.checkout_latency_ms AS DOUBLE), 0.75) AS p75_checkout_latency_ms,
+    QUANTILE_CONT(CAST(s.checkout_latency_ms AS DOUBLE), 0.95) AS p95_checkout_latency_ms
 FROM main.fact_sessions AS s
 GROUP BY CAST(s.session_ts AS DATE), s.device
 ORDER BY date, device;

@@ -270,19 +270,131 @@ def statlab_regression(body: RegressionRequest, db: Db) -> Any:
 
 # --- Time series ----------------------------------------------------------------------------
 
+LATENCY_VIEW_COLUMNS: dict[str, str] = {
+    "mean": "avg_checkout_latency_ms",
+    "p75": "p75_checkout_latency_ms",
+    "p95": "p95_checkout_latency_ms",
+}
+LATENCY_QUANTILES: dict[str, float] = {"p75": 0.75, "p95": 0.95}
+
+
+def _latency_percentile_daily(
+    conn: Any, filters: Filters, statistic: str
+) -> bi_queries.QueryResult:
+    """Daily p75 or p95 checkout latency from `vw_mobile_latency_daily` (or `vw_sessions`)."""
+    col = LATENCY_VIEW_COLUMNS[statistic]
+    quantile = LATENCY_QUANTILES[statistic]
+    single_device_only = (
+        not filters.channels
+        and not filters.regions
+        and not filters.tiers
+        and bool(filters.devices)
+        and len(filters.devices) == 1
+    )
+    if single_device_only:
+        conds: list[str] = ["device = ?"]
+        params: list[Any] = [filters.devices[0]]
+        if filters.date_from is not None:
+            conds.append("date >= CAST(? AS DATE)")
+            params.append(filters.date_from.isoformat())
+        if filters.date_to is not None:
+            conds.append("date <= CAST(? AS DATE)")
+            params.append(filters.date_to.isoformat())
+        where_sql = f"WHERE {' AND '.join(conds)}"
+        sql = f"""
+SELECT
+    date,
+    {col} AS value
+FROM vw_mobile_latency_daily
+{where_sql}
+ORDER BY date
+""".strip()
+        label = f"Daily checkout_latency_ms ({statistic})"
+    else:
+        where_sql, params = bi_queries.build_filter_clause(filters)
+        sql = f"""
+SELECT
+    date,
+    QUANTILE_CONT(CAST(checkout_latency_ms AS DOUBLE), {quantile}) AS value
+FROM vw_sessions
+{where_sql}
+GROUP BY date
+ORDER BY date
+""".strip()
+        label = f"Daily checkout_latency_ms ({statistic}, filtered)"
+    frame = conn.execute(sql, params).df()
+    return bi_queries.QueryResult(
+        frame=frame,
+        trace=[{"label": label, "sql": sql, "params": params}],
+    )
+
+
+def _latency_percentile_weekly(
+    conn: Any,
+    filters: Filters,
+    statistic: str,
+    first_monday: dt.date,
+    last_sunday: dt.date,
+) -> bi_queries.QueryResult:
+    """True weekly p75 or p95 checkout latency across all sessions in each Mon-Sun week."""
+    quantile = LATENCY_QUANTILES[statistic]
+    where_sql, params = bi_queries.build_filter_clause(
+        filters,
+        extra_conditions=["date >= CAST(? AS DATE)", "date <= CAST(? AS DATE)"],
+        extra_params=[first_monday.isoformat(), last_sunday.isoformat()],
+    )
+    sql = f"""
+SELECT
+    CAST(date_trunc('week', date) AS DATE) AS date,
+    QUANTILE_CONT(CAST(checkout_latency_ms AS DOUBLE), {quantile}) AS value
+FROM vw_sessions
+{where_sql}
+GROUP BY CAST(date_trunc('week', date) AS DATE)
+ORDER BY date
+""".strip()
+    frame = conn.execute(sql, params).df()
+    return bi_queries.QueryResult(
+        frame=frame,
+        trace=[
+            {
+                "label": f"Weekly checkout_latency_ms ({statistic})",
+                "sql": sql,
+                "params": params,
+            }
+        ],
+    )
+
 
 def _weekly(
-    queries: Queries, filters: Filters, metric: str, start: dt.date, end: dt.date
+    queries: Queries,
+    filters: Filters,
+    metric: str,
+    start: dt.date,
+    end: dt.date,
+    statistic: str | None = None,
 ) -> pd.Series:
     """Daily rows summed into whole Monday-to-Sunday weeks; ratios are re-derived from sums."""
+    days = profiler.whole_weeks(start, end)
+    if metric == LATENCY_METRIC and statistic in LATENCY_QUANTILES:
+        frame = queries.run(
+            _latency_percentile_weekly,
+            filters,
+            statistic,
+            days[0].date(),
+            days[-1].date(),
+        )
+        if frame.empty:
+            raise InsufficientDataError(NO_SESSIONS)
+        weeks = pd.date_range(days[0], days[-1], freq="7D")
+        return pd.Series(
+            frame["value"].to_numpy(dtype=float), index=pd.DatetimeIndex(frame["date"])
+        ).reindex(weeks)
 
     def daily(name: str) -> pd.Series:
         frame = queries.run(bi_queries.get_daily_series, filters, metric=name)
         if frame.empty:
             raise InsufficientDataError(NO_SESSIONS)
         return daily_series(frame, start, end, 0.0)
-
-    days = profiler.whole_weeks(start, end)
 
     def total(series: pd.Series) -> pd.Series:
         return series.reindex(days).resample("7D", origin="start").sum()
@@ -296,14 +408,23 @@ def _weekly(
     return scale * total(parts) / totals.where(totals > 0)
 
 
-def series_for(queries: Queries, filters: Filters, metric: str, freq: str) -> pd.Series:
+def series_for(
+    queries: Queries,
+    filters: Filters,
+    metric: str,
+    freq: str,
+    statistic: str | None = None,
+) -> pd.Series:
     """One value per day or complete week over the filtered range, true zeros filled in."""
     if metric not in bi_queries.TIMESERIES_METRICS:
         raise ValueError(f"unknown time-series metric {metric!r}")
     start, end = date_range(queries, filters)
     if freq == "W":
-        return _weekly(queries, filters, metric, start, end)
-    frame = queries.run(bi_queries.get_daily_series, filters, metric=metric)
+        return _weekly(queries, filters, metric, start, end, statistic=statistic)
+    if metric == LATENCY_METRIC and statistic in LATENCY_QUANTILES:
+        frame = queries.run(_latency_percentile_daily, filters, statistic)
+    else:
+        frame = queries.run(bi_queries.get_daily_series, filters, metric=metric)
     if frame.empty:
         raise InsufficientDataError(NO_SESSIONS)
     return daily_series(frame, start, end, 0.0 if metric in ADDITIVE_METRICS else None)
@@ -331,13 +452,24 @@ def upload_series(
 @router.post("/api/statlab/timeseries", **_route_options(TimeseriesResponse))
 def statlab_timeseries(body: TimeseriesRequest, db: Db) -> Any:
     queries = open_lab(db, body)
+    if body.statistic is not None and (queries.upload is not None or body.metric != LATENCY_METRIC):
+        raise ValueError("statistic is only supported for checkout_latency_ms")
+    statistic = (
+        body.statistic or "mean"
+        if queries.upload is None and body.metric == LATENCY_METRIC
+        else None
+    )
     if queries.upload is None:
-        series = series_for(queries, body.filters, body.metric, body.freq)
+        series = series_for(queries, body.filters, body.metric, body.freq, statistic=statistic)
     else:
         series = upload_series(queries, queries.upload, body.filters, body.metric, body.freq)
     with MODEL_LOCK:
         analysis = analyze_timeseries(
-            series, body.freq, body.horizon, unit=_unit(queries, body.metric)
+            series,
+            body.freq,
+            body.horizon,
+            unit=_unit(queries, body.metric),
+            metric=body.metric if queries.upload is None else None,
         )
     interpretation = analysis.interpretation
     if queries.upload is not None:
@@ -350,12 +482,26 @@ def statlab_timeseries(body: TimeseriesRequest, db: Db) -> Any:
         interpretation = with_statistics(
             interpretation, shift_ms=interpretation.details.statistics.get("shift")
         )
+        if statistic in LATENCY_QUANTILES:
+            pct_label = "75th" if statistic == "p75" else "95th"
+            interpretation = with_note(
+                interpretation,
+                f"Each period summarizes the {pct_label} percentile ({statistic}) "
+                "checkout latency.",
+            )
     return {
         "stl": analysis.stl,
         "changepoints": analysis.changepoints,
         "forecast": analysis.forecast,
         "interpretation": interpretation,
         "sql": queries.sql,
+        "statistic": statistic,
+        "level_shift": analysis.level_shift,
+        "cusum_p": analysis.cusum_p,
+        "variance_change": analysis.variance_change,
+        "backtest": analysis.backtest,
+        "forecast_fit_from": analysis.forecast_fit_from,
+        "forecast_caveats": analysis.forecast_caveats,
     }
 
 

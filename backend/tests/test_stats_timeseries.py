@@ -11,7 +11,10 @@ from app.schemas import TimeseriesResponse
 from app.services import InsufficientDataError, timeseries
 from app.services.timeseries import (
     analyze_timeseries,
+    backtest_forecast,
     cusum_changepoints,
+    detect_variance_change,
+    fit_level_shift,
     forecast,
     stl_decompose,
 )
@@ -366,10 +369,12 @@ def test_horizon_is_validated_even_when_too_short_to_forecast():
 
 def test_forecast_spread_does_not_overwrite_the_stl_residual_spread():
     series = latency()
-    statistics = analyze_timeseries(series).interpretation.details.statistics
-    stl = stl_decompose(series).interpretation.details.statistics
-    ahead = forecast(series).resid_sd
-    assert statistics["resid_sd"] == pytest.approx(stl["resid_sd"])
+    analysis = analyze_timeseries(series)
+    statistics = analysis.interpretation.details.statistics
+    post_break = series[series.index >= pd.Timestamp(analysis.changepoints[-1].date)]
+    ahead = forecast(post_break).resid_sd
+    clean_resid_sd = float(np.std([p.resid for p in analysis.stl], ddof=1))
+    assert statistics["resid_sd"] == pytest.approx(clean_resid_sd)
     assert statistics["forecast_resid_sd"] == pytest.approx(ahead)
     assert statistics["resid_sd"] != pytest.approx(ahead, rel=1e-3)
 
@@ -412,3 +417,153 @@ def test_stl_and_cusum_dating_follow_the_data_spec_reading_of_t6(step, seed):
         # `analyze_timeseries` dates on observed - seasonal, which may differ by a few days.
         (shift,) = analyze_timeseries(series).changepoints
         assert abs((shift.date - series.index[STEP_AT].date()).days) <= 7
+
+
+# --- Wave 5 additions: level shift, moving-block bootstrap, variance change, backtest -------
+
+
+def test_level_shift_intervention_removes_backward_stl_smearing():
+    """Removing the step before STL keeps the pre-break trend flat and preserves additivity."""
+    import math
+
+    from statsmodels.regression.linear_model import OLS
+
+    series = latency(step=170.0, seed=2)
+    raw_stl = stl_decompose(series)
+    analysis = analyze_timeseries(series, "D", 30, unit="ms", metric="checkout_latency_ms")
+
+    assert analysis.level_shift is not None
+    ls = analysis.level_shift
+    assert ls.removed_from_stl is True
+    assert ls.date == analysis.changepoints[0].date
+
+    # Independently verify OLS (seasonal dummies + centred trend + step) with Newey-West HAC.
+    y = series.to_numpy(dtype=float)
+    n = y.size
+    t = np.arange(n, dtype=float)
+    idx = [p.date for p in analysis.stl].index(ls.date)
+    design = np.column_stack(
+        [np.ones(n)]
+        + [(t % 7 == phase).astype(float) for phase in range(1, 7)]
+        + [(t - t.mean()) / (n - 1), (t >= idx).astype(float)]
+    )
+    maxlags = max(1, int(math.floor(4.0 * (n / 100.0) ** (2.0 / 9.0))))
+    ref = OLS(y, design).fit(
+        cov_type="HAC", cov_kwds={"maxlags": maxlags, "use_correction": True}, use_t=True
+    )
+    ref_ci = ref.conf_int(alpha=0.05)[-1]
+    assert ls.size == pytest.approx(float(ref.params[-1]), rel=1e-9)
+    assert ls.ci_low == pytest.approx(float(ref_ci[0]), rel=1e-9)
+    assert ls.ci_high == pytest.approx(float(ref_ci[1]), rel=1e-9)
+    assert ls.ci_low < ls.size < ls.ci_high
+
+    # Additivity observed == trend + seasonal + resid holds identically for every day.
+    for pt in analysis.stl:
+        assert pt.trend + pt.seasonal + pt.resid == pytest.approx(pt.observed, abs=1e-9)
+
+    # Raw STL smears upward before Aug 12; step-removed STL stays near the ~820 baseline.
+    raw_pre_jump = raw_stl.trend.iloc[idx - 1] - raw_stl.trend.iloc[idx - 30]
+    clean_pre_jump = analysis.stl[idx - 1].trend - analysis.stl[idx - 30].trend
+    assert raw_pre_jump > 40.0  # raw STL leaks upward before the break
+    assert abs(clean_pre_jump) < 20.0  # step-removed STL does not smear backward
+    # Sharp jump right at the break date.
+    assert analysis.stl[idx].trend - analysis.stl[idx - 1].trend == pytest.approx(ls.size, abs=20.0)
+
+
+def test_fit_level_shift_zero_variance_edge_case():
+    exact = daily([100.0] * 40 + [150.0] * 40)
+    ls, step_vec = fit_level_shift(exact, [exact.index[40].date()], seasonal_period=7)
+    assert ls.size == pytest.approx(50.0, abs=1e-9)
+    assert ls.ci_low == pytest.approx(50.0, abs=1e-9)
+    assert ls.ci_high == pytest.approx(50.0, abs=1e-9)
+    assert np.allclose(step_vec[:40], 0.0) and np.allclose(step_vec[40:], 50.0)
+
+
+def test_cusum_p_reports_honest_floor_and_matches_first_changepoint():
+    series = latency(step=170.0, seed=2)
+    analysis = analyze_timeseries(series, "D", 30, unit="ms", metric="checkout_latency_ms")
+    assert analysis.cusum_p is not None
+    assert analysis.cusum_p.resamples == 999
+    assert analysis.cusum_p.floor_hit is True
+    assert analysis.cusum_p.value == pytest.approx(0.001)
+    assert analysis.cusum_p.block_length is not None and analysis.cusum_p.block_length >= 1
+    assert analysis.changepoints[0].p_value == analysis.cusum_p.value
+    assert "p < 0.001, 999 resamples" in analysis.interpretation.executive.takeaway
+    assert "p = 0.001" not in analysis.interpretation.executive.takeaway
+
+
+def test_few_blocks_caveat_on_short_persistent_series():
+    """Orchestrator decision: when block bootstrap returns few_blocks (<8 blocks), flag caveat."""
+    rng = np.random.default_rng(7)
+    n = 90
+    e = rng.normal(0, 1, n)
+    x = np.empty(n)
+    x[0] = e[0]
+    for i in range(1, n):
+        x[i] = 0.9 * x[i - 1] + e[i]
+    # Large step with alpha=0.05 ensures the tentative branch under few_blocks is exercised.
+    x[45:] += 20.0
+    result = cusum_changepoints(daily(x), alpha=0.05, n_perm=199, seed=7)
+    assert result.few_blocks is True
+    assert result.cusum_p is not None and result.cusum_p.block_length is not None
+    assert n / result.cusum_p.block_length < 8
+    by_name = {a.name: a for a in result.interpretation.details.assumptions}
+    assert by_name["Enough bootstrap blocks"].passed is False
+    assert "13-16%" in by_name["Enough bootstrap blocks"].note
+    assert result.changepoints
+    assert "tentative" in result.interpretation.executive.headline.lower()
+    assert "13-16%" in result.interpretation.executive.action
+
+
+def test_variance_change_detects_volatility_jump_and_stays_quiet_on_constant_spread():
+    rng = np.random.default_rng(12)
+    homoskedastic = daily(rng.normal(0, 10, 300))
+    quiet = detect_variance_change(homoskedastic, n_resamples=199, seed=12)
+    assert quiet is not None
+    assert quiet.detected is False
+    assert quiet.date is None
+    assert quiet.p_value is not None and quiet.p_value > 0.01
+
+    shifted = daily(np.r_[rng.normal(0, 10, 150), rng.normal(0, 25, 150)])
+    found = detect_variance_change(shifted, n_resamples=199, seed=12)
+    assert found is not None
+    assert found.detected is True
+    assert found.date is not None
+    assert abs((found.date - date(2025, 12, 1) - timedelta(days=150)).days) <= 10
+    assert found.ratio is not None and found.ratio == pytest.approx(2.5, abs=0.5)
+    assert found.p_value is not None and found.p_value <= 0.01
+
+    # Zero-variance residuals never divide by zero.
+    flat = detect_variance_change(daily([0.0] * 60))
+    assert flat is not None and flat.detected is False and flat.ratio is None
+
+
+def test_post_break_forecast_backtest_and_caveats():
+    series = latency(step=170.0, seed=2)
+    analysis = analyze_timeseries(series, "D", 30, unit="ms", metric="checkout_latency_ms")
+    assert analysis.forecast_fit_from == analysis.changepoints[-1].date
+    assert analysis.backtest is not None
+    assert analysis.backtest.windows == 6
+    assert analysis.backtest.horizon == 30
+    assert analysis.backtest.coverage_80 == pytest.approx(0.8222, abs=0.01)
+    assert analysis.backtest.coverage_95 == pytest.approx(0.9722, abs=0.01)
+    assert any("no annual or holiday seasonality" in c for c in analysis.forecast_caveats)
+    assert any("Black Friday" in c or "December" in c for c in analysis.forecast_caveats)
+    assert any(analysis.forecast_fit_from.isoformat() in c for c in analysis.forecast_caveats)
+    assert analysis.interpretation.evidence_level == "descriptive"
+
+    # Constant series returns None for backtest (no uncertainty).
+    assert backtest_forecast(daily([5.0] * 60), horizon=7) is None
+
+
+def test_metric_tailored_recommendations_avoid_pricing_for_latency():
+    series = latency(step=170.0, seed=2)
+    lat = analyze_timeseries(series, "D", 14, unit="ms", metric="checkout_latency_ms")
+    assert "pricing" not in lat.interpretation.executive.action.lower()
+    assert "deploy" in lat.interpretation.executive.action.lower()
+
+    rev = analyze_timeseries(series, "D", 14, unit="usd", metric="revenue")
+    assert "traffic" in rev.interpretation.executive.action.lower()
+
+    generic = analyze_timeseries(series, "D", 14)
+    assert "pricing" not in generic.interpretation.executive.action.lower()
