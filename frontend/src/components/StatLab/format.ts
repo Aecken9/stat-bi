@@ -110,6 +110,44 @@ export function formatMetricValue(
   }
 }
 
+export function formatCompactUsd(
+  value: number | null | undefined,
+  signed = false,
+): string {
+  if (!isFiniteNumber(value)) return 'n/a';
+  const abs = Math.abs(value);
+  const prefix = value < 0 ? '−' : signed && value > 0 ? '+' : '';
+  if (abs >= 1_000_000) {
+    const m = abs / 1_000_000;
+    const digits = m >= 100 ? 0 : m >= 10 ? 1 : 2;
+    return `${prefix}$${m.toFixed(digits)}M`;
+  }
+  if (abs >= 1_000) {
+    const k = abs / 1_000;
+    const digits = k >= 100 ? 0 : k >= 10 ? 1 : 2;
+    return `${prefix}$${k.toFixed(digits)}k`;
+  }
+  if (abs >= 100) {
+    return `${prefix}$${Math.round(abs)}`;
+  }
+  if (abs >= 10) {
+    return `${prefix}$${abs.toFixed(1)}`;
+  }
+  return `${prefix}$${abs.toFixed(2)}`;
+}
+
+export function formatSignedMinus(text: string): string {
+  return text.replace(/^-/, '−');
+}
+
+export function formatPStatement(
+  prefix: string,
+  value: number | null | undefined,
+): string {
+  const formatted = formatPValue(value);
+  return formatted.startsWith('<') ? `${prefix} ${formatted}` : `${prefix} = ${formatted}`;
+}
+
 export function formatInterval(
   low: number | null | undefined,
   high: number | null | undefined,
@@ -136,7 +174,19 @@ const STAT_LABELS: Record<string, string> = {
   cohens_h: "Cohen's h",
   cohens_d: "Cohen's d",
   rank_biserial: 'Rank-biserial r',
+  prob_superiority: 'P(B > A)',
   power: 'Statistical power',
+  power_at_target: 'Power at target',
+  tost_p: 'TOST equivalence p',
+  score_p_value: 'Score p-value',
+  welch_p_value: 'Welch t p-value',
+  mann_whitney_p: 'Mann–Whitney U p',
+  cluster_t: 'Cluster-robust t',
+  n_clusters: 'Clusters (G)',
+  design_effect_a: 'Design effect (A)',
+  design_effect_b: 'Design effect (B)',
+  threshold_pp: 'Action threshold (pp)',
+  threshold: 'Action threshold',
   mde: 'MDE (80% power)',
   mde_pp: 'MDE (80% power, pp)',
   pooled_rate_pct: 'Pooled rate (%)',
@@ -227,7 +277,13 @@ export function formatStatValue(key: string, value: number | null | undefined): 
   if (key.includes('p_value') || key.includes('q_value') || key.endsWith('_p')) {
     return formatPValue(value);
   }
-  if (key === 'power' || key === 'backtest_coverage_80' || key === 'backtest_coverage_95') {
+  if (
+    key === 'power' ||
+    key === 'power_at_target' ||
+    key === 'prob_superiority' ||
+    key === 'backtest_coverage_80' ||
+    key === 'backtest_coverage_95'
+  ) {
     return formatPower(value);
   }
   if (key === 'r2' || key === 'auc') return value.toFixed(4);

@@ -211,7 +211,11 @@ def test_two_named_groups_of_a_continuous_column(lab):
     assert result["test"] == "welch_t"
     assert [(g["name"], g["n"]) for g in result["groups"]] == [("a", 100), ("b", 100)]
     assert result["diff"] == pytest.approx(b.mean() - a.mean())
-    assert result["p_value"] == pytest.approx(stats.ttest_ind(b, a, equal_var=False).pvalue)
+    # BCa matched p-value is floored at 1 / n_boot; parametric Welch p stays in details.statistics.
+    assert result["p_value"] <= 1 / 5000
+    assert body["interpretation"]["details"]["statistics"]["welch_p_value"] == pytest.approx(
+        stats.ttest_ind(b, a, equal_var=False).pvalue
+    )
     assert sum(body["charts"]["bootstrap_diff"]["counts"]) == 5000
 
 
@@ -481,14 +485,18 @@ def test_large_continuous_comparisons_use_fewer_resamples_and_say_so(lab, monkey
 
 
 def test_a_two_proportion_comparison_matches_the_pooled_z(lab):
-    result = lab("hypothesis", metric="won", group_by="segment", groups=["a", "d"])["result"]
+    body = lab("hypothesis", metric="won", group_by="segment", groups=["a", "d"])
+    result = body["result"]
     won, segment = column("won"), column("segment")
     k = np.array([won[segment == s].sum() for s in "ad"])
     pooled = k.sum() / 200
     z = (k[1] - k[0]) / 100 / np.sqrt(pooled * (1 - pooled) * (2 / 100))
     assert result["test"] == "two_proportion_z"
     assert result["z"] == pytest.approx(z)
-    assert result["p_value"] == pytest.approx(2 * stats.norm.sf(abs(z)))
+    assert body["interpretation"]["details"]["statistics"]["score_p_value"] == pytest.approx(
+        2 * stats.norm.sf(abs(z))
+    )
+    assert (result["p_value"] < 0.05) == (result["ci_low"] > 0 or result["ci_high"] < 0)
 
 
 def test_an_oversized_model_is_refused(lab, monkeypatch):
