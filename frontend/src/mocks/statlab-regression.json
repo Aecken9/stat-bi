@@ -12,16 +12,15 @@
   ],
   "fit": {"r2": 0.1335, "n": 7637},
   "vif": [
-    {"term": "tier[Plus]", "vif": 1.165},
-    {"term": "tier[VIP]", "vif": 2.031},
     {"term": "promo", "vif": 1.393},
-    {"term": "tenure_days", "vif": 1.539}
+    {"term": "tenure_days", "vif": 1.539},
+    {"term": "tier", "vif": 1.428}
   ],
   "interpretation": {
     "executive": {
-      "headline": "SAVE20 lowers net margin once customer mix is controlled",
-      "takeaway": "The raw comparison shows +5.55 USD per order for promo orders. At equal tier and tenure the effect is -29.87 USD.",
-      "action": "Stop blanket 20% codes for loyal customers and test a smaller, targeted offer."
+      "headline": "Promo is associated with lower net margin once customer tenure and customer tier are held equal, the reverse of the raw gap",
+      "takeaway": "Unadjusted, promo shows +$5.55 (p = 0.0019). Holding customer tenure and customer tier equal, it shows -$29.87 (p < 0.001).",
+      "action": "Do not decide from the raw comparison, and do not read the adjusted number as what promo does either: it is an adjusted association. Settle it with a randomized holdout: apply the change to a random share of eligible customers, hold the rest back, and compare."
     },
     "details": {
       "test": "OLS: net_margin ~ promo + tenure_days + C(tier)",
@@ -30,14 +29,19 @@
         "adjusted_promo": -29.8655,
         "adjusted_p_value": 1.353e-51,
         "r2": 0.133501,
-        "max_vif": 2.031
+        "max_vif": 1.539,
+        "treatment_vif": 1.393,
+        "clusters": 4478
       },
       "assumptions": [
-        {"name": "Low multicollinearity (VIF < 5)", "passed": true, "note": "Promo and tier are correlated but separable."},
+        {"name": "Low multicollinearity (VIF < 5)", "passed": true, "note": "Largest VIF is 1.54; a factor counts as GVIF^(1/df)."},
+        {"name": "Treatment not explained by the controls (treatment VIF < 2.5)", "passed": true, "note": "The controls explain 28% of the variation in promo (VIF 1.39); the higher this is, the fewer comparable rows the adjusted estimate rests on. VIF measures collinearity only: it cannot see a group that never gets the treatment."},
+        {"name": "Every group can receive the treatment", "passed": false, "note": "The 6 wholesale orders never use SAVE20, so the model compares them with no promo rows at all; see the row without them."},
         {"name": "Homoscedastic residuals", "passed": false, "note": "Residual spread grows with order value; wholesale orders add heavy tails."}
       ],
-      "notes": "Observational estimate: it controls for tier and tenure only, not for every driver of promo use."
-    }
+      "notes": "Adjusted association, not a measured effect: it holds only the listed controls equal, not every driver of promo. Intervals and p-values use customer-clustered robust standard errors. Outcome: net margin per order, so only buyers are modelled; whether the code changes who buys is not in this number."
+    },
+    "evidence_level": "adjusted_association"
   },
   "charts": {
     "promo_share_pct_by_tier": {"Standard": 6.829, "Plus": 16.251, "VIP": 60.805},
@@ -51,6 +55,23 @@
       "label": "Order-level modelling frame",
       "sql": "SELECT o.net_margin, o.promo_code = ? AS promo, c.tenure_days, c.tier FROM vw_order_values AS o JOIN vw_customer_ltv AS c USING (customer_id) WHERE o.order_ts >= CAST(? AS DATE) AND o.order_ts < CAST(? AS DATE) + INTERVAL 1 DAY",
       "params": ["SAVE20", "2025-12-01", "2026-11-30"]
+    },
+    {
+      "label": "Regression frame: net_margin per customer",
+      "sql": "SELECT customer_id, CAST(COALESCE(SUM(CAST(net_margin AS DOUBLE)), 0) AS DOUBLE) AS net_margin, COALESCE(BOOL_OR(promo_code = 'SAVE20'), FALSE) AS promo, MIN(tenure_days) AS tenure_days, MIN(tier) AS tier FROM vw_sessions WHERE customer_id IS NOT NULL AND date >= CAST(? AS DATE) AND date <= CAST(? AS DATE) GROUP BY customer_id ORDER BY customer_id",
+      "params": ["2025-12-01", "2026-11-30"]
     }
-  ]
+  ],
+  "wording": "adjusted association",
+  "treatment": "promo",
+  "e_value": {"estimate": 2.41, "ci_limit": 2.21},
+  "treatment_vif": 1.393,
+  "rows_dropped": 0,
+  "standardized": [{"term": "Intercept", "estimate": 40.5365, "ci_low": 38.1621, "ci_high": 42.9109, "p_value": 2.954e-229}, {"term": "tier[Plus]", "estimate": 8.8966, "ci_low": 5.3706, "ci_high": 12.4226, "p_value": 7.735e-07}, {"term": "tier[VIP]", "estimate": 69.1568, "ci_low": 64.5682, "ci_high": 73.7453, "p_value": 9.717e-182}, {"term": "promo", "estimate": -29.8655, "ci_low": -33.7105, "ci_high": -26.0205, "p_value": 1.353e-51}, {"term": "tenure_days", "estimate": -6.656, "ci_low": -17.024, "ci_high": 3.584, "p_value": 0.2017}],
+  "influence": {"top_rows": [{"row_id": 105875, "cooks_d": 0.0912, "leverage": 0.0031, "outcome": 3311.48}, {"row_id": 104512, "cooks_d": 0.0634, "leverage": 0.0029, "outcome": 2874.1}, {"row_id": 106230, "cooks_d": 0.0411, "leverage": 0.0027, "outcome": 2190.66}], "max_cooks_d": 0.0912, "threshold": 0.000524},
+  "sensitivity": [{"kind": "main", "label": "OLS, all orders, errors clustered by customer (shown above)", "estimate": -29.8655, "ci_low": -33.7105, "ci_high": -26.0205, "p_value": 1.353e-51, "n": 7637}, {"kind": "robust_huber", "label": "Huber robust regression (downweights extreme rows; errors not clustered)", "estimate": -21.43, "ci_low": -24.18, "ci_high": -18.69, "p_value": 1.2e-52, "n": 7637}, {"kind": "without_wholesale", "label": "Without the 6 wholesale orders", "estimate": -22.07, "ci_low": -25.02, "ci_high": -19.11, "p_value": 3.4e-48, "n": 7631}, {"kind": "per_customer", "label": "Per customer, zeros included (customers who did not buy count as $0)", "estimate": 18.62, "ci_low": -6.41, "ci_high": 43.65, "p_value": 0.145, "n": 4478}],
+  "plausibility_warning": "The adjusted association (−$29.9 per order) is larger than the SAVE20 discount itself (20% off, about $26.4 on the average SAVE20 order). A code cannot cost more than it takes off, so part of this number comes from the model or a few rows, not from the discount. 6 wholesale orders carry the most influence; without them it is −$22.1 per order.",
+  "control_warnings": [],
+  "outcome_basis": "per_order",
+  "clustered_by": "customer_id"
 }

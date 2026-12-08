@@ -48,8 +48,8 @@ From 2026-12-05 (user): lean on Gemini again (quota full): Gemini reviews and fi
 | L-STATS-CORE | W5a | C / Sonnet | `backend/app/services/inference.py`, `backend/tests/test_stats_inference.py` | W4 done | `briefs/W5-L-STATS-CORE.md` | done |
 | L-EXPLAIN | W5a | G / Neon | `frontend/src/components/explain/**`, `frontend/src/explain/**`, `frontend/src/theme.ts`, additive `Term`/ⓘ wrapping in `frontend/src/{components,charts}/**`, `frontend/e2e/**` (keep green), `docs/img/w5-explain-*.png` | W4 done | `briefs/W5-L-EXPLAIN.md` | done |
 | L-KPI | W5b | C / Sonnet | `backend/app/routers/{kpis,bridge}.py`, new `services/kpi_*.py`, KPI tests, `frontend/src/components/{KpiStrip,RevenueBridge*}.tsx`, bridge slot in `DashboardGrid.tsx`, KPI/bridge mocks (shared-file rules: `briefs/W5b-COMMON.md`) | L-STATS-CORE, L-CONTRACT-W5, L-EXPLAIN | `briefs/W5-L-KPI.md` | review |
-| L-LAB-TESTS | W5b | G / Neon | `backend/app/services/hypothesis.py`, hypothesis handler in `routers/statlab.py`, hypothesis tests, `StatLab/{HypothesisModule,ChannelBreakdown}.tsx`, hypothesis mocks (shared-file rules: `briefs/W5b-COMMON.md`) | L-STATS-CORE, L-CONTRACT-W5, L-EXPLAIN | `briefs/W5-L-LAB-TESTS.md` | in progress |
-| L-LAB-DRIVER | W5b | C / Sonnet | `backend/app/services/modeling.py`, regression handler in `routers/statlab.py`, regression tests, `StatLab/RegressionModule.tsx`, regression mocks (shared-file rules: `briefs/W5b-COMMON.md`) | L-STATS-CORE, L-CONTRACT-W5, L-EXPLAIN | `briefs/W5-L-LAB-DRIVER.md` | in progress |
+| L-LAB-TESTS | W5b | G / Neon | `backend/app/services/hypothesis.py`, hypothesis handler in `routers/statlab.py`, hypothesis tests, `StatLab/{HypothesisModule,ChannelBreakdown}.tsx`, hypothesis mocks (shared-file rules: `briefs/W5b-COMMON.md`) | L-STATS-CORE, L-CONTRACT-W5, L-EXPLAIN | `briefs/W5-L-LAB-TESTS.md` | review |
+| L-LAB-DRIVER | W5b | C / Sonnet | `backend/app/services/modeling.py`, regression handler in `routers/statlab.py`, regression tests, `StatLab/RegressionModule.tsx`, regression mocks (shared-file rules: `briefs/W5b-COMMON.md`) | L-STATS-CORE, L-CONTRACT-W5, L-EXPLAIN | `briefs/W5-L-LAB-DRIVER.md` | review |
 | L-LAB-DIST | W5b | G / Neon | `backend/app/services/distributions.py`, distribution handler + `aov` builder, distribution/AOV tests, `StatLab/DistributionModule.tsx`, `lens/AovOverlay.tsx`, AOV lens builder + card, mocks (shared-file rules: `briefs/W5b-COMMON.md`) | L-STATS-CORE, L-CONTRACT-W5, L-EXPLAIN | `briefs/W5-L-LAB-DIST.md` | review |
 | L-LAB-TS | W5b | G / Neon | `backend/app/services/timeseries.py`, time-series handler, time-series tests, additive latency-percentile columns in `sql/02_semantic_views.sql`, `StatLab/TimeSeriesModule.tsx`, mocks (shared-file rules: `briefs/W5b-COMMON.md`) | L-STATS-CORE, L-CONTRACT-W5, L-EXPLAIN | `briefs/W5-L-LAB-TS.md` | review |
 | L-LENS-CARDS | W5b | C / Sonnet | `backend/app/services/blindspots.py`, `trend`/`channel`/`campaigns` builders, `test_api_story.py` + `test_lens_*.py`, `frontend/src/components/lens/**` except `AovOverlay.tsx`, their lens builders and cards, mocks (shared-file rules: `briefs/W5b-COMMON.md`) | L-STATS-CORE, L-CONTRACT-W5, L-EXPLAIN | `briefs/W5-L-LENS-CARDS.md` | review |
@@ -828,6 +828,42 @@ threshold defaults, any generator change).
 - #23 L-STATS-CORE merged after a Gemini review (2 MUST: the Newcombe TOST bracket and the zero-SE per-day p; both fixed and spot-checked by the orchestrator; every other formula independently re-derived by Gemini). 812 backend tests are green.
 - W5a done (#21, #22, #23). W5b dispatched: L-KPI (C), L-LAB-TESTS (G), L-LAB-DRIVER (C), L-LAB-DIST (G), L-LAB-TS (G), L-LENS-CARDS (C). Ports: API 8011–8016 and Vite 5181–5186, in that order.
 
+### L-LAB-TESTS — 2026-12-08 — Gemini / Neon (Antigravity)
+- Delivered:
+  - `backend/app/services/hypothesis.py`: Wave 5 `run_hypothesis_test` built on `services/inference.py` (no observed power anywhere; two-sided 80% MDE + `power_at_target` with `n_needed`; study design `before_after` / `observational_groups` / `randomized` with `evidence_level`; explicit continuous methods `welch_bca` default, `quantile` → `quantile_diff`, and `mann_whitney` with Brunner–Munzel / DeLong matched p & CI described as stochastic dominance rather than medians; Newcombe hybrid score CI + inverted p and cluster-robust delta-method / cluster-BCa estimators; three-state verdict + TOST at `alpha / 2` per side; monthly `dollar_impact` + CI; honest assumptions checklist). Legacy `compare_two_groups`, `wilson_ci`, `wilson_bounds`, and `bh_fdr` preserved untouched for `routers/kpis.py` and `services/blindspots.py`.
+  - `backend/app/routers/statlab.py`: additive Wave 5 wiring for `/api/statlab/hypothesis` (NovaCart `customer_id` clustering with NULL anonymous sessions as singletons, upload `cluster_by`, `threshold` defaults, `continuous_method`, all-order AOV & monthly scaling for `dollar_impact`, all-groups BH-FDR returning `evidence_level: "descriptive"` and `verdict: null`).
+  - `backend/app/services/profiler.py`: minimal additive `cluster_columns(profile)` helper exposed on `/api/statlab/options/{dataset}`.
+  - `frontend/src/components/StatLab/{HypothesisModule,ChannelBreakdown}.tsx` + additive updates in `StatLab/{types,format,vocabulary}.ts`: `<VerdictPill>`, `<EvidenceBadge>`, design badge (`Before/after (not randomized)` / `Observational groups (not randomized)`), continuous method picker, action threshold input with metric defaults, upload cluster picker, monthly dollar impact card (replacing Cohen's h/d small/medium/large labels), power-at-target + 80% MDE card + plain-language `mde_text` callout (zero observed power), honest cluster/Wilson CI headings, and typographic `−` + `pp`/`%` together.
+  - Mocks & tests: `frontend/src/mocks/{statlab-hypothesis.json,statlab-options-upload_7f3a9c.json,w5/statlab-hypothesis.json}`, `backend/tests/{test_stats_hypothesis_w5.py,test_api_statlab_hypothesis.py}` plus updates to `test_stats_hypothesis.py`, `test_api_endpoints.py`, `test_api_story.py`, `test_csv_statlab.py`, and `frontend/e2e/dashboard.spec.ts`.
+  - Screenshots: `docs/img/w5-lab-tests-{before,after,after-1024,continuous}.png`.
+- Verified:
+  - `cd backend && uv run ruff check .`: All checks passed! · `uv run ruff format --check .`: 49 files already formatted · `uv run python -m pytest -q`: **837 passed, 2 warnings** (0 failed, 0 skipped).
+  - `cd frontend && npm run lint`: clean · `npm run build`: ok · `VITE_USE_MOCKS=1 npm run build`: ok · `npx playwright test` (on lane ports 8012/5182): **13 passed (49.5s)**.
+  - UI QA at 1440px and 1024px: zero console/page errors, zero horizontal overflow (`scrollWidth === innerWidth`), visually inspected all before/after screenshots.
+  - Independent `stats-verifier` and `cross-reviewer` run; all findings (fallback prose/notes for `< 20` clusters and zero-SE binary/continuous, `tost_p` in zero-SE small-cluster fallback, Brunner–Munzel matched p/CI + complete-separation guard for `mann_whitney`, no synthetic draws labeled "Bootstrap", cluster-robust CI headings, and `p < 0.001` formatting) fixed and re-tested.
+- Measured (live seeded NovaCart DB):
+  - Oct vs Nov conversion (`600/4,620` vs `550/4,480`, clustered by `customer_id`, `G = 6,352` incl. 3,521 anonymous singletons): `−0.71 pp (−5.5%)`, 95% CI `[−2.09 pp, +0.67 pp]`, `t = −1.010`, `p = 0.3124`, `TOST p = 0.618` at `±0.50 pp`, verdict `inconclusive`, `design = before_after`, `evidence_level = descriptive`. Two-sided 80% MDE `2.04 pp (about 15.7%)`; power at `0.50 pp` target `10.8%` (`n_needed = 72,114/group`). Implied monthly impact `−$4,193/mo` (`95% CI [−$12,328, +$3,943]`) at full-year AOV (`$131.78`), or `−$3,887/mo` (`[−$11,428, +$3,655]`) on the Oct–Nov blindspot cohort.
+  - Q2 vs Q3 `gross_revenue` (`n = 1,940` vs `1,964`, `customer_id`-clustered, `±$5` threshold): `welch_bca` `+$22.54 (+17.6%)`, 95% BCa CI `[+$3.40, +$58.05]`, `p = 0.016`, monthly impact `+$14,759/mo` (`[+$2,226, +$38,004]`), 80% MDE `$36.13 (28.3%)`, power at `$5` = `6.7%`; `quantile` median diff `−$3.70 (−4.0%)`, 95% CI `[−$11.50, +$0.28]`, `p = 0.078`, `dollar_impact = null`; `mann_whitney` `P(Q3 > Q2) = 47.8%`, `r = −0.045`, `threshold = null`, `dollar_impact = null`.
+- Deviations from brief / new deps:
+  - No new dependencies.
+  - Added minimal `cluster_columns(profile)` in `backend/app/services/profiler.py` (orchestrator-approved), including both `role == "id"` and repeated id-named non-date columns (`is_id_name(c.name) and c.role != "date"`) so repeated `customer_id` columns on CSV uploads are selectable for clustering (since all-unique `role == "id"` columns have cluster size 1).
+  - Added `_cluster_bca_mean_difference` in `backend/app/services/hypothesis.py` (with `inference.cluster_ratio_difference` delta-method fallback when `G < 20`) because `services/inference.py` provides unclustered `bca_mean_difference` and symmetric `cluster_ratio_difference`, not cluster-BCa.
+  - Updated 4 lines in `backend/tests/test_api_story.py` (T1 hypothesis p-value tolerance for customer-clustered `0.3124` vs unclustered blindspot `0.3080`, plus `clustered_by` / `verdict` assertions) to keep `pytest` green; flagged for `L-LENS-CARDS` rebase awareness.
+- Open questions / follow-ups:
+  - `frontend/src/explain/glossary.ts:71` (`<Term id="power">`) still includes a pre-W5b note referencing observed power; outside `L-LAB-TESTS` ownership (follow-up for orchestrator / `L-EXPLAIN`).
+  - `frontend/src/components/StatLab/StatLabWorkbench.tsx` tab subtitle still mentions `"Auto-selected tests, bootstrap CIs, power & BH-FDR"`; outside `L-LAB-TESTS` ownership.
+  - Follow-up (cross-review, not refactored in this PR): the hypothesis handler in `backend/app/routers/statlab.py` (~114-202) copies the `get_hypothesis_frame` SQL and calls private helpers from `bi_queries` / `upload_queries`. Add optional `cluster_id` and `month` columns to `bi_queries.get_hypothesis_frame` / `upload_queries` and delete the router copy.
+  - Needs a CCR: `mann_whitney` sets `verdict.basis = "rate"` (`hypothesis.py`, Mann-Whitney branch) although the estimate is a rank-biserial r; the `VerdictBasis` enum has no `"rank"` value, so the right fix is a contract change.
+- Claude fix pass (Claude / Sonnet 5.5, 2026-12-08), after a Claude cross-review that found the PR otherwise correct:
+  - Clustered power planning: MDE, power at target and `n_needed` use Kish effective n = n / deff per group (deff from `cluster_ratio_difference`, floored at 1); `n_needed` solves for n with n / deff, i.e. the iid n scaled by the deff. Unclustered paths unchanged. `mde_text` adds ", accounting for repeat customers" (`customer_id`) or ", accounting for clustering by <col>". NovaCart Oct vs Nov: deff 1.035 / 1.047, so MDE **2.08 pp (16.0%)** (not the estimated 2.06), power at 0.5 pp 10.6%, `n_needed` 75,064/group (was 2.04 pp, 10.8%, 72,114). The unclustered 2.04 pp pin stays in `test_stats_hypothesis_w5.py`; `test_api_statlab_hypothesis.py` now pins the clustered numbers.
+  - Clustered binary: `interpretation.details.statistics` carries `t` (t with G - 1 df) instead of `z`; `result.z` is kept for the contract. `t` is not added to `result`, because the fixture key set (`test_api_shapes_match_the_fixture`, `test_response_has_every_key_of_its_fixture`) pins API.md's result keys.
+  - New tests: `test_clustered_mde_power_and_n_needed_use_effective_n` (binary + continuous, numbers checked against `inference`), and `test_cluster_bca_matches_clustered_delta_method_with_shared_clusters` (G = 2,000 shared clusters, SEED: CI width within 5% of the clustered delta-method t interval (ratio 0.995), p within 0.01 (0.0066 vs 0.0065), TOST p 0.0140 vs 0.0120 at ±1.75, < 0.025).
+  - UI: without `dollar_impact` the summary impact card shows the relative change (with the absolute pp / metric change) and "No dollar value for this metric" (rank tests: n/a); Cohen's h/d appear only in Statistical Details, with no size labels. Glossary `power` now says "The figure shown is power at your action threshold."; the Stat Lab subtitle reads "Verdicts, bootstrap CIs, MDE & BH-FDR".
+  - Mocks: the `w5/statlab-hypothesis.json` override (threshold 1.0 / `power_at_target`) is removed (now `{}`, pin 0); `test_schemas.py` stays green. The main fixture's `mde_text` / action gain the clustering clause and its details `z` became `t`.
+  - stats-verifier re-derived deff 1.0350 / 1.0469, MDE 2.0818 pp, power 0.1061, `n_needed` 75,064 and t = −1.0103 (p = 0.3124). Caveats it raised, left open: (a) the cluster BCa is anti-conservative at small G (G = 30, skewed cluster effects: 87% coverage vs 96% for the delta-method t), yet it runs from `MIN_CLUSTERS_FOR_BOOT = 20`; consider raising that to ~50 or preferring the delta method below it. (b) Per-group deffs ignore the Oct/Nov covariance from repeat customers (deff of the difference is 1.019), so clustered MDE / `n_needed` are slightly conservative. (c) `result.test` stays `two_proportion_z` when the statistic is t.
+  - Verified: `pytest -q` **895 passed** (0 failed, 0 skipped) and `ruff check .` green; `ruff format --check .` flags only files outside this fix pass (`routers/charts.py`, `routers/statlab.py`, `services/distributions.py`, `services/timeseries.py`, `tests/test_api_endpoints.py`). Frontend `npm ci`, `npm run lint`, `npm run build`, `VITE_USE_MOCKS=1 npm run build` green; e2e 15 passed on lane ports 8012/5182.
+  - Stale example, not edited (L-EXPLAIN): glossary `mde` still quotes 1.91 pp.
+
 ### L-KPI — 2026-12-08 — Claude / Sonnet 5.5
 - Delivered (brief `W5-L-KPI.md` 1–8):
   - Verdicts on every KPI tile (pin 1), thresholds from the request over the defaults 5% / 0.5 pp / $5 (`routers/kpis.py`, `services/kpi_stats.py`). The Noise/Signal badges and `kpi.lens` are gone; `verdict` is sent in the Statistical Lens only
@@ -950,3 +986,63 @@ threshold defaults, any generator change).
   - `frontend/src/explain` glossary has no entries for sign test, CMH or credible interval; those terms appear as plain text
   - Revenue per session uses the SD over all retail orders ($105.76); the pooled spread within campaigns is about $120, so the order-value part of its intervals is slightly narrow (Win-Back's rank band would be 1–6 instead of 1–4). A campaign-orders-only spread is future polish: it needs `campaign_id` in `bi_queries.get_order_values` (owner: shared services), a possible CCR
   - Post-W5b (Gemini NIT): the AOV card (L-LAB-DIST) shows its comparison window and evidence badge twice, once from `ChartCardShell` and once from its own body
+
+### L-LAB-DRIVER — 2026-12-08 — Claude Sonnet 5.5
+- Investigation (deliverable 0): why the adjusted promo estimate (−$41.41) is bigger than the ~$26 "face value".
+  - The ~$26 is 20% of the all-order AOV ($131.78), which is the wrong reference. 75.9% of SAVE20 orders are VIP, and the mean discount on SAVE20 orders is **$34.73** (VIP $39.98, Plus $19.64, Standard $15.47).
+  - The generator (`plant_confounded_promo`) draws promo from tier only, gives wholesale P(promo) = 0, and sets margin = gross − 0.2·gross·promo − cogs. So the true per-order association is minus the discount, and it differs by tier.
+  - Retail promo × tier interaction: −41.83 VIP, −24.92 Plus, −13.83 Standard. The single retail OLS coefficient (**−32.56**) is the n·p(1−p)-weighted average, not the ATT (−34.73).
+  - The 6 wholesale orders ($1.5k–3.2k margin, all VIP, never promo) inflate the VIP no-promo baseline and pull the coefficient from −32.56 to **−41.41**. This −$8.85 is a positivity/leverage artifact. They are the 6 largest Cook's distances (0.33 down to 0.049, against 4/n = 0.00052); the 7th, a retail order, is 0.0055.
+  - On gross revenue the same flip reads −40.19 with wholesale and −3.03 without (CI spans 0).
+  - Huber gives −24.41: it downweights the large VIP orders, so it understates a proportional discount.
+  - Per customer with non-buyers at $0 gives **+21.41** (CI −4.9 to 47.7). The code can only be used on a purchase, so frequent buyers are more often promo users.
+  - The trap numbers are unchanged, per the user. The UI explains all of this rather than changing the data.
+- Delivered:
+  - `services/modeling.py`:
+    - Text: "adjusted association" wording and `evidence_level = adjusted_association`. The "use the adjusted estimate" advice is replaced with a randomized-holdout action.
+    - Errors: customer-clustered CR1 standard errors. Classical errors are kept, with a note, when a treatment term rests on a leverage-1 row.
+    - VIF: one GVIF^(1/df) per input, and `treatment_vif` with an overlap check at 2.5.
+    - Diagnostics: Gelman per-2-SD standardized coefficients, E-value (OLS d→RR; logit OR/√OR), Cook's-distance influence (top 10, 4/n), and a Huber robust refit.
+    - `control_warnings`, and a sign-aware `promo_plausibility` against the SAVE20 discount.
+  - `routers/statlab.py`, regression handler only: sensitivity rows (main, Huber, without wholesale, per customer with zeros), `outcome_basis` / `exclude_segment` options, and a positivity assumption for wholesale. A post-treatment control counts as a failed assumption. Every pin 7 key is sent, null where it does not apply.
+  - `RegressionModule.tsx`:
+    - Top of results: evidence strip with EvidenceBadge and the `driver_vs_confounder` ConceptButton up front, then plausibility, control-role and overlap banners.
+    - Cards: adjusted association, E-value, treatment VIF and n. R² moved to a "Model details" line.
+    - Inputs: a per-control "measured before/after treatment" role (default before), an outcome-basis select and a leave-out-wholesale checkbox.
+    - Charts and tables: sensitivity dot plot and table, a per-2-SD toggle, and a Cook's distance stem plot.
+  - Mocks: `mocks/statlab-regression.json` now has the pin 7 fields; `mocks/w5/statlab-regression.json` is the `exclude_segment` example.
+  - Screenshots: `docs/img/w5-l-lab-driver-{before,after}-{1440,1024}.png`.
+- Verified:
+  - Backend: `uv run python -m pytest -q` gives 895 passed (after rebasing on L-KPI); `uv run ruff check .` gives "All checks passed!".
+  - Frontend: `npm run lint` clean; `npm run build` and `VITE_USE_MOCKS=1 npm run build` built; `npm run test:e2e` gives 15 passed (lane ports 8013/5183 via an uncommitted override).
+  - stats-verifier: 1 BLOCKER (clustered SEs bypassed the leverage-1 guard) fixed, along with its SHOULDs. cross-reviewer: no blockers, both SHOULDs addressed. ui-qa at 1440/1024: no blockers, 5 SHOULDs fixed.
+- Measured (seeded NovaCart, default filters, controls tenure + tier):
+  - Naive +6.466 and adjusted −41.413. Clustered 95% CI [−49.88, −32.95] over 3,279 customer clusters.
+  - Treatment VIF 1.505. E-value 2.41, with a CI limit of 2.14.
+  - Sensitivity rows: Huber −24.41, without wholesale −32.56 (n 7,628), per customer +21.41 (n 4,478).
+- Deviations from brief / new deps:
+  - No new dependencies.
+  - **`services/bi_queries.py` (owned by L-BIQ), additive only:** `REGRESSION_CUSTOMER_FEATURES`, `_CUSTOMER_OUTCOME_SQL` and `get_customer_outcome_frame`. The per-customer outcome needs session-level `customer_id` (to include non-buyers), which no existing query exposed. All filter values are `?` parameters, and the outcome column comes from a whitelist checked first.
+  - Plausibility uses the SAVE20 average discount ($34.7) as the bound, not the brief's ~$26.
+  - The treatment VIF warning is at 2.5, not 5.
+  - A `control_roles` key that is not a control is rejected as `bad_filter`.
+  - The w5 patch fixture holds the `exclude_segment` example.
+  - The love plot is skipped (optional in the brief).
+- Open questions / follow-ups:
+  - The blindspot evidence still uses HC3 p, while the lab uses clustered p. Both are < 1e−12 for the promo trap, so `test_api_story` holds.
+  - The E-value standardizes by the SD of the outcome including wholesale, which is conservative.
+  - `exclude_segment` filters in pandas after the query, so the SQL in the Inspector returns 6 more rows than n; disclosed in the basis note. Doing it in SQL needs a `bi_queries` change.
+  - For a multi-level factor treatment, "controls explain X%" comes from GVIF^(1/df), which is not an R².
+  - Add an `e_value` glossary term (L-EXPLAIN).
+  - `with_assumption` in `routers/statlab.py` could move next to `with_note` in `routers/common.py`.
+  - The w5 patch still inherits the main fixture's wholesale influence rows.
+  - Cost: each NovaCart OLS request runs 2 extra queries and up to 3 extra fits.
+  - `ruff format --check` flags 5 files on master (L-LAB-DIST/TS code in `charts.py`, `statlab.py`, `distributions.py`, `timeseries.py`, `test_api_endpoints.py`), not this lane's.
+- Gemini cross-review fix pass (PR #29, APPROVE WITH SHOULDS):
+  - The E-value returns null instead of overflowing.
+  - SAVE20 copy appears only when promo is the treatment.
+  - The Cook's distance log axis skips distances <= 0.
+  - `formatTermLabel` puts plain term names in the banners, forest plot, coefficient table and VIF table. The `e2e/tour.spec.ts` row selector follows the new label.
+  - The logit E-value copy now reads "no association", and the naive forest trace uses `colors.raw`.
+  - Re-verified: pytest 925 passed, ruff clean, lint and both builds clean, e2e 15 passed.
+  - NIT 2 is logged as a follow-up.

@@ -1,9 +1,11 @@
 """The four Stat Lab modules, for NovaCart (API.md Wave 2 pin 3) and uploads (Wave 3 pin 3)."""
 
 import datetime as dt
+from collections.abc import Callable
 from contextlib import nullcontext
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from fastapi import APIRouter
 
@@ -20,13 +22,16 @@ from app.routers.common import (
     with_statistics,
 )
 from app.schemas import (
+    Assumption,
     DistributionRequest,
     DistributionResponse,
     Filters,
     HypothesisRequest,
     HypothesisResponse,
+    Interpretation,
     RegressionRequest,
     RegressionResponse,
+    RegressionSensitivity,
     TimeseriesRequest,
     TimeseriesResponse,
 )
@@ -42,8 +47,23 @@ from app.services.distributions import (
     tail_sensitivity,
     trim_sensitivity,
 )
-from app.services.hypothesis import compare_two_groups, wilson_ci
-from app.services.modeling import ShrinkageResult, eb_beta_binomial_shrink, naive_vs_adjusted
+from app.services.hypothesis import (
+    DEFAULT_THRESHOLDS,
+    DollarImpactContext,
+    run_hypothesis_test,
+    wilson_ci,
+)
+from app.services.interpret import assumption
+from app.services.modeling import (
+    PROMO_DISCOUNT,
+    ModelComparison,
+    SensitivityKind,
+    ShrinkageResult,
+    control_warnings,
+    eb_beta_binomial_shrink,
+    naive_vs_adjusted,
+    promo_plausibility,
+)
 from app.services.profiler import TableProfile
 from app.services.timeseries import analyze_timeseries
 
@@ -102,13 +122,124 @@ def _against_pooled(result: ShrinkageResult, alpha: float) -> dict[str, Any]:
     }
 
 
+NOVACART_CLUSTER_COL = "customer_id"
+NOVACART_DATE_GROUPS = frozenset({"month", "quarter"})
+
+
+def _query_novacart_hypothesis(
+    conn: Any,
+    filters: Filters,
+    *,
+    metric: str,
+    group_by: str,
+    groups: tuple[str, str] | None,
+) -> bi_queries.QueryResult:
+    """Governed NovaCart hypothesis frame with `group`, `value`, `cluster_id`, and `month`."""
+    grain = bi_queries.HYPOTHESIS_METRICS[metric]
+    group_expr = bi_queries._GROUP_BY_SQL[group_by]
+    metric_expr = bi_queries._HYPOTHESIS_METRIC_SQL[metric]
+    extra_conds: list[str] = []
+    extra_params: list[Any] = []
+    if grain == "order":
+        extra_conds.append("order_id IS NOT NULL")
+    extra_conds.append(f"({group_expr}) IS NOT NULL")
+    if groups is not None:
+        extra_conds.append(f"({group_expr}) IN (?, ?)")
+        extra_params.extend([str(groups[0]), str(groups[1])])
+    where_sql, params = bi_queries.build_filter_clause(
+        filters, extra_conditions=extra_conds, extra_params=extra_params
+    )
+    order_col = "order_id" if grain == "order" else "session_id"
+    sql = f"""
+SELECT
+    {group_expr} AS "group",
+    {metric_expr} AS value,
+    customer_id AS cluster_id,
+    strftime(month, '%Y-%m') AS month
+FROM vw_sessions
+{where_sql}
+ORDER BY {order_col}
+"""
+    return bi_queries._run_query(conn, f"Hypothesis cohort: {metric} by {group_by}", sql, params)
+
+
+def _query_novacart_aov(conn: Any, filters: Filters) -> bi_queries.QueryResult:
+    """All-order AOV under the active filters, for binary conversion `dollar_impact`."""
+    where_sql, params = bi_queries.build_filter_clause(
+        filters, extra_conditions=["order_id IS NOT NULL"]
+    )
+    sql = f"""
+SELECT AVG(CAST(gross_revenue AS DOUBLE)) AS aov
+FROM vw_sessions
+{where_sql}
+"""
+    return bi_queries._run_query(conn, "All-order AOV for monthly dollar impact", sql, params)
+
+
+def _query_upload_hypothesis(
+    conn: Any,
+    profile: TableProfile,
+    filters: Filters,
+    *,
+    metric: profiler.ColumnProfile,
+    group: profiler.ColumnProfile,
+    part: profiler.DatePart | None,
+    groups: tuple[str, str] | None,
+    cluster_col: profiler.ColumnProfile | None,
+) -> bi_queries.QueryResult:
+    """Upload hypothesis frame with optional `cluster_id` column."""
+    if cluster_col is None:
+        return upload_queries.get_hypothesis_frame(
+            conn,
+            profile,
+            filters,
+            metric=metric,
+            group=group,
+            part=part,
+            groups=groups,
+        )
+    expression = upload_queries._group_sql(group, part)
+    value = upload_queries.number_sql(metric)
+    where, params = upload_queries._where(
+        profile, filters, [f"{expression} IS NOT NULL", f"{value} IS NOT NULL"]
+    )
+    if groups is not None:
+        placeholders = ", ".join("?" for _ in groups)
+        where += f" AND {expression} IN ({placeholders})"
+        params += list(groups)
+    cluster_expr = upload_queries.text_sql(cluster_col)
+    sql = (
+        f'SELECT {expression} AS "group", {value} AS value, {cluster_expr} AS cluster_id '
+        f"FROM {upload_queries._table(profile.table)}{where}"
+    )
+    return upload_queries._run(
+        conn, f"{metric.name} by {group.name} (clustered by {cluster_col.name})", sql, params
+    )
+
+
 def _novacart_samples(queries: Queries, body: HypothesisRequest) -> pd.DataFrame:
+    if body.metric not in bi_queries.HYPOTHESIS_METRICS:
+        raise ValueError(
+            f"Unsupported hypothesis metric {body.metric!r}; "
+            f"allowed: {', '.join(bi_queries.HYPOTHESIS_METRICS)}"
+        )
+    if body.group_by not in bi_queries.HYPOTHESIS_GROUP_BY:
+        raise ValueError(
+            f"Unsupported hypothesis group_by {body.group_by!r}; "
+            f"allowed: {', '.join(bi_queries.HYPOTHESIS_GROUP_BY)}"
+        )
     if body.group_by == "promo" and bi_queries.HYPOTHESIS_METRICS.get(body.metric) == "session":
         raise ValueError("group_by 'promo' is only valid for per-order metrics")
     if body.groups is None and body.metric != BINARY_METRIC:
         raise ValueError("omitting groups requires the binary metric 'converted'")
+    if body.metric == BINARY_METRIC and body.continuous_method is not None:
+        raise ValueError("continuous_method is only valid for continuous metrics")
+    if body.metric == BINARY_METRIC and body.threshold is not None and body.threshold >= 100:
+        raise ValueError("threshold for a binary rate must be below 100 percentage points")
+    if body.cluster_by is not None and body.cluster_by != NOVACART_CLUSTER_COL:
+        raise ValueError(f"on NovaCart, cluster_by must be {NOVACART_CLUSTER_COL!r} or omitted")
     return queries.run(
-        bi_queries.get_hypothesis_frame,
+        _query_novacart_hypothesis,
         body.filters,
         metric=body.metric,
         group_by=body.group_by,
@@ -118,20 +249,35 @@ def _novacart_samples(queries: Queries, body: HypothesisRequest) -> pd.DataFrame
 
 def _upload_samples(
     queries: Queries, profile: TableProfile, body: HypothesisRequest
-) -> pd.DataFrame:
+) -> tuple[pd.DataFrame, profiler.ColumnProfile, profiler.DatePart | None]:
     metric = profiler.numeric_metric(profile, body.metric)
     group, part = profiler.group_spec(profile, body.group_by)
     if body.groups is None and not metric.binary:
         raise ValueError(f"omitting groups requires a 0/1 metric; {metric.name!r} is not one")
-    return queries.run(
-        upload_queries.get_hypothesis_frame,
+    if metric.binary and body.continuous_method is not None:
+        raise ValueError("continuous_method is only valid for continuous metrics")
+    if metric.binary and body.threshold is not None and body.threshold >= 100:
+        raise ValueError("threshold for a binary rate must be below 100 percentage points")
+    cluster_col: profiler.ColumnProfile | None = None
+    if body.cluster_by is not None:
+        allowed = profiler.cluster_columns(profile)
+        if body.cluster_by not in allowed:
+            raise ValueError(
+                f"unknown cluster_by column {body.cluster_by!r}; "
+                f"allowed: {', '.join(allowed) or 'none'}"
+            )
+        cluster_col = profile.column(body.cluster_by)
+    frame = queries.run(
+        _query_upload_hypothesis,
         profile,
         body.filters,
         metric=metric,
         group=group,
         part=part,
         groups=body.groups,
+        cluster_col=cluster_col,
     )
+    return frame, metric, part
 
 
 @router.post("/api/statlab/hypothesis", **_route_options(HypothesisResponse))
@@ -139,10 +285,19 @@ def statlab_hypothesis(body: HypothesisRequest, db: Db) -> Any:
     queries = open_lab(db, body)
     if body.groups is not None and body.groups[0] == body.groups[1]:
         raise ValueError("the two groups must differ")
-    if queries.upload is None:
+    is_upload = queries.upload is not None
+    if not is_upload:
         frame = _novacart_samples(queries, body)
+        is_binary = body.metric == BINARY_METRIC
+        date_part = body.group_by if body.group_by in NOVACART_DATE_GROUPS else None
+        cluster_by: str | None = NOVACART_CLUSTER_COL
     else:
-        frame = _upload_samples(queries, queries.upload, body)
+        frame, metric_col, date_part = _upload_samples(queries, queries.upload, body)
+        is_binary = metric_col.binary
+        cluster_by = body.cluster_by
+
+    design = "before_after" if date_part is not None else "observational_groups"
+
     if body.groups is None:
         if frame.empty:
             raise InsufficientDataError("no observations match these filters")
@@ -155,38 +310,102 @@ def statlab_hypothesis(body: HypothesisRequest, db: Db) -> Any:
         )
         result = _against_pooled(shrunk, body.alpha)
         charts = {"funnel": funnel_limits(shrunk.funnel)}
-        interpretation = shrunk.interpretation
-    else:
-        samples = [frame.loc[frame["group"] == name, "value"] for name in body.groups]
-        if min(len(s) for s in samples) < MIN_N:
-            sizes = " and ".join(
-                f"{name!r} has {len(s)}" for name, s in zip(body.groups, samples, strict=True)
-            )
-            raise InsufficientDataError(f"each group needs at least {MIN_N} observations; {sizes}")
-        draws = BOOTSTRAP_DRAWS
-        # An upload can be far larger than NovaCart; 0/1 data resample cheaply as counts.
-        if queries.upload is not None and not all(s.isin((0, 1)).all() for s in samples):
-            size = sum(len(s) for s in samples)
-            draws = min(draws, max(MIN_BOOTSTRAP_DRAWS, BOOTSTRAP_BUDGET // size))
-        comparison = compare_two_groups(
-            samples[0].to_numpy(),
-            samples[1].to_numpy(),
-            names=(body.groups[0], body.groups[1]),
-            alpha=body.alpha,
-            n_boot=draws,
-            unit=_unit(queries, body.metric),
+        interpretation = shrunk.interpretation.model_copy(update={"evidence_level": "descriptive"})
+        return {
+            "result": result,
+            "interpretation": interpretation,
+            "charts": charts,
+            "sql": queries.sql,
+            "design": design,
+            "verdict": None,
+            "power_at_target": None,
+            "mde_text": None,
+            "dollar_impact": None,
+            "clustered_by": None,
+            "continuous_method": None,
+        }
+
+    frames = [frame.loc[frame["group"] == name] for name in body.groups]
+    if min(len(f) for f in frames) < MIN_N:
+        sizes = " and ".join(
+            f"{name!r} has {len(f)}" for name, f in zip(body.groups, frames, strict=True)
         )
-        result, charts = comparison.as_api_result(), comparison.as_api_charts()
-        interpretation = comparison.interpretation
-        if draws < BOOTSTRAP_DRAWS:
-            interpretation = with_note(
-                interpretation, f"The bootstrap uses {draws:,} resamples because of the size."
+        raise InsufficientDataError(f"each group needs at least {MIN_N} observations; {sizes}")
+
+    draws = BOOTSTRAP_DRAWS
+    if is_upload and not is_binary:
+        size = sum(len(f) for f in frames)
+        draws = min(draws, max(MIN_BOOTSTRAP_DRAWS, BOOTSTRAP_BUDGET // size))
+
+    threshold = body.threshold
+    if threshold is None and not is_upload:
+        threshold = DEFAULT_THRESHOLDS.get(body.metric)
+
+    comparison_noun = (
+        "a monthly comparison"
+        if date_part == "month"
+        else "a quarterly comparison"
+        if date_part == "quarter"
+        else "this comparison"
+    )
+
+    dollar_context: DollarImpactContext | None = None
+    if not is_upload and body.metric in ("converted", "gross_revenue", "net_margin"):
+        months_b = max(1, int(frames[1]["month"].nunique())) if "month" in frames[1].columns else 1
+        vol_per_month = len(frames[1]) / months_b
+        if body.metric == "converted":
+            aov_df = queries.run(_query_novacart_aov, body.filters)
+            aov_val = aov_df["aov"].iloc[0] if not aov_df.empty else None
+            if aov_val is not None and pd.notna(aov_val) and float(aov_val) > 0:
+                dollar_context = DollarImpactContext(
+                    volume_per_month=vol_per_month,
+                    value_per_unit=float(aov_val),
+                    is_rate_pp=True,
+                )
+        else:
+            dollar_context = DollarImpactContext(
+                volume_per_month=vol_per_month,
+                value_per_unit=1.0,
+                is_rate_pp=False,
             )
+
+    cluster_a = frames[0]["cluster_id"].to_numpy() if cluster_by is not None else None
+    cluster_b = frames[1]["cluster_id"].to_numpy() if cluster_by is not None else None
+
+    analysis = run_hypothesis_test(
+        frames[0]["value"].to_numpy(),
+        frames[1]["value"].to_numpy(),
+        is_binary=is_binary,
+        names=(body.groups[0], body.groups[1]),
+        alpha=body.alpha,
+        threshold=threshold,
+        continuous_method=body.continuous_method,
+        cluster_a=cluster_a,
+        cluster_b=cluster_b,
+        cluster_by=cluster_by,
+        design=design,
+        comparison_noun=comparison_noun,
+        dollar_context=dollar_context,
+        n_boot=draws,
+        unit=_unit(queries, body.metric),
+    )
+    interpretation = analysis.interpretation
+    if draws < BOOTSTRAP_DRAWS:
+        interpretation = with_note(
+            interpretation, f"The bootstrap uses {draws:,} resamples because of the size."
+        )
     return {
-        "result": result,
+        "result": analysis.result,
         "interpretation": interpretation,
-        "charts": charts,
+        "charts": analysis.charts,
         "sql": queries.sql,
+        "design": analysis.design,
+        "verdict": analysis.verdict,
+        "power_at_target": analysis.power_at_target,
+        "mde_text": analysis.mde_text,
+        "dollar_impact": analysis.dollar_impact,
+        "clustered_by": analysis.clustered_by,
+        "continuous_method": analysis.continuous_method,
     }
 
 
@@ -197,21 +416,104 @@ def _unit(queries: Queries, metric: str) -> str | None:
 
 # --- Regression -----------------------------------------------------------------------------
 
+# outcome_basis per_customer: the prose name of each outcome summed per customer.
+PER_CUSTOMER_NAMES = {
+    "net_margin": "net margin per customer",
+    "gross_revenue": "spend per customer",
+}
+ORDER_META = ["order_id", "customer_id", "is_wholesale", "gross_revenue", "promo_flag"]
+
+
+def _per_order_frame(queries: Queries, body: RegressionRequest) -> pd.DataFrame:
+    """The order-grain modelling frame with each order's id, customer and wholesale flag.
+
+    Both queries read the same filtered orders in `order_id` order, so the rows line up.
+    """
+    frame = queries.run(
+        bi_queries.get_regression_frame,
+        body.filters,
+        outcome=body.outcome,
+        predictors=body.predictors,
+        controls=body.controls,
+        family=body.family,
+    )
+    meta = queries.run(bi_queries.get_order_cohort, body.filters, columns=ORDER_META)
+    if len(meta) != len(frame):
+        raise RuntimeError("the order ids do not line up with the regression frame")
+    extra = meta.rename(columns={c: f"_{c}" for c in ORDER_META}).reset_index(drop=True)
+    return pd.concat([frame.reset_index(drop=True), extra], axis=1)
+
+
+def _per_customer_frame(queries: Queries, body: RegressionRequest) -> pd.DataFrame:
+    if body.outcome not in PER_CUSTOMER_NAMES or body.family != "ols":
+        raise ValueError(
+            "outcome_basis 'per_customer' needs the OLS outcome net_margin or gross_revenue"
+        )
+    allowed = bi_queries.REGRESSION_CUSTOMER_FEATURES
+    other = [f for f in [*body.predictors, *body.controls] if f not in allowed]
+    if other:
+        raise ValueError(
+            f"per-customer models take only customer columns ({', '.join(allowed)}); "
+            f"not {', '.join(other)}"
+        )
+    return queries.run(bi_queries.get_customer_outcome_frame, body.filters, outcome=body.outcome)
+
+
+def _customer_level(body: RegressionRequest) -> bool:
+    """Whether the per-customer refit can use this request's columns."""
+    features = [*body.predictors, *body.controls]
+    return (
+        body.outcome in PER_CUSTOMER_NAMES
+        and body.family == "ols"
+        and all(f in bi_queries.REGRESSION_CUSTOMER_FEATURES for f in features)
+    )
+
+
+def _basis_note(basis: str, outcome: str, excluded: bool, *, promo: bool) -> str:
+    """How the outcome was measured; the SAVE20 sentences only when promo is the treatment."""
+    name = bi_queries.PROSE_NAMES.get(outcome, outcome)
+    if basis == "per_customer":
+        note = (
+            f"Outcome: {name} per identified customer with a session in range, zeros included "
+            "for customers who did not buy."
+        )
+        if promo:
+            note += (
+                " A customer must buy to use SAVE20, and frequent buyers have more chances to, "
+                "so this comparison is not like-for-like either."
+            )
+    else:
+        note = f"Outcome: {name} per order, so only buyers are modelled"
+        note += (
+            "; whether the code changes who buys is not in this number."
+            if promo
+            else "; whether the driver changes who buys is not in this number."
+        )
+    if excluded:
+        note += " Wholesale accounts are left out (filtered after the query)."
+    return note
+
+
+def _refit(model: Callable[[], ModelComparison], kind: SensitivityKind, label: str):
+    """A sensitivity row from a refit, or None when its cohort cannot support the model."""
+    try:
+        return model().sensitivity_row(kind, label)
+    except InsufficientDataError:
+        return None
+
 
 @router.post("/api/statlab/regression", **_route_options(RegressionResponse))
 def statlab_regression(body: RegressionRequest, db: Db) -> Any:
     queries = open_lab(db, body)
+    novacart = queries.upload is None
+    basis = body.outcome_basis or "per_order"
+    if not novacart and (basis == "per_customer" or body.exclude_segment):
+        raise ValueError("outcome_basis 'per_customer' and exclude_segment apply to NovaCart only")
+    names = bi_queries.PROSE_NAMES if novacart else None
+    warnings_ = control_warnings(body.control_roles, body.controls, names)
     origins: dict[str, float] = {}
-    if queries.upload is None:
-        frame = queries.run(
-            bi_queries.get_regression_frame,
-            body.filters,
-            outcome=body.outcome,
-            predictors=body.predictors,
-            controls=body.controls,
-            family=body.family,
-        )
-    else:
+    ids = clusters = wholesale = None
+    if not novacart:
         outcome, inputs = profiler.regression_terms(
             queries.upload, body.outcome, body.predictors, body.controls, body.family
         )
@@ -223,18 +525,103 @@ def statlab_regression(body: RegressionRequest, db: Db) -> Any:
         )
         profiler.check_regression_frame(frame, [outcome, *inputs])
         frame, origins = profiler.condition_inputs(frame, [outcome, *inputs])
-    # The lock guards the logit fit's warning capture; a large upload's OLS must not hold it.
-    unguarded = queries.upload is not None and body.family == "ols"
-    with nullcontext() if unguarded else MODEL_LOCK:
-        models = naive_vs_adjusted(
-            frame,
+    elif basis == "per_customer":
+        frame = _per_customer_frame(queries, body)
+        names = bi_queries.PROSE_NAMES | {body.outcome: PER_CUSTOMER_NAMES[body.outcome]}
+        if body.exclude_segment:
+            frame = frame.loc[~frame["is_wholesale"]].reset_index(drop=True)
+        ids, wholesale = frame["customer_id"].tolist(), frame["is_wholesale"].to_numpy(bool)
+    else:
+        grain = bi_queries.REGRESSION_OUTCOMES.get(body.outcome, ("", ""))[0]
+        if grain == "order":
+            frame = _per_order_frame(queries, body)
+            if body.exclude_segment:
+                frame = frame.loc[~frame["_is_wholesale"]].reset_index(drop=True)
+            ids, wholesale = frame["_order_id"].tolist(), frame["_is_wholesale"].to_numpy(bool)
+            clusters = frame["_customer_id"].tolist()
+        else:  # sessions: no customer ids in the frame, so errors stay unclustered
+            if body.exclude_segment:
+                raise ValueError("exclude_segment 'wholesale' applies to per-order outcomes only")
+            frame = queries.run(
+                bi_queries.get_regression_frame,
+                body.filters,
+                outcome=body.outcome,
+                predictors=body.predictors,
+                controls=body.controls,
+                family=body.family,
+            )
+
+    def fit(keep: np.ndarray | None = None, huber: bool = False) -> ModelComparison:
+        """The request's model on `frame`, or on its rows `keep`."""
+
+        def pick(values: list | None) -> list | None:
+            return values if values is None or keep is None else [values[i] for i in keep]
+
+        return naive_vs_adjusted(
+            frame if keep is None else frame.iloc[keep].reset_index(drop=True),
             body.outcome,
             body.predictors,
             body.controls,
             body.family,
             unit=_unit(queries, body.outcome),
-            names=None if queries.upload is not None else bi_queries.PROSE_NAMES,
+            names=names,
+            clusters=pick(clusters),
+            cluster_name="customer",
+            row_ids=pick(ids),
+            huber=huber,
         )
+
+    # The lock guards the logit fit's warning capture; a large upload's OLS must not hold it.
+    unguarded = not novacart and body.family == "ols"
+    with nullcontext() if unguarded else MODEL_LOCK:
+        models = fit(huber=True)
+        sensitivity = [models.sensitivity_row("main", _main_label(basis, body, models))]
+        if models.huber is not None:
+            sensitivity.append(
+                RegressionSensitivity(
+                    kind="robust_huber",
+                    label=(
+                        "Huber robust regression (downweights extreme rows; errors not clustered)"
+                    ),
+                    estimate=models.huber.estimate,
+                    ci_low=models.huber.ci_low,
+                    ci_high=models.huber.ci_high,
+                    p_value=models.huber.p_value,
+                    n=models.fit.n,
+                )
+            )
+        used = wholesale[models.kept] if wholesale is not None else None
+        n_wholesale = int(used.sum()) if used is not None else 0
+        without = None
+        if n_wholesale:
+            unit_word = "customers" if basis == "per_customer" else "orders"
+            without = _refit(
+                lambda: fit(keep=np.flatnonzero(~wholesale)),
+                "without_wholesale",
+                f"Without the {n_wholesale} wholesale {unit_word}",
+            )
+            if without is not None:
+                sensitivity.append(without)
+        if novacart and basis == "per_order" and _customer_level(body):
+            customers = queries.run(
+                bi_queries.get_customer_outcome_frame, body.filters, outcome=body.outcome
+            )
+            if body.exclude_segment:
+                customers = customers.loc[~customers["is_wholesale"]].reset_index(drop=True)
+            row = _refit(
+                lambda: naive_vs_adjusted(
+                    customers,
+                    body.outcome,
+                    body.predictors,
+                    body.controls,
+                    "ols",
+                    names=bi_queries.PROSE_NAMES,
+                ),
+                "per_customer",
+                "Per customer, zeros included (customers who did not buy count as $0)",
+            )
+            if row is not None:
+                sensitivity.append(row)
     # The engine learns of separation from a warning, which a concurrent request can swallow.
     if body.family == "logit":
         if max(models.naive_fit.auc, models.fit.auc) >= profiler.SEPARATED_AUC:
@@ -242,16 +629,46 @@ def statlab_regression(body: RegressionRequest, db: Db) -> Any:
                 "the logistic model did not converge; a predictor probably separates the outcome"
             )
     promo_share = {}  # a NovaCart chart; uploads have no promo or tier
-    if queries.upload is None:
+    if novacart:
         shares = queries.run(bi_queries.get_promo_share_by_tier, body.filters)
         promo_share = {str(r.tier): float(r.promo_share_pct) for r in shares.itertuples()}
     term = models.primary_term
     naive = next(c for c in models.naive if c.term == term)
-    adjusted = next(c for c in models.adjusted if c.term == term)
+    adjusted = models.treatment
+    plausibility = None
+    if novacart and term == "promo" and body.family == "ols":
+        plausibility = _promo_plausibility(frame, models, basis, body.outcome, without, n_wholesale)
     interpretation = models.interpretation
+    if novacart and term == "promo" and n_wholesale and _promo_never_reaches(frame, models, basis):
+        interpretation = with_assumption(
+            interpretation,
+            assumption(
+                "Every group can receive the treatment",
+                False,
+                f"The {n_wholesale} wholesale "
+                f"{'customers' if basis == 'per_customer' else 'orders'} never use SAVE20, so "
+                "the model compares them with no promo rows at all; see the row without them.",
+            ),
+        )
+    if warnings_:
+        held = ", ".join((names or {}).get(w.control, w.control) for w in warnings_)
+        interpretation = with_assumption(
+            interpretation,
+            assumption(
+                "Every control measured before the treatment",
+                False,
+                f"Marked as measured after it: {held}. Holding a mediator or collider equal can "
+                "hide or create the association, the reversal included; refit without it.",
+            ),
+        )
     if origins:
         interpretation = with_note(interpretation, profiler.origin_note(origins))
-    return {
+    if novacart and body.family == "ols":
+        interpretation = with_note(
+            interpretation,
+            _basis_note(basis, body.outcome, bool(body.exclude_segment), promo=term == "promo"),
+        )
+    response: dict[str, Any] = {
         "naive": models.naive,
         "adjusted": models.adjusted,
         "fit": models.fit,
@@ -265,7 +682,76 @@ def statlab_regression(body: RegressionRequest, db: Db) -> Any:
             "residuals": {"fitted": models.residuals.fitted, "resid": models.residuals.resid},
         },
         "sql": queries.sql,
+        "wording": "adjusted association",
+        "treatment": term,
+        "e_value": models.e_value,
+        "treatment_vif": models.treatment_vif,
+        "rows_dropped": models.n_dropped,
+        "standardized": models.standardized,
+        "influence": models.influence,
+        "sensitivity": sensitivity,
+        "plausibility_warning": plausibility,
+        "control_warnings": warnings_,
+        "outcome_basis": basis if novacart and body.family == "ols" else None,
+        "exclude_segment": body.exclude_segment,
+        "clustered_by": "customer_id" if models.clustered else None,
     }
+    # Pin 7 fields are sent as null where they do not apply (uploads, logit), so every
+    # response carries the fixture's keys.
+    return response
+
+
+def _promo_never_reaches(frame: pd.DataFrame, models: ModelComparison, basis: str) -> bool:
+    """Whether no wholesale row in the fit used SAVE20 (no overlap for that group)."""
+    rows = frame.iloc[models.kept]
+    if basis == "per_customer":
+        wholesale, promo = rows["is_wholesale"], rows["promo"]
+    else:
+        wholesale, promo = rows["_is_wholesale"], rows["_promo_flag"]
+    return not bool(promo[wholesale.astype(bool)].astype(bool).any())
+
+
+def with_assumption(interpretation: Interpretation, check: Assumption) -> Interpretation:
+    """A copy with one more entry in `details.assumptions`."""
+    copy = interpretation.model_copy(deep=True)
+    copy.details.assumptions.append(check)
+    return copy
+
+
+def _main_label(basis: str, body: RegressionRequest, models: ModelComparison) -> str:
+    family = "OLS" if body.family == "ols" else "Logistic regression"
+    rows = "customers" if basis == "per_customer" else "rows"
+    if body.exclude_segment:
+        rows = "retail customers" if basis == "per_customer" else "retail orders"
+    elif body.family == "ols" and basis == "per_order" and models.clustered:
+        rows = "all orders, errors clustered by customer"
+    return f"{family}, {rows} (shown above)"
+
+
+def _promo_plausibility(
+    frame: pd.DataFrame,
+    models: ModelComparison,
+    basis: str,
+    outcome: str,
+    without: RegressionSensitivity | None,
+    n_wholesale: int,
+) -> str | None:
+    """Compare the promo association with the discount the promo rows actually received."""
+    rows = frame.iloc[models.kept]
+    if basis == "per_customer":
+        treated = rows.loc[rows["promo"].astype(bool), "promo_gross"]
+    else:
+        treated = rows.loc[rows["_promo_flag"].astype(bool), "_gross_revenue"]
+    if treated.empty:
+        return None
+    return promo_plausibility(
+        models.treatment.estimate,
+        PROMO_DISCOUNT * float(treated.mean()),
+        per="customer" if basis == "per_customer" else "order",
+        before_discount=outcome == "gross_revenue",
+        without_wholesale=None if without is None else without.estimate,
+        n_wholesale=n_wholesale,
+    )
 
 
 # --- Time series ----------------------------------------------------------------------------
