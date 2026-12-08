@@ -4,20 +4,33 @@ Series are pandas Series indexed by date, at a fixed spacing (daily, weekly, ...
 is treated as a missing observation, so callers must fill in true zeros (e.g. days without orders).
 """
 
+import datetime as dt
 import math
 import warnings
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from typing import Literal
 
 import numpy as np
 import pandas as pd
 from scipy import stats
+from statsmodels.regression.linear_model import OLS
 from statsmodels.stats.diagnostic import acorr_ljungbox
 from statsmodels.tsa.exponential_smoothing.ets import ETSModel
 from statsmodels.tsa.seasonal import STL
 
-from app.schemas import Changepoint, ForecastPoint, Interpretation, StlPoint
+from app.schemas import (
+    Backtest,
+    Changepoint,
+    CusumP,
+    ForecastPoint,
+    Interpretation,
+    LevelShift,
+    StlPoint,
+    VarianceChange,
+)
 from app.services import SEED, InsufficientDataError, to_float_array
+from app.services.inference import MIN_BLOCKS, block_bootstrap_test, block_length_ar1
 from app.services.interpret import (
     Unit,
     assumption,
@@ -30,7 +43,10 @@ from app.services.interpret import (
 MAX_MISSING_SHARE = 0.2
 MIN_FORECAST_N = 10
 RELIABLE_FORECAST_N = 30
+MAX_BACKTEST_WINDOWS = 6
 SEASONAL_ALPHA = 0.01
+VARIANCE_ALPHA = 0.01
+VARIANCE_RESAMPLES = 999
 MAX_AUTOCORRELATION = 0.5
 EDGE_ALPHA = 0.05  # a break too close to an end is only ever reported as "possible"
 TRIM_ALPHA = 0.2  # a pinned peak this unusual is cut off, so it cannot hide interior shifts
@@ -39,6 +55,82 @@ DATING_REACH = 2  # farthest a shift is re-dated from its CUSUM split, in minimu
 DATING_ROUNDS = 10  # most passes of re-dating over the changepoints; they settle well before
 # Per frequency: STL period, forecast season (1 = none), CUSUM block and minimum segment.
 FREQUENCIES = {"D": (7, 7, 7, 14), "W": (4, 1, 4, 6)}
+
+_SHIFT_ACTIONS: dict[str, str] = {
+    "checkout_latency_ms": (
+        "Inspect checkout deployments, third-party scripts, backend API changes, or "
+        "infrastructure rollouts around {date}. Check whether the shift is isolated to one "
+        "device or region before rolling back."
+    ),
+    "sessions": (
+        "Check acquisition campaigns, channel mix shifts, tracking tags, or site availability "
+        "changes around {date}."
+    ),
+    "orders": (
+        "Check traffic volume, checkout funnel health, inventory availability, and active "
+        "promotions around {date}."
+    ),
+    "conversion_pct": (
+        "Audit channel mix, checkout funnel performance (including latency), landing pages, "
+        "and promo activity around {date}."
+    ),
+    "revenue": (
+        "Decompose the change around {date} across traffic, conversion, order value, and "
+        "discounting, and check for wholesale or promotional mix shifts."
+    ),
+    "net_margin": (
+        "Decompose the profit shift around {date} across volume, discounting, product mix, "
+        "and wholesale orders."
+    ),
+    "aov": (
+        "Check basket composition, wholesale orders, pricing or discounting changes, and "
+        "product mix around {date}."
+    ),
+}
+
+_QUIET_ACTIONS: dict[str, str] = {
+    "checkout_latency_ms": (
+        "Continue monitoring checkout latency across mean and tail percentiles (p75/p95); "
+        "inspect device splits if slowdowns are suspected."
+    ),
+    "sessions": "Keep monitoring daily traffic volume and channel mix for sustained shifts.",
+    "orders": "Keep monitoring order volume alongside sessions and conversion rate.",
+    "conversion_pct": (
+        "Keep monitoring conversion alongside channel mix so composition shifts do not mask "
+        "rate changes."
+    ),
+    "revenue": "Keep monitoring revenue alongside volume, conversion, and order-value drivers.",
+    "net_margin": "Keep monitoring net profit alongside volume, discounting, and cost drivers.",
+    "aov": (
+        "Monitor median order value alongside mean AOV so a few large orders do not mask "
+        "typical basket trends."
+    ),
+}
+
+
+def _shift_action(metric: str | None, date_iso: str) -> str:
+    template = _SHIFT_ACTIONS.get(
+        metric or "",
+        "Review operational, product, or measurement changes made around {date}.",
+    )
+    return template.format(date=date_iso)
+
+
+def _quiet_action(metric: str | None) -> str:
+    return _QUIET_ACTIONS.get(
+        metric or "",
+        "Keep monitoring, and inspect the chart if you expect a change.",
+    )
+
+
+def _format_cusum_p(cusum_p: CusumP | None, fallback: float) -> str:
+    """Format a block-bootstrap p-value honestly, printing the floor when no resample exceeded."""
+    if cusum_p is not None and cusum_p.floor_hit:
+        floor = 1.0 / (cusum_p.resamples + 1)
+        return f"p < {floor:g}, {cusum_p.resamples} resamples"
+    if cusum_p is not None:
+        return f"{format_p(cusum_p.value)}, {cusum_p.resamples} resamples"
+    return format_p(fallback)
 
 
 @dataclass(frozen=True)
@@ -83,7 +175,10 @@ class CusumResult:
     """`changepoints` holds the accepted level shifts, oldest first.
 
     `peak_date`/`p_value` describe the CUSUM peak of the whole series whether or not it was
-    accepted; `cusum` is the cumulative sum of deviations from the mean.
+    accepted; `cusum` is the cumulative sum of deviations from the mean. `cusum_p` carries the
+    moving-block bootstrap p-value, resample count, floor indicator and block length; `few_blocks`
+    flags short, persistent series where fewer than `MIN_BLOCKS` blocks fit and the bootstrap p is
+    optimistic.
     """
 
     changepoints: list[Changepoint]
@@ -92,6 +187,8 @@ class CusumResult:
     cusum: list[float]
     noise_sd: float
     interpretation: Interpretation
+    cusum_p: CusumP | None = None
+    few_blocks: bool = False
 
 
 @dataclass(frozen=True)
@@ -106,6 +203,13 @@ class TimeseriesAnalysis:
     changepoints: list[Changepoint]
     forecast: list[ForecastPoint]
     interpretation: Interpretation
+    level_shift: LevelShift | None = None
+    cusum_p: CusumP | None = None
+    variance_change: VarianceChange | None = None
+    backtest: Backtest | None = None
+    forecast_fit_from: dt.date | None = None
+    forecast_caveats: list[str] = field(default_factory=list)
+    few_blocks: bool = False
 
 
 @dataclass(frozen=True)
@@ -262,6 +366,36 @@ def stl_decompose(
 # --- Changepoints ---------------------------------------------------------------------------
 
 
+def _robust_block_length_ar1(values: np.ndarray) -> int:
+    """Politis-White AR(1) block length from jump-trimmed first differences.
+
+    For x_t = mu_t + u_t with piecewise-constant (or linearly trending) mean mu_t and stationary
+    AR(1) noise u_t = rho u_{t-1} + e_t, first differences d_t = x_t - x_{t-1} satisfy
+    Corr(d_t, d_{t-1}) = -(1 - rho) / 2, so rho = 1 + 2 * Corr(d_t, d_{t-1}) (Hall & Van Keilegom
+    2003). Dropping jump spikes |d_t - median(d)| > 4 * MAD prevents level shifts from inflating
+    rho while keeping exact Politis-White (2004) / Patton-Politis-White (2009) block lengths under
+    stationary AR(1) nulls.
+    """
+    n = values.size
+    if n < 8:
+        return 1
+    diffs = np.diff(values)
+    med = float(np.median(diffs))
+    mad = 1.4826 * float(np.median(np.abs(diffs - med)))
+    keep = np.abs(diffs - med) <= 4.0 * mad if mad > 0 else np.ones(diffs.size, dtype=bool)
+    pair = keep[1:] & keep[:-1]
+    if int(pair.sum()) < 4:
+        return block_length_ar1(values)
+    centred = diffs - float(diffs[keep].mean())
+    var_d = float(np.sum(centred[keep] ** 2)) / int(keep.sum())
+    if var_d <= 0:
+        return 1
+    cov_d = float(centred[1:][pair] @ centred[:-1][pair]) / int(pair.sum())
+    rho = min(max(1.0 + 2.0 * (cov_d / var_d), 0.0), 0.95)
+    b = (6.0 * rho**2 / (1.0 - rho**2) ** 2) ** (1.0 / 3.0) * n ** (1.0 / 3.0)
+    return int(min(max(1, math.ceil(b)), n // 3))
+
+
 def _cusum(values: np.ndarray) -> np.ndarray:
     return np.cumsum(values - values.mean())
 
@@ -354,30 +488,22 @@ def cusum_changepoints(
     max_changepoints: int = 3,
     seed: int = SEED,
     unit: Unit | None = None,
+    metric: str | None = None,
 ) -> CusumResult:
     """Detect level shifts with the CUSUM statistic S_k = sum_{i<=k} (x_i - mean(x)).
 
     x is `level` when given, else `resid`. From an STL fit, pass `level=stl.deseasonalized` to get
     shift sizes in metric units: residuals alone still point at a step, but the trend has absorbed
-    its size. Segments are split recursively (binary segmentation). A split is accepted when its
-    block-permutation p-value is at most `alpha`, the shift is at least `min_shift_sd` noise
-    standard deviations (from first differences), a step fits better than a straight line, and
-    the break is not closer than `min_segment` to the segment's edge. Known limits: a step
-    riding on a strong trend, a shift that later reverts and several evenly spaced steps can be
-    missed; under strong autocorrelation (flagged in the assumptions) p-values are optimistic.
-    `date` is the first period of the new level; `magnitude` is mean after minus mean before,
-    between neighbouring changepoints. A suspected break at either end of the series is cut off
-    and the rest searched again. Without `level`, residual input can locate a step
-    (`peak_date`) but cannot be used to accept or reject it; use `analyze_timeseries`.
-
-    The CUSUM splits decide which shifts are accepted, and their p-values. Each accepted shift
-    is then re-dated by least squares between its neighbours (`_redate`). The CUSUM split has to
-    stay `min_segment` from the ends of its segment and |S_k| favours its middle, so it can fall
-    days or weeks from a step near either end. A re-dated shift may come within DATING_MARGIN
-    periods of an end or of another shift, but stays within DATING_REACH minimum segments of its
-    CUSUM split: farther off, the better fit is usually another feature of the series, which was
-    not the one tested. Magnitudes refer to the final dates, p-values to the CUSUM splits. For a
-    weak step near the middle of a noisy series, the CUSUM split is on average slightly closer.
+    its size. Segments are split recursively (binary segmentation) and each accepted shift is
+    re-dated by least squares between its neighbours (`_redate`). The reported p-value (`cusum_p`,
+    and `changepoints[0].p_value` when a shift is accepted) comes from
+    `inference.block_bootstrap_test` (moving-block bootstrap, Kunsch 1989) with Politis-White
+    AR(1) block length estimated via jump-trimmed first differences so a real step does not
+    inflate lag-1 autocorrelation while genuine persistence raises the block length.
+    Candidate shifts whose moving-block bootstrap p exceeds `alpha` are rejected. When fewer than
+    `MIN_BLOCKS` (8) blocks fit (`few_blocks`), the p-value is optimistic (13-16% false-alarm rate
+    instead of 5% on short persistent series) and the prose treats any shift as tentative rather
+    than clear.
     """
     if not 0 < alpha < 1:
         raise ValueError("alpha must be strictly between 0 and 1")
@@ -474,9 +600,49 @@ def cusum_changepoints(
     for first, last in zip(edges[:-1], edges[1:], strict=True):
         leftover[first:last] -= values[first:last].mean()
     leftover = leftover[low:high]
+
+    # Moving-block bootstrap p-value via services/inference.py (API.md Wave 5 pin 9).
+    active = values[low:high]
+    cusum_p: CusumP | None = None
+    few_blocks = False
+    if flat:
+        cusum_p = CusumP(value=1.0, resamples=n_perm, floor_hit=False, block_length=1)
+    elif active.size >= 8 and n_perm >= 99 and np.ptp(active) > 0:
+        boot_block = _robust_block_length_ar1(active)
+        bb = block_bootstrap_test(
+            active, block_length=boot_block, n_resamples=n_perm, seed=seed
+        )
+        cusum_p = CusumP(
+            value=bb.p_value,
+            resamples=bb.n_resamples,
+            floor_hit=bb.hit_floor,
+            block_length=bb.block_length,
+        )
+        few_blocks = bb.few_blocks
+        overall_p = bb.p_value
+        if changepoints and bb.p_value > alpha:
+            # Autocorrelation-adjusted block bootstrap does not confirm the candidate shift.
+            changepoints = []
+            shifts_pct = []
+            rejected_because = "evidence"
+            leftover = active - active.mean()
+        elif changepoints:
+            first_cp = changepoints[0]
+            changepoints[0] = Changepoint(
+                date=first_cp.date, magnitude=first_cp.magnitude, p_value=bb.p_value
+            )
+    else:
+        cusum_p = CusumP(
+            value=overall_p,
+            resamples=n_perm,
+            floor_hit=overall_p <= 1.0 / (n_perm + 1) + 1e-12,
+            block_length=block_length,
+        )
+
     scatter = float(np.sum(leftover**2))
     autocorrelation = 0.0 if flat or scatter == 0 else float(leftover[1:] @ leftover[:-1] / scatter)
     persistent = autocorrelation > MAX_AUTOCORRELATION
+    p_text = _format_cusum_p(cusum_p, overall_p)
 
     statistics: dict[str, float | None] = {
         "n_changepoints": len(changepoints),
@@ -485,17 +651,30 @@ def cusum_changepoints(
         "lag1_autocorrelation": autocorrelation,
         "n": values.size,
     }
+    if cusum_p is not None and cusum_p.block_length is not None:
+        statistics["block_length"] = float(cusum_p.block_length)
     around = data.index[peak].date().isoformat()
     if changepoints:
         i = int(np.argmax([abs(c.magnitude) for c in changepoints]))
         main, pct = changepoints[i], shifts_pct[i]
+        main_p_text = (
+            _format_cusum_p(cusum_p, main.p_value) if i == 0 else format_p(main.p_value)
+        )
         moved = "rose" if main.magnitude > 0 else "fell"
         relative = "" if pct is None else f" ({abs(pct):.0f}%)"
-        headline = f"A level shift began around {main.date.isoformat()}"
-        takeaway = (
-            f"The level {moved} by {format_change(abs(main.magnitude), unit)}{relative} from "
-            f"{main.date.isoformat()} ({format_p(main.p_value)})."
-        )
+        if few_blocks:
+            headline = f"Possible level shift around {main.date.isoformat()} (tentative)"
+            takeaway = (
+                f"The level {moved} by {format_change(abs(main.magnitude), unit)}{relative} from "
+                f"{main.date.isoformat()} ({main_p_text}), but fewer than {MIN_BLOCKS} moving "
+                "blocks fit in this persistent series so the p-value is optimistic."
+            )
+        else:
+            headline = f"A level shift began around {main.date.isoformat()}"
+            takeaway = (
+                f"The level {moved} by {format_change(abs(main.magnitude), unit)}{relative} from "
+                f"{main.date.isoformat()} ({main_p_text})."
+            )
         if len(changepoints) > 1:
             takeaway += f" {len(changepoints)} shifts were detected in total."
         if edge_break is not None:
@@ -503,94 +682,382 @@ def cusum_changepoints(
                 f" A possible further break around {data.index[edge_break].date().isoformat()} is "
                 "too close to the end of the series to date."
             )
-        action = "Review releases, pricing or tracking changes made around that date."
+        action = _shift_action(metric, main.date.isoformat())
         statistics |= {"shift": main.magnitude, "shift_pct": pct, "shift_p_value": main.p_value}
     elif rejected_because == "edge":
         headline = "A possible shift near the edge of the series cannot be dated yet"
         takeaway = (
             f"The strongest break is around {around}, within {min_segment} periods of an end "
-            f"({format_p(overall_p)})."
+            f"({p_text})."
         )
         action = "Check the chart around that date, and re-run once more periods are available."
     elif rejected_because == "trend":
         headline = "The level moves, but not as one clean step"
         takeaway = (
             "A straight-line trend explains the series at least as well as a single step "
-            f"({format_p(overall_p)} for a change in level), so no changepoint is reported."
+            f"({p_text} for a change in level), so no changepoint is reported."
         )
         action = "Examine the trend; a step riding on it would not be isolated by this test."
     elif rejected_because == "small":
         headline = "Only a very small level change was found"
         takeaway = (
             f"The break around {around} is smaller than the period-to-period noise "
-            f"({format_p(overall_p)}), so no changepoint is reported."
+            f"({p_text}), so no changepoint is reported."
         )
         action = "No intervention is indicated on size alone; keep monitoring."
     else:
         headline = "No level shift detected"
         takeaway = (
-            f"No single step stands out from the series' variation ({format_p(overall_p)}). "
+            f"No single step stands out from the series' variation ({p_text}). "
             "Temporary spikes and very recent changes may not register."
         )
-        action = "Keep monitoring, and inspect the chart if you expect a change."
+        action = _quiet_action(metric)
         if level is None:
             headline = "No level shift detected in the series supplied"
             takeaway += " On model residuals this does not rule out a step absorbed by the trend."
-    if persistent and changepoints:
+    if few_blocks and changepoints:
+        action += (
+            f" Because fewer than {MIN_BLOCKS} bootstrap blocks fit in this persistent series, "
+            "the block-bootstrap p-value is optimistic (false-alarm rate 13-16% instead of 5%); "
+            "do not call this change clear on the CUSUM test alone."
+        )
+    elif persistent and changepoints:
         action += " The series is strongly autocorrelated, so treat the shift as tentative."
+
+    checks = [
+        assumption("Series varies", not flat, "Constant series." if flat else "It varies."),
+        assumption(
+            "Weak autocorrelation",
+            not persistent,
+            f"Lag-1 autocorrelation {autocorrelation:.2f} around the segment means; "
+            "moving-block bootstrap adapts the block length to short-range persistence.",
+        ),
+    ]
+    if cusum_p is not None and cusum_p.block_length is not None and not flat:
+        n_blocks = active.size / cusum_p.block_length
+        checks.append(
+            assumption(
+                "Enough bootstrap blocks",
+                not few_blocks,
+                (
+                    f"Only {n_blocks:.1f} moving blocks of length {cusum_p.block_length} fit in "
+                    f"{active.size} periods (minimum {MIN_BLOCKS}); p-values are optimistic "
+                    "(false-alarm rate 13-16% instead of 5%), so do not treat a shift as clear "
+                    "on this test alone."
+                    if few_blocks
+                    else f"{n_blocks:.1f} moving blocks of length {cusum_p.block_length} across "
+                    f"{active.size} periods (minimum {MIN_BLOCKS})."
+                ),
+            )
+        )
+    checks.append(
+        assumption(
+            "Changes are abrupt, lasting level shifts",
+            True,
+            "Assumed. Steps on a strong trend, reverting shifts and evenly spaced steps can "
+            "be missed; a very fast smooth transition can read as a step.",
+        )
+    )
+
+    used_block = (
+        cusum_p.block_length
+        if cusum_p is not None and cusum_p.block_length is not None
+        else block_length
+    )
     interpretation = build_interpretation(
         headline=headline,
         takeaway=takeaway,
         action=action,
-        test="CUSUM changepoint detection with block-permutation p-values",
+        test="CUSUM changepoint detection with moving-block bootstrap p-values",
         statistics=statistics,
-        assumptions=[
-            assumption("Series varies", not flat, "Constant series." if flat else "It varies."),
-            assumption(
-                "Weak autocorrelation",
-                not persistent,
-                f"Lag-1 autocorrelation {autocorrelation:.2f} around the segment means; above "
-                f"{MAX_AUTOCORRELATION:g} the permutation p-values are too optimistic.",
-            ),
-            assumption(
-                "Changes are abrupt, lasting level shifts",
-                True,
-                "Assumed. Steps on a strong trend, reverting shifts and evenly spaced steps can "
-                "be missed; a very fast smooth transition can read as a step.",
-            ),
-        ],
+        assumptions=checks,
         notes=(
-            f"{n_perm} seeded permutations of {block_length}-period blocks; acceptance needs "
-            f"p <= {alpha:g} and a shift of at least {min_shift_sd:g} noise standard deviations. "
-            "Accepted shifts are then dated by least squares between their neighbours, within "
-            f"{DATING_REACH * min_segment} periods of the split that was tested; "
-            "p-values refer to that split."
+            f"{n_perm} seeded moving-block bootstrap resamples (block length {used_block}); "
+            f"acceptance needs p <= {alpha:g} and a shift of at least {min_shift_sd:g} noise "
+            "standard deviations. Accepted shifts are then dated by least squares between their "
+            f"neighbours, within {DATING_REACH * min_segment} periods of the split that was "
+            "tested; p-values refer to that split."
             + ("" if level is not None else " Shift sizes refer to the series supplied.")
         ),
     )
     return CusumResult(
-        changepoints, data.index[peak], overall_p, path.tolist(), noise_sd, interpretation
+        changepoints,
+        data.index[peak],
+        overall_p,
+        path.tolist(),
+        noise_sd,
+        interpretation,
+        cusum_p,
+        few_blocks,
+    )
+
+
+# --- Level-shift intervention & variance change ---------------------------------------------
+
+
+def fit_level_shift(
+    series: pd.Series,
+    dates: Sequence[dt.date],
+    *,
+    seasonal_period: int = 7,
+    alpha: float = 0.05,
+) -> tuple[LevelShift, np.ndarray]:
+    """Fit an explicit step-intervention OLS model with Newey-West HAC standard errors.
+
+    Model: y_t = beta_0 + sum_{m=1}^{p-1} gamma_m I(t mod p = m) + sum_j delta_j I(t >= tau_j).
+    Seasonal indicators are included when `seasonal_period >= 2` and at least two full cycles
+    are observed. The Newey-West Bartlett lag follows the standard floor(4 * (n / 100)^(2/9))
+    rule with small-sample degrees-of-freedom correction and t-quantiles.
+
+    Returns `(level_shift, step_component)` where `level_shift` reports the first changepoint's
+    size and 1 - alpha CI (`removed_from_stl=True`), and `step_component` is the fitted piecewise
+    step vector to subtract before STL so LOESS does not smear the jump backward.
+    """
+    if not 0 < alpha < 1:
+        raise ValueError("alpha must be strictly between 0 and 1")
+    if not dates:
+        raise ValueError("at least one changepoint date is required")
+    data = _dated(series).dropna()
+    n = len(data)
+    indices: list[int] = []
+    date_list = [ts.date() for ts in data.index]
+    for when in dates:
+        try:
+            idx = date_list.index(when)
+        except ValueError as exc:
+            raise ValueError(f"changepoint date {when.isoformat()} is not in the series") from exc
+        if idx <= 0 or idx >= n:
+            raise ValueError(f"changepoint date {when.isoformat()} must lie strictly inside series")
+        indices.append(idx)
+
+    y = data.to_numpy(dtype=float)
+    t = np.arange(n)
+    cols: list[np.ndarray] = [np.ones(n, dtype=float)]
+    if seasonal_period >= 2 and n >= 2 * seasonal_period:
+        for phase in range(1, seasonal_period):
+            cols.append((t % seasonal_period == phase).astype(float))
+    step_start = len(cols)
+    step_cols = [(t >= idx).astype(float) for idx in indices]
+    cols.extend(step_cols)
+    design = np.column_stack(cols)
+
+    maxlags = max(1, int(math.floor(4.0 * (n / 100.0) ** (2.0 / 9.0))))
+    maxlags = min(maxlags, max(1, n - design.shape[1] - 1))
+    fitted = OLS(y, design).fit(
+        cov_type="HAC", cov_kwds={"maxlags": maxlags, "use_correction": True}, use_t=True
+    )
+    deltas = np.asarray(fitted.params[step_start:], dtype=float)
+    size = float(deltas[0])
+    se = float(fitted.bse[step_start])
+    resid_scale = float(np.max(np.abs(fitted.resid))) if fitted.resid.size else 0.0
+    max_y = max(float(np.max(np.abs(y))), 1.0)
+    if not math.isfinite(se) or se <= 0 or resid_scale <= 1e-12 * max_y:
+        ci_low = ci_high = size
+    else:
+        ci = np.asarray(fitted.conf_int(alpha=alpha)[step_start], dtype=float)
+        ci_low, ci_high = float(ci[0]), float(ci[1])
+    step_component = np.zeros(n, dtype=float)
+    for delta, col in zip(deltas, step_cols, strict=True):
+        step_component += float(delta) * col
+    return (
+        LevelShift(
+            date=dates[0],
+            size=size,
+            ci_low=ci_low,
+            ci_high=ci_high,
+            removed_from_stl=True,
+        ),
+        step_component,
+    )
+
+
+def detect_variance_change(
+    resid: pd.Series,
+    *,
+    min_segment: int = 14,
+    alpha: float = VARIANCE_ALPHA,
+    n_resamples: int = 999,
+    seed: int = SEED,
+) -> VarianceChange | None:
+    """Detect a sustained change in residual spread (volatility) without max-selection bias.
+
+    Applies the moving-block bootstrap CUSUM test (`inference.block_bootstrap_test`) to the
+    Brown-Forsythe absolute deviations |r_t - median(r)| (robust to heavy tails and
+    autocorrelation). Equivalent to an autocorrelation-robust Inclan-Tiao (1994) CUSUM-of-spread
+    test; returns None when the series is shorter than `2 * min_segment`.
+    """
+    if not 0 < alpha < 1:
+        raise ValueError("alpha must be strictly between 0 and 1")
+    data = _dated(resid).dropna()
+    n = len(data)
+    if n < 2 * min_segment:
+        return None
+    values = data.to_numpy(dtype=float)
+    abs_dev = np.abs(values - np.median(values))
+    if np.ptp(abs_dev) == 0:
+        return VarianceChange(detected=False, date=None, ratio=None, p_value=1.0)
+    path = np.abs(_cusum(abs_dev))[:-1]
+    window = slice(min_segment - 1, n - min_segment)
+    split = min_segment + int(np.argmax(path[window]))
+    centered = abs_dev.copy()
+    centered[:split] -= abs_dev[:split].mean()
+    centered[split:] -= abs_dev[split:].mean()
+    boot_block = block_length_ar1(centered) if n >= 8 and np.ptp(centered) > 0 else 1
+    bt = block_bootstrap_test(
+        abs_dev, block_length=boot_block, n_resamples=n_resamples, seed=seed
+    )
+    sd_before = float(np.std(values[:split], ddof=1)) if split >= 2 else 0.0
+    sd_after = float(np.std(values[split:], ddof=1)) if (n - split) >= 2 else 0.0
+    ratio = None if sd_before <= 0 else sd_after / sd_before
+    detected = bool(bt.p_value <= alpha and ratio is not None and not bt.few_blocks)
+    return VarianceChange(
+        detected=detected,
+        date=data.index[split].date() if detected else None,
+        ratio=ratio,
+        p_value=bt.p_value,
     )
 
 
 # --- Forecast -------------------------------------------------------------------------------
 
 
-def _fit_ets(data: pd.Series, period: int):
+def _fit_ets(
+    data: pd.Series,
+    period: int,
+    *,
+    trend_candidates: tuple[bool, ...] = (False, True),
+    maxiter: int = 1000,
+):
     """Fit additive-error ETS candidates and keep the lowest AICc."""
     seasonal = period >= 2 and len(data) >= 2 * period + 5
     season = {"seasonal": "add", "seasonal_periods": period} if seasonal else {}
     fits = []
-    for trend in (False, True):
+    for trend in trend_candidates:
         shape = {"trend": "add", "damped_trend": True} if trend else {}
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            result = ETSModel(data, error="add", **shape, **season).fit(disp=False, maxiter=1000)
+            result = ETSModel(data, error="add", **shape, **season).fit(
+                disp=False, maxiter=maxiter
+            )
         if math.isfinite(result.aicc):
             fits.append((result, f"ETS(A,{'Ad' if trend else 'N'},{'A' if seasonal else 'N'})"))
     if not fits:
         raise InsufficientDataError("exponential smoothing could not be fitted to this series")
     return min(fits, key=lambda fit: fit[0].aicc)
+
+
+def backtest_forecast(
+    series: pd.Series,
+    horizon: int = 30,
+    *,
+    period: int = 7,
+    max_windows: int = MAX_BACKTEST_WINDOWS,
+    model_trend: bool | None = None,
+) -> Backtest | None:
+    """Rolling-origin empirical coverage of ETS 80% and 95% prediction intervals.
+
+    Refits `_fit_ets` strictly on `data[:origin]` at up to `max_windows` evenly spaced origins
+    and measures the share of held-out observations landing inside each prediction band.
+    Returns None when the series is constant or too short for an out-of-sample split.
+    """
+    if horizon < 1:
+        raise ValueError("horizon must be at least 1")
+    data, _, _ = _regular(series)
+    values = data.to_numpy(dtype=float)
+    n = values.size
+    min_train = max(RELIABLE_FORECAST_N, 4 * period) if period >= 2 else max(12, MIN_FORECAST_N)
+    if n < min_train + 1 or np.ptp(values) == 0:
+        return None
+    bt_horizon = min(horizon, max(1, (n - min_train) // 2))
+    max_origin = n - bt_horizon
+    if max_origin < min_train:
+        return None
+    available = max_origin - min_train + 1
+    n_win = min(max_windows, available)
+    origins = sorted({int(o) for o in np.linspace(min_train, max_origin, n_win, dtype=int)})
+    candidates = (model_trend,) if model_trend is not None else (False, True)
+    in80 = in95 = total = succeeded = 0
+    for origin in origins:
+        train = data.iloc[:origin]
+        if np.ptp(train.to_numpy()) == 0:
+            continue
+        try:
+            fit, _ = _fit_ets(train, period, trend_candidates=candidates, maxiter=250)
+            pred = fit.get_prediction(start=origin, end=origin + bt_horizon - 1)
+            wide = pred.summary_frame(alpha=0.05)
+            narrow = pred.summary_frame(alpha=0.2)
+        except (InsufficientDataError, ValueError, np.linalg.LinAlgError):
+            continue
+        actual = values[origin : origin + bt_horizon]
+        lo80, hi80 = np.asarray(narrow["pi_lower"]), np.asarray(narrow["pi_upper"])
+        lo95, hi95 = np.asarray(wide["pi_lower"]), np.asarray(wide["pi_upper"])
+        if not (
+            np.isfinite(lo80).all()
+            and np.isfinite(hi80).all()
+            and np.isfinite(lo95).all()
+            and np.isfinite(hi95).all()
+        ):
+            continue
+        in80 += int(np.sum((actual >= lo80) & (actual <= hi80)))
+        in95 += int(np.sum((actual >= lo95) & (actual <= hi95)))
+        total += actual.size
+        succeeded += 1
+    if total == 0:
+        return None
+    return Backtest(
+        coverage_80=in80 / total,
+        coverage_95=in95 / total,
+        windows=succeeded,
+        horizon=bt_horizon,
+    )
+
+
+def _forecast_caveats(
+    full_data: pd.Series,
+    fit_data: pd.Series,
+    forecast_points: list[ForecastPoint],
+    changepoints: list[Changepoint],
+    backtest: Backtest | None,
+) -> list[str]:
+    """Honest limitations of the short-term ETS forecast (history length, holidays, regime)."""
+    caveats: list[str] = []
+    span_days = int((full_data.index[-1] - full_data.index[0]).days) + 1
+    if span_days < 730:
+        approx_months = round(span_days / 30.4375)
+        length_label = f"{approx_months} months" if approx_months >= 2 else f"{span_days} days"
+        caveats.append(
+            f"{length_label} of data: no annual or holiday seasonality is modelled."
+        )
+        touches_holiday = any(pt.date.month in (11, 12) for pt in forecast_points)
+        if touches_holiday:
+            caveats.append(
+                "Forecast extends into the Black Friday / December holiday window, which is not "
+                "modelled without multi-year history; expect wider actual swings."
+            )
+        else:
+            caveats.append(
+                "Holiday and peak retail periods (such as Black Friday and December) are not "
+                "captured without multi-year history."
+            )
+    if changepoints:
+        if fit_data.index[0] > full_data.index[0]:
+            caveats.append(
+                f"Fitted on the post-break segment from {fit_data.index[0].date().isoformat()} "
+                f"only ({len(fit_data)} periods), assuming the new regime continues."
+            )
+        else:
+            caveats.append(
+                f"Fewer than {MIN_FORECAST_N} periods follow the "
+                f"{changepoints[-1].date.isoformat()} level shift, so the forecast uses the full "
+                "series."
+            )
+    if backtest is not None and (backtest.coverage_95 < 0.85 or backtest.coverage_80 < 0.65):
+        caveats.append(
+            f"Rolling-origin backtest covered {backtest.coverage_80:.0%} (target 80%) and "
+            f"{backtest.coverage_95:.0%} (target 95%) of held-out points; prediction bands may "
+            "be narrower than nominal."
+        )
+    return caveats
 
 
 def forecast(
@@ -698,11 +1165,15 @@ def analyze_timeseries(
     *,
     seed: int = SEED,
     unit: Unit | None = None,
+    metric: str | None = None,
 ) -> TimeseriesAnalysis:
-    """STL, changepoints on the deseasonalized series, and a forecast, with settings per `freq`.
+    """STL, moving-block bootstrap CUSUM changepoints, level-shift intervention, variance-change
+    check, post-break ETS forecast and rolling-origin backtest, with settings per `freq`.
 
     Daily data use a 7-day cycle and 14-period minimum segments. Weekly data are decomposed with
-    a 4-week cycle, forecast without seasonality, and use 6-period minimum segments. Raises
+    a 4-week cycle, forecast without seasonality, and use 6-period minimum segments. When level
+    shifts are detected, an explicit step intervention is fitted and subtracted before re-running
+    STL so the trend does not smear backward, and ETS is fitted on the post-break segment. Raises
     InsufficientDataError only when the series is too short for STL (two cycles).
     """
     if freq not in FREQUENCIES:
@@ -714,23 +1185,28 @@ def analyze_timeseries(
     expected = pd.Timedelta(days=1 if freq == "D" else 7)
     if step != expected:
         raise ValueError(f"freq {freq!r} expects dates {expected.days} day(s) apart")
-    stl = stl_decompose(series, period, unit=unit)
-    checks = list(stl.interpretation.details.assumptions)
-    statistics = dict(stl.interpretation.details.statistics)
-    tests = [stl.interpretation.details.test]
+    stl_initial = stl_decompose(series, period, unit=unit)
+    checks = list(stl_initial.interpretation.details.assumptions)
+    statistics = dict(stl_initial.interpretation.details.statistics)
+    tests = [stl_initial.interpretation.details.test]
     notes = []
 
     changepoints: list[Changepoint] = []
-    if len(stl.points) >= 2 * min_segment:
+    cusum_p: CusumP | None = None
+    few_blocks = False
+    if len(stl_initial.points) >= 2 * min_segment:
         shifts = cusum_changepoints(
-            stl.resid,
-            level=stl.deseasonalized,
+            stl_initial.resid,
+            level=stl_initial.deseasonalized,
             block_length=block,
             min_segment=min_segment,
             seed=seed,
             unit=unit,
+            metric=metric,
         )
         changepoints = shifts.changepoints
+        cusum_p = shifts.cusum_p
+        few_blocks = shifts.few_blocks
         executive = shifts.interpretation.executive
         headline, takeaway, action = executive.headline, executive.takeaway, executive.action
         checks += shifts.interpretation.details.assumptions
@@ -739,26 +1215,121 @@ def analyze_timeseries(
         notes.append(shifts.interpretation.details.notes)
     else:
         headline = "Too short a series to look for level shifts"
-        takeaway = stl.interpretation.executive.takeaway
+        takeaway = stl_initial.interpretation.executive.takeaway
         action = f"Widen the date range to at least {2 * min_segment} periods."
         checks.append(
             assumption(
                 "Long enough for changepoint detection",
                 False,
-                f"{len(stl.points)} periods; {2 * min_segment} are needed.",
+                f"{len(stl_initial.points)} periods; {2 * min_segment} are needed.",
             )
         )
 
+    # Explicit level-shift intervention and step-removed STL (Wave 5 pin 9).
+    level_shift: LevelShift | None = None
+    stl_points = stl_initial.points
+    if changepoints:
+        level_shift, step_component = fit_level_shift(
+            data, [cp.date for cp in changepoints], seasonal_period=season
+        )
+        adjusted = pd.Series(data.to_numpy(dtype=float) - step_component, index=data.index)
+        stl_clean = stl_decompose(adjusted, period, unit=unit)
+        stl_points = [
+            StlPoint(
+                date=pt.date,
+                observed=float(data.iloc[i]),
+                trend=float(pt.trend + step_component[i]),
+                seasonal=pt.seasonal,
+                resid=pt.resid,
+            )
+            for i, pt in enumerate(stl_clean.points)
+        ]
+        statistics |= {
+            "seasonal_strength": stl_clean.seasonal_strength,
+            "trend_strength": stl_clean.trend_strength,
+            "resid_sd": stl_clean.interpretation.details.statistics["resid_sd"],
+            "level_shift": level_shift.size,
+            "level_shift_ci_low": level_shift.ci_low,
+            "level_shift_ci_high": level_shift.ci_high,
+        }
+        notes.append(
+            f"Explicit level-shift intervention ({format_change(level_shift.size, unit)}, 95% CI "
+            f"[{format_change(level_shift.ci_low, unit)}, "
+            f"{format_change(level_shift.ci_high, unit)}]) was removed before STL so the trend "
+            "does not smear backward."
+        )
+
+    # Variance-change test on final STL residuals (Wave 5 pin 9).
+    final_resid = pd.Series([pt.resid for pt in stl_points], index=data.index)
+    variance_change = detect_variance_change(
+        final_resid, min_segment=min_segment, seed=seed
+    )
+    if variance_change is not None:
+        if variance_change.ratio is not None:
+            statistics["variance_ratio"] = variance_change.ratio
+        if variance_change.p_value is not None:
+            statistics["variance_p_value"] = variance_change.p_value
+        ratio_txt = (
+            f"SD ratio {variance_change.ratio:.2f}"
+            if variance_change.ratio is not None
+            else "SD ratio n/a"
+        )
+        var_floor = 1.0 / (VARIANCE_RESAMPLES + 1)
+        var_p_txt = (
+            f"p < {var_floor:.3f}, {VARIANCE_RESAMPLES} resamples"
+            if variance_change.p_value is not None
+            and variance_change.p_value <= var_floor + 1e-12
+            else format_p(variance_change.p_value)
+        )
+        checks.append(
+            assumption(
+                "Constant residual spread",
+                not variance_change.detected,
+                (
+                    f"Residual spread changed around {variance_change.date.isoformat()} "
+                    f"({ratio_txt}, {var_p_txt})."
+                    if variance_change.detected and variance_change.date is not None
+                    else f"No sustained shift in residual spread detected ({ratio_txt}, "
+                    f"{var_p_txt})."
+                ),
+            )
+        )
+        if variance_change.detected and variance_change.date is not None:
+            takeaway += (
+                f" Residual spread also shifted around {variance_change.date.isoformat()} "
+                f"({ratio_txt}, {var_p_txt})."
+            )
+
     points: list[ForecastPoint] = []
-    if len(stl.points) >= MIN_FORECAST_N:
-        ahead = forecast(series, horizon, period=season, unit=unit)
+    forecast_fit_from: dt.date | None = None
+    backtest: Backtest | None = None
+    caveats: list[str] = []
+    if len(stl_points) >= MIN_FORECAST_N:
+        fit_series = data
+        if changepoints:
+            post_break = data[data.index >= pd.Timestamp(changepoints[-1].date)]
+            if len(post_break) >= MIN_FORECAST_N:
+                fit_series = post_break
+        ahead = forecast(fit_series, horizon, period=season, unit=unit)
         points = ahead.points
+        forecast_fit_from = fit_series.index[0].date()
+        use_trend = ",Ad," in ahead.model if ahead.model.startswith("ETS(") else None
+        backtest = backtest_forecast(
+            fit_series, horizon, period=season, model_trend=use_trend
+        )
+        caveats = _forecast_caveats(data, fit_series, points, changepoints, backtest)
         takeaway += f" {ahead.interpretation.executive.takeaway}"
         checks += ahead.interpretation.details.assumptions
         ahead_statistics = dict(ahead.interpretation.details.statistics)
         if "resid_sd" in ahead_statistics:  # `resid_sd` stays the STL residual spread
             ahead_statistics["forecast_resid_sd"] = ahead_statistics.pop("resid_sd")
         statistics |= ahead_statistics
+        if backtest is not None:
+            statistics |= {
+                "backtest_coverage_80": backtest.coverage_80,
+                "backtest_coverage_95": backtest.coverage_95,
+                "backtest_windows": float(backtest.windows),
+            }
         tests.append(ahead.interpretation.details.test)
         notes.append(ahead.interpretation.details.notes)
     else:
@@ -766,10 +1337,10 @@ def analyze_timeseries(
             assumption(
                 "Long enough to forecast",
                 False,
-                f"{len(stl.points)} periods; {MIN_FORECAST_N} are needed.",
+                f"{len(stl_points)} periods; {MIN_FORECAST_N} are needed.",
             )
         )
-    statistics["n"] = len(stl.points)
+    statistics["n"] = len(stl_points)
     unique = {check.name: check for check in checks}
     interpretation = build_interpretation(
         headline=headline,
@@ -779,5 +1350,17 @@ def analyze_timeseries(
         statistics=statistics,
         assumptions=unique.values(),
         notes=" ".join(notes),
+    ).model_copy(update={"evidence_level": "descriptive"})
+    return TimeseriesAnalysis(
+        stl_points,
+        changepoints,
+        points,
+        interpretation,
+        level_shift=level_shift,
+        cusum_p=cusum_p,
+        variance_change=variance_change,
+        backtest=backtest,
+        forecast_fit_from=forecast_fit_from,
+        forecast_caveats=caveats,
+        few_blocks=few_blocks,
     )
-    return TimeseriesAnalysis(stl.points, changepoints, points, interpretation)
