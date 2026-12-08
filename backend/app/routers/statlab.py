@@ -439,6 +439,17 @@ def statlab_regression(body: RegressionRequest, db: Db) -> Any:
                 "the model compares them with no promo rows at all; see the row without them.",
             ),
         )
+    if warnings_:
+        held = ", ".join((names or {}).get(w.control, w.control) for w in warnings_)
+        interpretation = with_assumption(
+            interpretation,
+            assumption(
+                "Every control measured before the treatment",
+                False,
+                f"Marked as measured after it: {held}. Holding a mediator or collider equal can "
+                "hide or create the association, the reversal included; refit without it.",
+            ),
+        )
     if origins:
         interpretation = with_note(interpretation, profiler.origin_note(origins))
     if novacart and body.family == "ols":

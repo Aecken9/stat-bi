@@ -132,6 +132,13 @@ def test_post_treatment_controls_are_warned_about(api_client):
     (warning,) = payload["control_warnings"]
     assert (warning["control"], warning["role"]) == ("tier", "post_treatment")
     assert warning["message"].startswith("Customer tier is marked as measured after")
+    # The interpretation counts it as a failed assumption, so the caveat badge reflects it.
+    checks = {a["name"]: a for a in payload["interpretation"]["details"]["assumptions"]}
+    timing = checks["Every control measured before the treatment"]
+    assert timing["passed"] is False
+    assert "customer tier" in timing["note"]
+    unmarked = regression(api_client)["interpretation"]["details"]["assumptions"]
+    assert "Every control measured before the treatment" not in {a["name"] for a in unmarked}
 
 
 @pytest.mark.parametrize(

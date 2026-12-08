@@ -448,12 +448,28 @@ export function RegressionModule({
     if (!influence || influence.top_rows.length === 0) return null;
     const rows = influence.top_rows;
     const flagged = (d: number) => d > influence.threshold;
+    const labels = rows.map((r) => `#${r.row_id}`);
+    const distances = rows.map((r) => r.cooks_d);
+    // Log scale: dots on stems from the axis floor, since a bar's height means nothing there.
+    const logLow = Math.log10(Math.min(influence.threshold, ...distances)) - 0.3;
+    const logHigh = Math.log10(Math.max(influence.threshold, ...distances)) + 0.2;
+    const floor = 10 ** logLow;
     const data: Data[] = [
       {
-        type: 'bar',
-        x: rows.map((r) => `#${r.row_id}`),
-        y: rows.map((r) => r.cooks_d),
+        type: 'scatter',
+        mode: 'lines',
+        x: labels.flatMap((label) => [label, label, null]),
+        y: distances.flatMap((d) => [floor, d, null]),
+        line: { color: theme.colors.border, width: 2 },
+        hoverinfo: 'skip',
+      },
+      {
+        type: 'scatter',
+        mode: 'markers',
+        x: labels,
+        y: distances,
         marker: {
+          size: 10,
           color: rows.map((r) => (flagged(r.cooks_d) ? theme.colors.caution : theme.colors.raw)),
         },
         customdata: rows.map((r) => [
@@ -471,11 +487,9 @@ export function RegressionModule({
       yaxis: {
         title: { text: "Cook's distance" },
         type: 'log',
-        // Log bars autorange to the bars alone; widen it so the 4/n line stays in view.
-        range: [
-          Math.log10(Math.min(influence.threshold, ...rows.map((r) => r.cooks_d))) - 0.3,
-          Math.log10(Math.max(influence.threshold, ...rows.map((r) => r.cooks_d))) + 0.2,
-        ],
+        // Wide enough for the 4/n line; ticks at powers of ten only, so no bare "5" or "2".
+        range: [logLow, logHigh],
+        dtick: 1,
       },
       shapes: [
         {
@@ -642,9 +656,10 @@ export function RegressionModule({
       xaxis: {
         title: {
           text:
-            runFamily === 'logit'
+            (runFamily === 'logit'
               ? 'Log-Odds Coefficient (95% CI)'
-              : 'Effect Estimate (95% CI)',
+              : 'Effect Estimate (95% CI)') +
+            (showStandardized ? ' · adjusted numeric inputs per 2 SD' : ''),
         },
         zeroline: true,
         zerolinecolor: theme.colors.critical,
@@ -673,7 +688,7 @@ export function RegressionModule({
 
     const heightPx = Math.max(240, Math.min(440, visibleRows.length * 46 + 90));
     return { data, layout, heightPx, count: visibleRows.length };
-  }, [mergedTerms, includeIntercept, runFamily]);
+  }, [mergedTerms, includeIntercept, runFamily, showStandardized]);
 
   // The tier chart explains the promo effect, so only a model of that effect shows it.
   const showPromoShare = Boolean(response?.naive.some((c) => c.term === 'promo'));
@@ -1075,7 +1090,7 @@ export function RegressionModule({
               {(response.control_warnings ?? []).map((w) => (
                 <p key={w.control}>
                   <span className="font-semibold" style={{ color: semanticColors.caution.fg }}>
-                    ▲ Control measured after the treatment ({predictorLabel(dataset, w.control)}):{' '}
+                    ▲ Post-treatment control:{' '}
                   </span>
                   {w.message}
                 </p>
@@ -1128,6 +1143,8 @@ export function RegressionModule({
                 ● <Term id="confounder">Confounding</Term> Sign Reversal Detected:{' '}
               </span>
               {signReversals.join(', ')} changed direction once controls were added.
+              {(response.control_warnings ?? []).length > 0 &&
+                ' A control marked as measured after the treatment can create a reversal on its own, so read this with the warning above.'}
             </div>
           )}
 
@@ -1182,14 +1199,14 @@ export function RegressionModule({
                 {response.e_value
                   ? response.e_value.ci_limit === 1
                     ? 'The interval already includes no association.'
-                    : `${sig3(response.e_value.ci_limit ?? 1)} to pull the interval to zero. Larger is sturdier.`
+                    : `${sig3(response.e_value.ci_limit ?? 1)} for the 95% CI to include zero. Larger is sturdier.`
                   : 'Not available for this model.'}
               </div>
             </div>
 
             <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
               <div className="text-[11px] font-medium text-ink-muted">
-                Treatment overlap (<Term id="vif">VIF</Term>)
+                Treatment explained by controls (<Term id="vif">VIF</Term>)
               </div>
               <div className="mt-1 flex items-center gap-2">
                 <span className="tabular-nums text-xl font-semibold text-ink">
@@ -1208,7 +1225,7 @@ export function RegressionModule({
                         : undefined
                     }
                   >
-                    {response.treatment_vif >= TREATMENT_VIF_WARN ? '▲ Thin overlap' : '✓ Good overlap'}
+                    {response.treatment_vif >= TREATMENT_VIF_WARN ? '▲ Little independent variation' : '✓ Enough independent variation'}
                   </span>
                 )}
               </div>
@@ -1246,15 +1263,15 @@ export function RegressionModule({
             Model details:{' '}
             {runFamily === 'logit' ? (
               <>
-                <Term id="roc_auc">ROC AUC</Term> {formatNum(response.fit.auc, 3)}
+                adjusted model <Term id="roc_auc">ROC AUC</Term> = {formatNum(response.fit.auc, 3)}
               </>
             ) : (
               <>
-                <Term id="r_squared">R²</Term>{' '}
+                adjusted model <Term id="r_squared">R²</Term> ={' '}
                 {isFiniteNumber(response.fit.r2) ? `${(response.fit.r2 * 100).toFixed(1)}%` : 'n/a'}
               </>
             )}{' '}
-            of the adjusted model · largest <Term id="vif">VIF</Term> {formatNum(maxVif, 2)} across{' '}
+            · largest <Term id="vif">VIF</Term> {formatNum(maxVif, 2)} across{' '}
             {response.vif.length} inputs · a good fit does not make the association causal.
           </p>
 
@@ -1270,7 +1287,9 @@ export function RegressionModule({
               <p className="mt-0.5 text-xs text-ink-muted">
                 If these disagree, the number depends on modelling choices; a randomized holdout
                 settles it. Huber downweights the largest rows, so it understates an association
-                that grows with size, such as a percentage discount.
+                that grows with size, such as a percentage discount. The per-customer row also counts
+                how often people buy: the code can only be used on a purchase, so frequent buyers are
+                more often promo users, and that row can point the other way.
               </p>
               <div className="mt-2 grid grid-cols-1 gap-4 xl:grid-cols-2">
                 <div className="min-w-0">
@@ -1295,7 +1314,7 @@ export function RegressionModule({
                       {sensitivityRows.map((row) => (
                         <tr key={row.kind} data-testid={`regression-sensitivity-${row.kind}`}>
                           <td className="px-2 py-1.5 text-ink">{row.label}</td>
-                          <td className="px-2 py-1.5 text-right tabular-nums">
+                          <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">
                             <span className="font-semibold text-ink">
                               {formatEffect(row.estimate, runFamily, usd)}
                             </span>{' '}
@@ -1469,6 +1488,7 @@ export function RegressionModule({
                     </th>
                     <th className="px-4 py-2 text-right">
                       <Term id="adjusted_association">Adjusted Est.</Term> (95% CI)
+                      {showStandardized && ' · numeric per 2 SD'}
                     </th>
                     <th className="px-4 py-2 text-right">
                       Adj. <Term id="p_value">p-Value</Term>
