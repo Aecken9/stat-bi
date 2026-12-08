@@ -68,7 +68,7 @@ export const GLOSSARY = {
     label: 'Statistical power',
     plain:
       'The chance that a test will catch a real change of a chosen target size instead of missing it.',
-    why: 'Planning for 80% power before you run a comparison tells you how many sessions or orders you need before expecting a clear answer. Note: the figure shown here is power at the observed gap, which only restates p.',
+    why: 'Planning for 80% power before you run a comparison tells you how many sessions or orders you need before expecting a clear answer. The figure shown is power at your action threshold.',
     example:
       'Comparing Oct (4,620 sessions) and Nov (4,480 sessions) gives about 80% power at a 2 pp shift, but very low power to spot a 0.7 pp dip.',
     technical: 'Statistical power (1 − β) at a target effect size',

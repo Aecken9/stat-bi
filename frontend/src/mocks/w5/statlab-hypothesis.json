@@ -1,12 +1,1 @@
-{
-  "verdict": {
-    "threshold": 1.0,
-    "tost_p": 0.3198
-  },
-  "power_at_target": {
-    "target": 1.0,
-    "unit": "pp",
-    "power": 0.2989,
-    "n_needed": 17438
-  }
-}
+{}

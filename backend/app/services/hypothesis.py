@@ -1196,6 +1196,26 @@ def _design_prefix(design: StudyDesign) -> str:
     return "Observational comparison across two groups (not randomized)"
 
 
+def _planning_deff(design_effect: float | None) -> float:
+    """Design effect used to shrink n to an effective n for MDE / power planning.
+
+    Kish (1965) effective sample size n_eff = n / deff. Undefined or sub-unit design effects
+    (noisy estimates of negative intra-cluster correlation) are floored at 1 so clustering never
+    makes planning look more powerful than treating rows as independent.
+    """
+    if design_effect is None or not math.isfinite(design_effect):
+        return 1.0
+    return max(1.0, float(design_effect))
+
+
+def _cluster_mde_text(text: str, cluster_by: str | None) -> str:
+    """Append the clustering caveat to an MDE sentence when effective n was used."""
+    if cluster_by is None:
+        return text
+    what = "repeat customers" if cluster_by == "customer_id" else f"clustering by {cluster_by}"
+    return f"{text.rstrip('.')}, accounting for {what}."
+
+
 def _interpret_w5(
     *,
     test_name: str,
@@ -1479,6 +1499,9 @@ def run_hypothesis_test(
         tost_p: float | None = None
         df_val: float | None = None
         stat_z: float | None = None
+        # Effective-n planning (Kish): set only when the cluster-robust SE is in use.
+        deff_a = deff_b = 1.0
+        power_cluster: str | None = None
         reason_parts = [_design_prefix(design)]
 
         if ca is not None and cb is not None and cluster_by is not None:
@@ -1532,6 +1555,9 @@ def run_hypothesis_test(
                 p_value = cr.p_value
                 stat_z = cr.statistic
                 df_val = float(cr.df)
+                deff_a = _planning_deff(cr.a.design_effect)
+                deff_b = _planning_deff(cr.b.design_effect)
+                power_cluster = cluster_by
                 relative_lift = 100.0 * (p_b / p_a - 1.0) if p_a > 0 else None
                 if threshold is not None:
                     tost_p = inference.tost_normal(
@@ -1565,7 +1591,9 @@ def run_hypothesis_test(
                     f"Confidence interval, p-value, and TOST use the same cluster-robust "
                     f"delta-method estimator clustered by {cluster_by} "
                     f"(t with df = {n_clusters - 1:,}), so p and CI always agree. MDE and target "
-                    "power use two-sided Fleiss normal approximations at the group sizes."
+                    "power use two-sided Fleiss normal approximations at the effective group "
+                    "sizes (n divided by each group's design effect), and the sample size needed "
+                    "is scaled up by the design effect."
                 )
 
             anon_note = (
@@ -1668,11 +1696,17 @@ def run_hypothesis_test(
         )
 
         # Two-sided MDE (80% power) and power at target threshold (NO observed power).
+        # Clustered: effective n = n / deff per group (Kish), so n_needed scales with the deff.
         mde_pp: float | None = None
         if 0.0 < p_a < 1.0 and alpha < TARGET_POWER:
-            mde_res = inference.proportion_mde(p_a, na, nb, alpha=alpha, power=TARGET_POWER)
+            n_eff_a, n_eff_b = na / deff_a, nb / deff_b
+            mde_res = inference.proportion_mde(
+                p_a, n_eff_a, n_eff_b, alpha=alpha, power=TARGET_POWER
+            )
             mde_pp = mde_res.mde
-            mde_text = inference.mde_sentence(mde_res, comparison=comparison_noun)
+            mde_text = _cluster_mde_text(
+                inference.mde_sentence(mde_res, comparison=comparison_noun), power_cluster
+            )
             if threshold is not None:
                 eff = (
                     threshold
@@ -1680,10 +1714,12 @@ def run_hypothesis_test(
                     else (-threshold if p_a - threshold / 100.0 > 0.0 else None)
                 )
                 if eff is not None:
-                    pwr = inference.proportion_power(p_a, eff, na, nb, alpha=alpha)
+                    pwr = inference.proportion_power(p_a, eff, n_eff_a, n_eff_b, alpha=alpha)
                     try:
                         n_need: int | None = inference.sample_size(
-                            lambda n: inference.proportion_power(p_a, eff, n, n, alpha=alpha),
+                            lambda n: inference.proportion_power(
+                                p_a, eff, n / deff_a, n / deff_b, alpha=alpha
+                            ),
                             power=TARGET_POWER,
                         )
                     except ValueError:
@@ -1740,8 +1776,10 @@ def run_hypothesis_test(
                 "bin_edges": [float(v) for v in edges_hist],
                 "counts": [int(v) for v in counts_hist],
             }
+        # Cluster-robust statistic is referred to t(G - 1): Statistical Details labels it t. The
+        # contract's `result.z` (API.md statlab-hypothesis) keeps carrying the same value.
         statistics: dict[str, float | None] = {
-            "z": stat_z,
+            ("t" if power_cluster is not None else "z"): stat_z,
             "df": df_val,
             "p_value": p_value,
             "tost_p": tost_p,
@@ -1804,6 +1842,8 @@ def run_hypothesis_test(
 
     tost_p = None
     df_val = None
+    deff_a = deff_b = 1.0
+    power_cluster = None
     stat_val: float | None = None
     stat_key = "t"
     prob_sup: float | None = None
@@ -1841,6 +1881,10 @@ def run_hypothesis_test(
             extra_stats["cluster_t"] = cr.statistic
             df_val = float(cr.df)
             stat_val = cr.statistic
+            if not both_constant:
+                deff_a = _planning_deff(cr.a.design_effect)
+                deff_b = _planning_deff(cr.b.design_effect)
+                power_cluster = cluster_by
 
             if both_constant:
                 ci_low = ci_high = diff
@@ -1883,7 +1927,8 @@ def run_hypothesis_test(
                     notes = (
                         f"CI, p-value, and TOST invert the same cluster-level BCa bootstrap "
                         f"interval (clustered by {cluster_by}, {n_clusters:,} clusters), so p "
-                        "and CI agree. MDE and target power use the Welch normal approximation."
+                        "and CI agree. MDE and target power use the Welch normal approximation "
+                        "at the effective group sizes (n divided by each group's design effect)."
                     )
                 else:
                     diff, ci_low, ci_high, p_value = cr.diff, cr.ci_low, cr.ci_high, cr.p_value
@@ -1908,7 +1953,8 @@ def run_hypothesis_test(
                         f"CI, p-value, and TOST use the same cluster-robust delta-method "
                         f"t-estimator clustered by {cluster_by} (df = {cr.df:,}), so p and CI "
                         "agree. Cluster-level BCa bootstrap requires at least 20 clusters. MDE "
-                        "and target power use the Welch normal approximation."
+                        "and target power use the Welch normal approximation at the effective "
+                        "group sizes (n divided by each group's design effect)."
                     )
             groups = (
                 _continuous_group(names[0], values_a, (cr.a.ci_low, cr.a.ci_high)),
@@ -2010,24 +2056,31 @@ def run_hypothesis_test(
         )
 
         # MDE and power at target for means (NO observed power).
+        # Clustered: effective n = n / deff per group (Kish), so n_needed scales with the deff.
         if sd_a > 0 and sd_b > 0 and alpha < TARGET_POWER:
+            n_eff_a, n_eff_b = na / deff_a, nb / deff_b
             mde_res = inference.mean_mde(
                 sd_a,
-                na,
-                nb,
+                n_eff_a,
+                n_eff_b,
                 sd_b=sd_b,
                 baseline=mean_a if mean_a != 0 else None,
                 alpha=alpha,
                 power=TARGET_POWER,
             )
             mde_val = mde_res.mde
-            mde_text = inference.mde_sentence(mde_res, comparison=comparison_noun, unit=unit)
+            mde_text = _cluster_mde_text(
+                inference.mde_sentence(mde_res, comparison=comparison_noun, unit=unit),
+                power_cluster,
+            )
             if threshold is not None:
-                pwr = inference.mean_power(threshold, sd_a, na, nb, sd_b=sd_b, alpha=alpha)
+                pwr = inference.mean_power(
+                    threshold, sd_a, n_eff_a, n_eff_b, sd_b=sd_b, alpha=alpha
+                )
                 try:
                     n_need = inference.sample_size(
                         lambda n: inference.mean_power(
-                            threshold, sd_a, n, n, sd_b=sd_b, alpha=alpha
+                            threshold, sd_a, n / deff_a, n / deff_b, sd_b=sd_b, alpha=alpha
                         ),
                         power=TARGET_POWER,
                     )

@@ -35,7 +35,9 @@ def test_novacart_oct_vs_nov_conversion_w5_fields(api_client, novacart):
     assert "power" not in data["result"]
     assert "power" not in data["interpretation"]["details"]["statistics"]
 
-    # Verdict, TOST, MDE (two-sided 2.04 pp / 15.7%), power_at_target, dollar_impact.
+    # Verdict, TOST, MDE, power_at_target, dollar_impact. Clustered by customer, so MDE and power
+    # use effective n = n / deff (deff 1.035 Oct, 1.047 Nov): 2.08 pp / 16.0% instead of the
+    # independent-rows 2.04 pp / 15.7%, and n_needed scales up from 72,114 to 75,064.
     verdict = data["verdict"]
     assert verdict["state"] == "inconclusive"
     assert verdict["threshold"] == 0.5
@@ -44,14 +46,22 @@ def test_novacart_oct_vs_nov_conversion_w5_fields(api_client, novacart):
     assert verdict["estimate"] == pytest.approx(-0.7102, abs=1e-3)
     assert verdict["p_value"] == pytest.approx(0.3124, abs=1e-3)
     assert verdict["tost_p"] == pytest.approx(0.6175, abs=1e-3)
-    assert "2.04 pp" in data["mde_text"]
-    assert "15.7%" in data["mde_text"]
+    assert "2.08 pp" in data["mde_text"]
+    assert "16.0%" in data["mde_text"]
+    assert data["mde_text"].endswith("accounting for repeat customers.")
+    stats_out = data["interpretation"]["details"]["statistics"]
+    assert stats_out["design_effect_a"] == pytest.approx(1.0350, abs=1e-3)
+    assert stats_out["design_effect_b"] == pytest.approx(1.0469, abs=1e-3)
+    # Cluster-robust statistic is t(G - 1): labelled t in details; result keeps z for the contract.
+    assert "z" not in stats_out
+    assert stats_out["t"] == pytest.approx(data["result"]["z"])
+    assert "t" not in data["result"]
 
     pat = data["power_at_target"]
     assert pat["target"] == 0.5
     assert pat["unit"] == "pp"
-    assert pat["power"] == pytest.approx(0.1084, abs=1e-3)
-    assert pat["n_needed"] == 72114
+    assert pat["power"] == pytest.approx(0.1061, abs=1e-3)
+    assert pat["n_needed"] == 75064
 
     impact = data["dollar_impact"]
     assert impact["per_month"] == pytest.approx(-4192.97, abs=1.0)

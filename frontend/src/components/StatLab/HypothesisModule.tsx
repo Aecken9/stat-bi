@@ -481,14 +481,16 @@ function BinaryResultView({
           ) : (
             <>
               <div className="text-[11px] font-medium text-ink-muted">
-                <Term id="effect_size">Standardized Effect</Term>
+                <Term id="pp_vs_pct">Relative Change</Term>
               </div>
               <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
-                {formatSignedMinus(formatNum(result.cohens_h, 3, true))}
+                {formatSignedMinus(formatPercent(result.relative_lift_pct, 1, true))}
               </div>
-              <div className="mt-1 text-xs text-ink-secondary">Cohen&apos;s h</div>
+              <div className="mt-1 tabular-nums text-xs text-ink-secondary">
+                Absolute: {formatSignedMinus(formatPp(result.diff_pp))}
+              </div>
               <div className="mt-0.5 text-[11px] text-ink-muted">
-                Unit-free magnitude (judge in pp)
+                No dollar value for this metric
               </div>
             </>
           )}
@@ -666,8 +668,6 @@ function ContinuousResultView({
     : isMedianTest
       ? 'Median diff (B − A)'
       : 'Mean diff (B − A)';
-  const effectLabel = isRankTest ? 'Rank-biserial r' : "Cohen's d";
-  const effectValue = isRankTest ? result.rank_biserial : result.cohens_d;
 
   const formatMde = () => {
     if (!isFiniteNumber(result.mde)) return 'n/a';
@@ -866,21 +866,32 @@ function ContinuousResultView({
                 If observed change held at this volume
               </div>
             </>
+          ) : isRankTest ? (
+            <>
+              <div className="text-[11px] font-medium text-ink-muted">
+                Est. Monthly Impact
+              </div>
+              <div className="mt-1 tabular-nums text-xl font-semibold text-ink">n/a</div>
+              <div className="mt-1 text-xs text-ink-secondary">
+                No dollar value for this metric
+              </div>
+              <div className="mt-0.5 text-[11px] text-ink-muted">
+                Rank tests compare ordering, not amounts
+              </div>
+            </>
           ) : (
             <>
               <div className="text-[11px] font-medium text-ink-muted">
-                <Term id="effect_size">
-                  {isRankTest ? 'Rank Effect Size' : 'Standardized Effect'}
-                </Term>
+                <Term id="pp_vs_pct">Relative Change</Term>
               </div>
               <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
-                {formatSignedMinus(formatNum(effectValue, 3, true))}
+                {formatSignedMinus(formatPercent(result.relative_lift_pct, 1, true))}
               </div>
-              <div className="mt-1 text-xs text-ink-secondary">{effectLabel}</div>
+              <div className="mt-1 tabular-nums text-xs text-ink-secondary">
+                Absolute: {formatSignedMinus(formatMetricValue(result.diff, unit, true))}
+              </div>
               <div className="mt-0.5 text-[11px] text-ink-muted">
-                {isRankTest
-                  ? 'Range −1 to +1 (ordering tendency)'
-                  : 'Unit-free magnitude (judge in metric units)'}
+                No dollar value for this metric
               </div>
             </>
           )}

@@ -7,6 +7,7 @@ from scipy import stats
 from app.services import SEED, InsufficientDataError, inference
 from app.services.hypothesis import (
     DollarImpactContext,
+    _cluster_bca_mean_difference,
     run_hypothesis_test,
 )
 
@@ -236,6 +237,128 @@ def test_continuous_cluster_bca_and_small_cluster_fallback():
         c for c in res_small.interpretation.details.assumptions if "Clustering" in c.name
     )
     assert cluster_check.passed is False
+
+
+def test_clustered_mde_power_and_n_needed_use_effective_n():
+    # Kish effective n = n / deff per group: MDE, power at target and n_needed must use it.
+    rng = np.random.default_rng(SEED)
+    cust_a = np.repeat(np.arange(300), 6)
+    cust_b = np.repeat(np.arange(300, 600), 6)
+    rate_a, rate_b = rng.beta(1.0, 5.0, 300), rng.beta(1.0, 5.0, 300)
+    y_a = (rng.random(cust_a.size) < rate_a[cust_a]).astype(float)
+    y_b = (rng.random(cust_b.size) < rate_b[cust_b - 300]).astype(float)
+    na, nb = y_a.size, y_b.size
+    p_a = y_a.mean()
+
+    plain = run_hypothesis_test(y_a, y_b, threshold=1.0, comparison_noun="this test")
+    clustered = run_hypothesis_test(
+        y_a,
+        y_b,
+        threshold=1.0,
+        cluster_a=cust_a,
+        cluster_b=cust_b,
+        cluster_by="customer_id",
+        comparison_noun="this test",
+    )
+    cr = inference.cluster_ratio_difference(y_a, y_b, cluster_a=cust_a, cluster_b=cust_b)
+    deff_a, deff_b = cr.a.design_effect, cr.b.design_effect
+    assert deff_a == pytest.approx(1.7376, abs=1e-3)
+    assert deff_b == pytest.approx(1.6478, abs=1e-3)
+    stats_out = clustered.interpretation.details.statistics
+    assert stats_out["design_effect_a"] == pytest.approx(deff_a)
+    assert stats_out["design_effect_b"] == pytest.approx(deff_b)
+
+    expected_mde = inference.proportion_mde(p_a, na / deff_a, nb / deff_b).mde
+    assert clustered.result["mde_pp"] == pytest.approx(expected_mde, rel=1e-9)
+    assert plain.result["mde_pp"] == pytest.approx(inference.proportion_mde(p_a, na, nb).mde)
+    # Pinned numbers: deff ~1.7 widens the MDE by about sqrt(1.7).
+    assert plain.result["mde_pp"] == pytest.approx(3.5834, abs=1e-3)
+    assert clustered.result["mde_pp"] == pytest.approx(4.7203, abs=1e-3)
+
+    pat = clustered.power_at_target
+    assert pat is not None and plain.power_at_target is not None
+    assert pat.power == pytest.approx(
+        inference.proportion_power(p_a, 1.0, na / deff_a, nb / deff_b), rel=1e-9
+    )
+    assert pat.power < plain.power_at_target.power
+    assert pat.n_needed == inference.sample_size(
+        lambda n: inference.proportion_power(p_a, 1.0, n / deff_a, n / deff_b)
+    )
+    # n_needed is the independent-rows n scaled by the design effect (between the two deffs).
+    ratio = pat.n_needed / plain.power_at_target.n_needed
+    assert min(deff_a, deff_b) - 0.01 < ratio < max(deff_a, deff_b) + 0.01
+
+    assert clustered.mde_text is not None and plain.mde_text is not None
+    assert clustered.mde_text.endswith(", accounting for repeat customers.")
+    assert "accounting for" not in plain.mde_text
+    # Cluster-robust statistic is labelled t in details; result keeps z for the contract.
+    assert "z" not in stats_out and stats_out["t"] == pytest.approx(clustered.result["z"])
+    assert "t" not in clustered.result
+    assert "z" in plain.interpretation.details.statistics
+    assert "t" not in plain.interpretation.details.statistics
+
+    # Continuous means: the same effective-n rule with the Welch normal approximation.
+    ya = 50 + 15 * rate_a[cust_a] * 10 + rng.normal(0, 8, na)
+    yb = 50 + 15 * rate_b[cust_b - 300] * 10 + rng.normal(0, 8, nb)
+    cont = run_hypothesis_test(
+        ya,
+        yb,
+        threshold=2.0,
+        cluster_a=cust_a,
+        cluster_b=cust_b,
+        cluster_by="account_id",
+        n_boot=500,
+    )
+    crm = inference.cluster_ratio_difference(ya, yb, cluster_a=cust_a, cluster_b=cust_b)
+    da, db = crm.a.design_effect, crm.b.design_effect
+    sd_a, sd_b = ya.std(ddof=1), yb.std(ddof=1)
+    assert da > 1.5 and db > 1.5
+    assert cont.result["mde"] == pytest.approx(
+        inference.mean_mde(sd_a, na / da, nb / db, sd_b=sd_b).mde, rel=1e-9
+    )
+    assert cont.power_at_target is not None
+    assert cont.power_at_target.n_needed == inference.sample_size(
+        lambda n: inference.mean_power(2.0, sd_a, n / da, n / db, sd_b=sd_b)
+    )
+    assert cont.mde_text is not None
+    assert cont.mde_text.endswith(", accounting for clustering by account_id.")
+
+
+def test_cluster_bca_matches_clustered_delta_method_with_shared_clusters():
+    # 2,000 customers seen in BOTH periods (1-4 rows each) with a strong shared customer effect.
+    rng = np.random.default_rng(SEED)
+    g = 2000
+    effect = rng.normal(0, 20, g)
+    ca = np.repeat(np.arange(g), rng.integers(1, 5, g))
+    cb = np.repeat(np.arange(g), rng.integers(1, 5, g))
+    a = 100.0 + effect[ca] + rng.normal(0, 10, ca.size)
+    b = 101.2 + effect[cb] + rng.normal(0, 10, cb.size)
+
+    cr = inference.cluster_ratio_difference(a, b, cluster_a=ca, cluster_b=cb)
+    assert cr.a.design_effect > 2.0  # clustering matters here
+    threshold = 1.75  # just outside the CI's upper end, so TOST p is not at the 1/B floor
+    out = _cluster_bca_mean_difference(
+        a, b, ca, cb, threshold=threshold, n_boot=4000, alpha=0.05, seed=SEED
+    )
+    assert out is not None
+    theta, ci_low, ci_high, p_value, tost_p, boot = out
+    assert boot.size == 4000
+    assert theta == pytest.approx(cr.diff, rel=1e-12)
+    assert theta == pytest.approx(0.9561, abs=1e-3)
+    # CI width within 5% of the clustered delta-method t interval; p within 0.01.
+    width_bca, width_delta = ci_high - ci_low, cr.ci_high - cr.ci_low
+    assert width_bca == pytest.approx(width_delta, rel=0.05)
+    assert ci_low == pytest.approx(cr.ci_low, abs=0.05 * width_delta)
+    assert ci_high == pytest.approx(cr.ci_high, abs=0.05 * width_delta)
+    assert p_value == pytest.approx(cr.p_value, abs=0.01)
+    assert p_value < 0.05 and ci_low > 0
+    # CI inside +/- threshold -> TOST (alpha / 2 per side) rejects non-equivalence.
+    assert -threshold < ci_low and ci_high < threshold
+    assert tost_p is not None and tost_p < 0.025
+    delta_tost = inference.tost_normal(cr.diff, cr.se, threshold, df=cr.df, alpha=0.025).p_value
+    assert delta_tost == pytest.approx(0.0120, abs=1e-3)
+    assert tost_p == pytest.approx(0.0140, abs=1e-3)
+    assert tost_p == pytest.approx(delta_tost, abs=0.005)
 
 
 # --- 6. Dollar impact per month -------------------------------------------------------------

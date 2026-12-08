@@ -21,12 +21,12 @@
     "executive": {
       "headline": "Inconclusive: 2026-10 vs 2026-11 cannot be separated from no change",
       "takeaway": "2026-11 moved from 12.23% in 2026-10 to 11.54%: −0.69 pp (−5.6%) (95% CI [−1.98 pp, +0.62 pp], p = 0.31). The 95% interval spans both zero and changes beyond ±0.50 pp, so the data neither confirm a real move nor rule out a meaningful one.",
-      "action": "Hold off on reacting to this gap alone. At this volume a monthly comparison can reliably detect changes of 1.99 pp (about 16.3%)."
+      "action": "Hold off on reacting to this gap alone. At this volume a monthly comparison can reliably detect changes of 1.99 pp (about 16.3%), accounting for repeat customers."
     },
     "details": {
       "test": "Cluster-robust two-proportion test (delta method, clustered by customer_id)",
       "statistics": {
-        "z": -1.01558,
+        "t": -1.01558,
         "p_value": 0.309827,
         "tost_p": 0.6123,
         "diff_pp": -0.689259,
@@ -82,7 +82,7 @@
     "power": 0.1115,
     "n_needed": 68580
   },
-  "mde_text": "At this volume a monthly comparison can reliably detect changes of 1.99 pp (about 16.3%).",
+  "mde_text": "At this volume a monthly comparison can reliably detect changes of 1.99 pp (about 16.3%), accounting for repeat customers.",
   "dollar_impact": {
     "per_month": -3410.31,
     "ci_low": -9782.19,
