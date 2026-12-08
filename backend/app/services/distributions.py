@@ -256,9 +256,7 @@ def describe(x: Sequence[float], trim_pct: float = 5.0, *, unit: Unit | None = N
         else ""
     )
     tail_note = (
-        " Skewness and kurtosis are driven by a few extreme observations."
-        if tail_dominated
-        else ""
+        " Skewness and kurtosis are driven by a few extreme observations." if tail_dominated else ""
     )
     interpretation = build_interpretation(
         headline=headline,
@@ -395,9 +393,7 @@ def tail_sensitivity(
     zero_mean = abs(base) <= 1e-12 * float(np.abs(values).max())
     change = None if zero_mean else 100 * (heaviest.mean - base) / abs(base)
     sensitive = (
-        abs(heaviest.mean - base) > ZERO_MEAN_SHIFT_SD * sd
-        if change is None
-        else abs(change) > 10
+        abs(heaviest.mean - base) > ZERO_MEAN_SHIFT_SD * sd if change is None else abs(change) > 10
     )
     rule = _mean_median_rule(unit)
     if sensitive:
@@ -599,10 +595,7 @@ def qq_payload(x: Sequence[float], points: int = 99, *, kind: QqKind = "normal")
     skew_t = _skew(ordered)
     kurt_t = _kurtosis(ordered)
     close_fit = (
-        correlation is not None
-        and correlation > 0.98
-        and abs(skew_t) < 0.5
-        and abs(kurt_t) < 1.0
+        correlation is not None and correlation > 0.98 and abs(skew_t) < 0.5 and abs(kurt_t) < 1.0
     )
     dist_name = "log-normal" if kind == "lognormal" else "normal"
     if correlation is None:
@@ -766,9 +759,7 @@ def fence_outliers(
     chosen: FenceMethod
     if method == "auto":
         chosen = (
-            "medcouple"
-            if positive and abs(_skew(values)) > SKEWED and adjusted.iqr > 0
-            else "iqr"
+            "medcouple" if positive and abs(_skew(values)) > SKEWED and adjusted.iqr > 0 else "iqr"
         )
     else:
         chosen = method

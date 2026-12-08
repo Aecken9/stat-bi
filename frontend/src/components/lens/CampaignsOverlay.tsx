@@ -111,7 +111,8 @@ export function CampaignsLensBanner({
       {mode === 'revenue' && available.revenue && (
         <p data-testid="campaigns-revenue-note" className="text-ink-secondary">
           Ranked by small-sample adjusted revenue per session (adjusted conversion × order value
-          pulled toward the channel&apos;s), with its 95% credible interval; hollow dots are raw.
+          pulled toward the channel&apos;s), with its{' '}
+          <Term id="credible_interval">95% credible interval</Term>; hollow dots are raw.
           {hierarchy?.revenue_min_sessions != null && (
             <>
               {' '}

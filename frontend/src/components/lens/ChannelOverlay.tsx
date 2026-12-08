@@ -157,13 +157,14 @@ export function ChannelLensBanner({
                 title={`Exact two-sided sign test: how often ${sameWay} of ${total} channels would move the same way by chance alone.`}
               >
                 {sameWay} of {total} the same way: {formatPValue(overlay.sign_test_p)}{' '}
-                (sign test)
+                (<Term id="sign_test">sign test</Term>)
               </span>
             )}
             {overlay.sign_test_p !== null && overlay.cmh_p !== null && ' · '}
             {overlay.cmh_p !== null && (
               <span title="Cochran–Mantel–Haenszel test: is the within-channel rate the same in both quarters? It weighs the size of the change, not just its direction.">
-                size of the within-channel change: {formatPValue(overlay.cmh_p)} (CMH)
+                size of the within-channel change: {formatPValue(overlay.cmh_p)} (
+                <Term id="cmh_test">CMH</Term>)
               </span>
             )}
           </p>

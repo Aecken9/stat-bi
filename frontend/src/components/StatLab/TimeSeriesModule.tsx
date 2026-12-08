@@ -756,7 +756,8 @@ export function TimeSeriesModule({
             Select a metric, frequency, and horizon, then click Analyze Series
           </p>
           <p className="mt-1 text-xs text-ink-muted">
-            Separates trend and weekly seasonality so structural level shifts stand out clearly.
+            Separates trend and weekly seasonality so structural{' '}
+            <Term id="level_shift">level shifts</Term> stand out clearly.
           </p>
         </div>
       )}
@@ -784,7 +785,12 @@ export function TimeSeriesModule({
                     }}
                     className="inline-flex items-center rounded-sm border px-2 py-0.5 text-[11px] font-medium"
                   >
-                    Latency: {STATISTIC_SHORT_LABELS[activeRunStatistic]}
+                    Latency:{' '}
+                    {activeRunStatistic === 'mean' ? (
+                      STATISTIC_SHORT_LABELS[activeRunStatistic]
+                    ) : (
+                      <Term id="p75_p95">{STATISTIC_SHORT_LABELS[activeRunStatistic]}</Term>
+                    )}
                   </span>
                 )}
               </div>
@@ -875,7 +881,7 @@ export function TimeSeriesModule({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-                      Level-Shift Intervention
+                      <Term id="level_shift">Level-Shift Intervention</Term>
                     </span>
                     {response.level_shift?.removed_from_stl && (
                       <span
@@ -949,7 +955,7 @@ export function TimeSeriesModule({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-                      Residual Spread
+                      <Term id="residual_spread">Residual Spread</Term>
                     </span>
                     {response.variance_change && (
                       <span
@@ -1144,7 +1150,7 @@ export function TimeSeriesModule({
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-                      Rolling-origin backtest
+                      <Term id="rolling_origin_backtest">Rolling-origin backtest</Term>
                     </span>
                     <span
                       style={

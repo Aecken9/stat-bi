@@ -753,9 +753,20 @@ export function DistributionModule({
             </div>
 
             <p className="mt-2.5 text-[11px] text-ink-muted">
-              {novaCart
-                ? 'Separate Retail and Wholesale by customer segment instead of dropping top orders. Skewed positive metrics default to medcouple-adjusted fences and a log-normal Q-Q plot.'
-                : 'Inspects shape, medcouple-adjusted fences for skewed positive data, revenue concentration, and top-tail robustness.'}
+              {novaCart ? (
+                <>
+                  Separate Retail and Wholesale by customer segment instead of dropping top orders.
+                  Skewed positive metrics default to{' '}
+                  <Term id="medcouple">medcouple-adjusted fences</Term> and a{' '}
+                  <Term id="lognormal_qq_plot">log-normal Q-Q plot</Term>.
+                </>
+              ) : (
+                <>
+                  Inspects shape, <Term id="medcouple">medcouple-adjusted fences</Term> for skewed
+                  positive data, revenue concentration, and{' '}
+                  <Term id="top_tail_trimming">top-tail robustness</Term>.
+                </>
+              )}
             </p>
           </>
         )}
@@ -1053,7 +1064,7 @@ export function DistributionModule({
             <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-                  <Term id="qq_plot">
+                  <Term id={activeQqKind === 'lognormal' ? 'lognormal_qq_plot' : 'qq_plot'}>
                     {activeQqKind === 'lognormal'
                       ? 'Log-Normal Q-Q Diagnostic Plot'
                       : 'Normal Q-Q Diagnostic Plot'}
@@ -1132,7 +1143,7 @@ export function DistributionModule({
               className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card"
             >
               <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-                Concentration &amp; Lorenz Curve
+                Concentration &amp; <Term id="lorenz_curve">Lorenz Curve</Term>
               </h4>
               {response.concentration && lorenzPlot ? (
                 <>
@@ -1152,7 +1163,7 @@ export function DistributionModule({
                     </span>
                     {gini !== null && (
                       <span className="tabular-nums rounded-sm border border-border bg-surface-subtle px-2 py-1 text-[11px] text-ink-muted">
-                        Gini {formatSigFigs(gini, 3)}
+                        <Term id="gini_coefficient">Gini</Term> {formatSigFigs(gini, 3)}
                       </span>
                     )}
                   </div>
@@ -1177,7 +1188,7 @@ export function DistributionModule({
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-                  Top-Tail Sensitivity
+                  <Term id="top_tail_trimming">Top-Tail Sensitivity</Term>
                 </h4>
                 <span className="rounded-sm border border-border bg-surface-subtle px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-ink-secondary">
                   Robustness check

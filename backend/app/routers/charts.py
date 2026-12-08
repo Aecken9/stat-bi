@@ -469,7 +469,7 @@ def _promo_summary_segment(conn: Any, filters: Filters, *, segment: str) -> bi_q
         "    GROUP BY is_promo\n"
         ")\n"
         "SELECT\n"
-        "    COALESCE(c.grp, o.grp) AS \"group\",\n"
+        '    COALESCE(c.grp, o.grp) AS "group",\n'
         "    COALESCE(c.customers, 0) AS customers,\n"
         "    COALESCE(o.orders, 0) AS orders,\n"
         "    COALESCE(c.mean_ltv, 0.0) AS mean_ltv,\n"
@@ -528,9 +528,7 @@ def aov(
     else:
         summary = queries.run(_aov_quarters_segment, filters, periods=labels, segment=segment)
         if summary.empty:
-            raise InsufficientDataError(
-                f"no {segment} orders match in {labels[0]} or {labels[1]}"
-            )
+            raise InsufficientDataError(f"no {segment} orders match in {labels[0]} or {labels[1]}")
         promo = queries.run(_promo_summary_segment, filters, segment=segment)
     card: Card = {"evidence_level": "descriptive"}
     if len(summary) >= 2:

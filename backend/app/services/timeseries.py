@@ -609,9 +609,7 @@ def cusum_changepoints(
         cusum_p = CusumP(value=1.0, resamples=n_perm, floor_hit=False, block_length=1)
     elif active.size >= 8 and n_perm >= 99 and np.ptp(active) > 0:
         boot_block = _robust_block_length_ar1(active)
-        bb = block_bootstrap_test(
-            active, block_length=boot_block, n_resamples=n_perm, seed=seed
-        )
+        bb = block_bootstrap_test(active, block_length=boot_block, n_resamples=n_perm, seed=seed)
         cusum_p = CusumP(
             value=bb.p_value,
             resamples=bb.n_resamples,
@@ -657,9 +655,7 @@ def cusum_changepoints(
     if changepoints:
         i = int(np.argmax([abs(c.magnitude) for c in changepoints]))
         main, pct = changepoints[i], shifts_pct[i]
-        main_p_text = (
-            _format_cusum_p(cusum_p, main.p_value) if i == 0 else format_p(main.p_value)
-        )
+        main_p_text = _format_cusum_p(cusum_p, main.p_value) if i == 0 else format_p(main.p_value)
         moved = "rose" if main.magnitude > 0 else "fell"
         relative = "" if pct is None else f" ({abs(pct):.0f}%)"
         if few_blocks:
@@ -903,9 +899,7 @@ def _detect_variance_change_detail(
     centered[:split] -= abs_dev[:split].mean()
     centered[split:] -= abs_dev[split:].mean()
     boot_block = block_length_ar1(centered) if n >= 8 and np.ptp(centered) > 0 else 1
-    bt = block_bootstrap_test(
-        abs_dev, block_length=boot_block, n_resamples=n_resamples, seed=seed
-    )
+    bt = block_bootstrap_test(abs_dev, block_length=boot_block, n_resamples=n_resamples, seed=seed)
     sd_before = float(np.std(values[:split], ddof=1)) if split >= 2 else 0.0
     sd_after = float(np.std(values[split:], ddof=1)) if (n - split) >= 2 else 0.0
     ratio = None if sd_before <= 0 else sd_after / sd_before
@@ -961,9 +955,7 @@ def _fit_ets(
         shape = {"trend": "add", "damped_trend": True} if trend else {}
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            result = ETSModel(data, error="add", **shape, **season).fit(
-                disp=False, maxiter=maxiter
-            )
+            result = ETSModel(data, error="add", **shape, **season).fit(disp=False, maxiter=maxiter)
         if math.isfinite(result.aicc):
             fits.append((result, f"ETS(A,{'Ad' if trend else 'N'},{'A' if seasonal else 'N'})"))
     if not fits:
@@ -1050,9 +1042,7 @@ def _forecast_caveats(
     if span_days < 730:
         approx_months = round(span_days / 30.4375)
         length_label = f"{approx_months} months" if approx_months >= 2 else f"{span_days} days"
-        caveats.append(
-            f"{length_label} of data: no annual or holiday seasonality is modelled."
-        )
+        caveats.append(f"{length_label} of data: no annual or holiday seasonality is modelled.")
         touches_holiday = any(pt.date.month in (11, 12) for pt in forecast_points)
         if touches_holiday:
             caveats.append(
@@ -1317,8 +1307,7 @@ def analyze_timeseries(
         var_floor = 1.0 / (VARIANCE_RESAMPLES + 1)
         var_p_txt = (
             f"p < {var_floor:.3f}, {VARIANCE_RESAMPLES} resamples"
-            if variance_change.p_value is not None
-            and variance_change.p_value <= var_floor + 1e-12
+            if variance_change.p_value is not None and variance_change.p_value <= var_floor + 1e-12
             else format_p(variance_change.p_value)
         )
         if variance_change.detected and variance_change.date is not None:
@@ -1359,9 +1348,7 @@ def analyze_timeseries(
         ahead = forecast(fit_series, horizon, period=season, unit=unit)
         points = ahead.points
         forecast_fit_from = fit_series.index[0].date()
-        backtest = backtest_forecast(
-            fit_series, horizon, period=season, model_trend=None
-        )
+        backtest = backtest_forecast(fit_series, horizon, period=season, model_trend=None)
         caveats = _forecast_caveats(data, fit_series, points, changepoints, backtest)
         takeaway += f" {ahead.interpretation.executive.takeaway}"
         checks += ahead.interpretation.details.assumptions
