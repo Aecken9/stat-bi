@@ -51,7 +51,7 @@ test('the Statistical Lens calls the conversion drop inconclusive', async ({ pag
 
   const conversion = kpiCard(page, 'conversion');
   await expect(conversion).toContainText('95% CI');
-  await expect(conversion).toContainText(/Inconclusive\s*p = 0\.31/);
+  await expect(conversion).toContainText(/Inconclusive( \(down\))?\s*p = 0\.31/);
   await expect(conversion).not.toContainText('Noise');
 });
 

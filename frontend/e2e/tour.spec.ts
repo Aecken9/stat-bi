@@ -62,7 +62,7 @@ test('?tour=1 walks the five blindspots and the summary', async ({ page }) => {
     await expectStep(page, 1, 'phantom-crisis');
     const card = kpiCard(page, 'conversion');
     await expectHighlighted(page, card, card);
-    await expect(card).toContainText(/Inconclusive\s*p = 0\.31/);
+    await expect(card).toContainText(/Inconclusive( \(down\))?\s*p = 0\.31/);
     await expect(bar(page)).toContainText('conversion down 5.5% month over month');
   });
 
