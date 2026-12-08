@@ -1012,3 +1012,11 @@ threshold defaults, any generator change).
   - The w5 patch still inherits the main fixture's wholesale influence rows.
   - Cost: each NovaCart OLS request runs 2 extra queries and up to 3 extra fits.
   - `ruff format --check` flags 5 files on master (L-LAB-DIST/TS code in `charts.py`, `statlab.py`, `distributions.py`, `timeseries.py`, `test_api_endpoints.py`), not this lane's.
+- Gemini cross-review fix pass (PR #29, APPROVE WITH SHOULDS):
+  - The E-value returns null instead of overflowing.
+  - SAVE20 copy appears only when promo is the treatment.
+  - The Cook's distance log axis skips distances <= 0.
+  - `formatTermLabel` puts plain term names in the banners, forest plot, coefficient table and VIF table. The `e2e/tour.spec.ts` row selector follows the new label.
+  - The logit E-value copy now reads "no association", and the naive forest trace uses `colors.raw`.
+  - Re-verified: pytest 925 passed, ruff clean, lint and both builds clean, e2e 15 passed.
+  - NIT 2 is logged as a follow-up.
