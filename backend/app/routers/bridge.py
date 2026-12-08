@@ -58,14 +58,17 @@ def revenue_bridge(
     column = "net_margin" if target == "net_profit" else "revenue"
     kpi_id = "net_margin" if target == "net_profit" else "revenue"
     series = [r[column] for r in rows]
+    enough = min(m.orders.sum() for m in months) >= MIN_N
     card["verdict"] = flow_verdict(
         series[0].to_numpy(),
         series[1].to_numpy(),
         series[0].index,
         series[1].index,
         thresholds_for(None)[kpi_id],
-        enough=min(m.orders.sum() for m in months) >= MIN_N,
+        enough=enough,
     ).verdict
+    if not enough:  # the verdict says too little data, so no intervals either (CCR #7)
+        return data, None, card
     try:
         overlay = RevenueBridgeOverlay.model_validate(
             bridge_overlay(months[0], months[1], target)

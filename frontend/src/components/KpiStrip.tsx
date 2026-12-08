@@ -193,7 +193,7 @@ function LensFooter({ kpi, verdict }: { kpi: Kpi; verdict: Verdict }) {
       {tested ? (
         <div className="tabular-nums text-[11px] leading-snug text-ink-secondary">
           <Term id="interval_change_vs_level" className="font-medium text-ink-muted">
-            95% CI of the change
+            {Math.round(verdict.ci_level * 100)}% CI of the change
           </Term>{' '}
           [{fmtVerdictValue(verdict.ci_low ?? 0, verdict.unit)},{' '}
           {fmtVerdictValue(verdict.ci_high ?? 0, verdict.unit)}]{perDay ? ' per day' : ''}

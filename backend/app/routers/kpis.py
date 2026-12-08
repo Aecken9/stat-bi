@@ -155,7 +155,10 @@ def build_kpis(
 
 
 def _wholesale_note(count: int, previous: Period, latest: Period) -> str:
-    months = f"{month_label(previous.start)[:3]} or {month_label(latest.start)}"
+    first = month_label(previous.start)
+    if previous.start.year == latest.start.year:
+        first = first[:3]
+    months = f"{first} or {month_label(latest.start)}"
     if count == 0:
         return f"retail orders; no wholesale orders in {months}"
     plural = "order" if count == 1 else "orders"

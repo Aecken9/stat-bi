@@ -48,7 +48,7 @@ function isBridgeOverlay(overlay: ChartResponse['lens_overlay']): overlay is Bri
 /** A factor in its own unit: days, sessions per day, conversion %, AOV, margin %. */
 function fmtFactor(step: BridgeStep, value: number): string {
   if (step.unit === 'pct') return `${value.toFixed(2)}%`;
-  if (step.unit === 'usd') return `$${value.toFixed(2)}`;
+  if (step.unit === 'usd') return fmtUsd(value);
   return step.id === 'calendar_days' ? `${value.toFixed(0)}` : fmtCount(value);
 }
 
@@ -234,6 +234,8 @@ export function RevenueBridgeCard({ onInspectSql, onRetry }: RevenueBridgeCardPr
     [data, overlay],
   );
   const intervals = new Map<string, StepInterval>((overlay?.steps ?? []).map((s) => [s.id, s]));
+  // Mock mode has one example (the revenue bridge), so it offers no net profit toggle.
+  const canSwitchTarget = !isUsingMocks();
   const title = target === 'net_profit' ? 'Net profit bridge' : 'Revenue bridge';
   const sql = response?.sql ?? [];
   const summary = data ? bridgeSummary(data, months) : null;
@@ -288,28 +290,30 @@ export function RevenueBridgeCard({ onInspectSql, onRetry }: RevenueBridgeCardPr
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <div
-            role="group"
-            aria-label="Bridge target"
-            className="inline-flex rounded-sm border border-border bg-surface-muted p-0.5 text-[11px]"
-          >
-            {(['revenue', 'net_profit'] as const).map((value) => (
-              <button
-                key={value}
-                type="button"
-                data-testid={`bridge-target-${value}`}
-                aria-pressed={target === value}
-                onClick={() => setTarget(value)}
-                className={`rounded-sm px-2 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                  target === value
-                    ? 'bg-surface text-ink shadow-card'
-                    : 'text-ink-secondary hover:text-ink'
-                }`}
-              >
-                {value === 'revenue' ? 'Revenue' : 'Net profit'}
-              </button>
-            ))}
-          </div>
+          {canSwitchTarget && (
+            <div
+              role="group"
+              aria-label="Bridge target"
+              className="inline-flex rounded-sm border border-border bg-surface-muted p-0.5 text-[11px]"
+            >
+              {(['revenue', 'net_profit'] as const).map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  data-testid={`bridge-target-${value}`}
+                  aria-pressed={target === value}
+                  onClick={() => setTarget(value)}
+                  className={`rounded-sm px-2 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                    target === value
+                      ? 'bg-surface text-ink shadow-card'
+                      : 'text-ink-secondary hover:text-ink'
+                  }`}
+                >
+                  {value === 'revenue' ? 'Revenue' : 'Net profit'}
+                </button>
+              ))}
+            </div>
+          )}
           <button
             type="button"
             disabled={slot.loading || sql.length === 0}
@@ -417,15 +421,16 @@ export function RevenueBridgeCard({ onInspectSql, onRetry }: RevenueBridgeCardPr
               </table>
               {overlay && (
                 <p className="text-[11px] leading-snug text-ink-muted">
-                  Brackets: <Term id="confidence_interval">95% intervals</Term> from{' '}
+                  Brackets: <Term id="confidence_interval">
+                    {Math.round(overlay.ci_level * 100)}% intervals
+                  </Term> from{' '}
                   <Term id="bootstrap">resampling days</Term> ({overlay.resamples.toLocaleString()}{' '}
                   resamples). Calendar days are exact.
                 </p>
               )}
               <p className="text-[11px] leading-snug text-ink-muted">
-                The factors multiply to {target === 'net_profit' ? 'net profit' : 'revenue'}; each
-                one&apos;s share is its log change times the log mean of the two totals (LMDI), so
-                the shares add up to the total.
+                The factors multiply to {target === 'net_profit' ? 'net profit' : 'revenue'}, and
+                their shares add up to the total change.
                 {data.segment_note ? ` The bridge ${data.segment_note}.` : ''}
               </p>
               {overlay && (
@@ -433,7 +438,10 @@ export function RevenueBridgeCard({ onInspectSql, onRetry }: RevenueBridgeCardPr
                   <summary className="cursor-pointer select-none font-medium text-ink-secondary hover:text-ink">
                     Statistical details
                   </summary>
-                  <p className="mt-1 leading-snug">{overlay.method}</p>
+                  <p className="mt-1 leading-snug">
+                    Shares: each factor&apos;s log change times the logarithmic mean of the two
+                    totals (LMDI), so they add up exactly. {overlay.method}
+                  </p>
                   <ul className="mt-1 space-y-0.5 tabular-nums">
                     <li>Total log change {fmtFull(data.total_log_change)}</li>
                     {data.steps.map((step) => (

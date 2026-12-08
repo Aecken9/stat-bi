@@ -15,7 +15,9 @@ interval with the p-value and TOST p that invert it, and maps the result onto `V
   deff = Var_clustered(p_b - p_a) / Var_binomial(p_b - p_a), with the clustered variance from
   `inference.cluster_ratio_difference` (customers are clusters, may appear in both months;
   anonymous sessions are singletons). Dividing both counts keeps the rates, so the estimate is the
-  plain difference. deff is floored at 1: clustering never narrows the interval.
+  plain difference. deff is floored at 1, a deliberate conservative choice: a raw deff below 1
+  (e.g. one order per customer per month, or the same customers in both months) would narrow
+  the interval below the binomial one, and the floor keeps it at least that wide.
 - **AOV** compares retail means (wholesale accounts left out) with a BCa bootstrap interval and
   the p-value and TOST p that invert it (`inference.bca_mean_difference`).
 """
@@ -135,6 +137,11 @@ class FlowChange:
     per_day_value: float
 
 
+def _t_crit(df: float) -> float:
+    """Two-sided t critical value at CI_LEVEL."""
+    return float(stats.t.ppf(1 - (1 - CI_LEVEL) / 2, df))
+
+
 def flow_verdict(
     daily_a: np.ndarray,
     daily_b: np.ndarray,
@@ -160,6 +167,13 @@ def flow_verdict(
         return none(f"Too few observations to test (fewer than {MIN_N})")
     if per_day_a <= 0:
         return none("No percent change: the previous month's total is zero or negative")
+    if a.size > 1 and per_day_a <= _t_crit(a.size - 1) * float(a.std(ddof=1)) / math.sqrt(a.size):
+        # The previous level's own interval reaches zero, so the ratio's interval (Fieller) is
+        # unbounded and the delta-method one would be meaningless.
+        return none(
+            "No percent change: the previous month's per-day level is too close to zero to "
+            "divide by (its interval includes zero)"
+        )
     try:
         raw = inf.per_day_change(a, b, alpha=1 - CI_LEVEL)
     except InsufficientDataError as error:

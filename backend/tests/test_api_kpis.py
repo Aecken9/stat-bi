@@ -257,7 +257,7 @@ def test_revenue_and_conversion_run_their_own_tests(kpis, daily):
     z = (550 / 4480 - 600 / 4620) / math.sqrt(pooled * (1 - pooled) * (1 / 4620 + 1 / 4480))
     score = 2 * stats.norm.sf(abs(z))
     assert round(welch, 2) == round(score, 2) == 0.31
-    assert welch == pytest.approx(0.3088, abs=1e-4) and score == pytest.approx(0.3081, abs=1e-4)
+    assert welch == pytest.approx(0.3088, abs=1e-4) and score == pytest.approx(0.3080, abs=1e-4)
 
 
 # --- Thresholds (pin 2) ---------------------------------------------------------------------
@@ -392,6 +392,20 @@ def test_the_bridge_notes_wholesale_orders(api_client):
     assert response["data"]["segment_note"] == (
         "includes 3 wholesale orders, so its AOV differs from the retail AOV tile"
     )
+
+
+def test_a_thin_slice_gets_bars_but_no_intervals(api_client):
+    # Organic Search on tablets has fewer than 30 orders in Oct: the verdict says too little
+    # data, so the card shows no bootstrap intervals either (CCR #7: data without overlay).
+    filters = {"dataset": "novacart", "channels": ["Organic Search"], "devices": ["tablet"]}
+    response = post(
+        api_client,
+        "/api/dashboard/chart/revenue_bridge",
+        {"filters": filters, "lens": "statistical"},
+    )
+    assert response["verdict"]["state"] == "insufficient_data"
+    assert "lens_overlay" not in response
+    assert len(response["data"]["steps"]) == 4
 
 
 def test_the_bridge_sql_re_executes(bridge, novacart):

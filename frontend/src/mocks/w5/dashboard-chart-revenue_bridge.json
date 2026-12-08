@@ -2,11 +2,11 @@
   "chart_id": "revenue_bridge",
   "data": {
     "target": "revenue",
-    "previous_total": 74146.2,
-    "current_total": 66335.75,
-    "total_usd": -7810.45,
-    "total_pct": -10.5339,
-    "total_log_change": -0.1113098522,
+    "previous_total": 63546.1,
+    "current_total": 57095.02,
+    "total_usd": -6451.08,
+    "total_pct": -10.1518,
+    "total_log_change": -0.107049,
     "steps": [
       {
         "id": "calendar_days",
@@ -14,9 +14,9 @@
         "previous": 31.0,
         "current": 30.0,
         "unit": "count",
-        "log_change": -0.0327898228,
+        "log_change": -0.03279,
         "effect_pct": -3.2258,
-        "effect_usd": -2300.814
+        "effect_usd": -1976.01
       },
       {
         "id": "traffic_per_day",
@@ -24,29 +24,29 @@
         "previous": 149.0323,
         "current": 149.3333,
         "unit": "count",
-        "log_change": 0.0020181642,
+        "log_change": 0.002018,
         "effect_pct": 0.202,
-        "effect_usd": 141.6116
+        "effect_usd": 121.62
       },
       {
         "id": "conversion",
         "label": "Conversion",
-        "previous": 12.987,
-        "current": 12.2768,
+        "previous": 12.2294,
+        "current": 11.5402,
         "unit": "pct",
-        "log_change": -0.0562397183,
-        "effect_pct": -5.4688,
-        "effect_usd": -3946.259
+        "log_change": -0.058011,
+        "effect_pct": -5.6361,
+        "effect_usd": -3495.93
       },
       {
         "id": "aov",
         "label": "Average order value",
-        "previous": 123.577,
-        "current": 120.6105,
+        "previous": 112.471,
+        "current": 110.4352,
         "unit": "usd",
-        "log_change": -0.0242984753,
-        "effect_pct": -2.4006,
-        "effect_usd": -1704.9886
+        "log_change": -0.018266,
+        "effect_pct": -1.81,
+        "effect_usd": -1100.76
       }
     ]
   },
@@ -64,24 +64,24 @@
       },
       {
         "id": "traffic_per_day",
-        "ci_low_usd": -3067.5838,
-        "ci_high_usd": 3366.0838,
-        "ci_low_pct": -4.2776,
-        "ci_high_pct": 4.9141
+        "ci_low_usd": -2409.43,
+        "ci_high_usd": 2652.67,
+        "ci_low_pct": -3.9193,
+        "ci_high_pct": 4.5001
       },
       {
         "id": "conversion",
-        "ci_low_usd": -11346.9909,
-        "ci_high_usd": 3331.2374,
-        "ci_low_pct": -14.9313,
-        "ci_high_pct": 4.862
+        "ci_low_usd": -10245.39,
+        "ci_high_usd": 3253.53,
+        "ci_low_pct": -15.6345,
+        "ci_high_pct": 5.5473
       },
       {
         "id": "aov",
-        "ci_low_usd": -9150.6689,
-        "ci_high_usd": 6091.094,
-        "ci_low_pct": -12.2264,
-        "ci_high_pct": 9.0686
+        "ci_low_usd": -4957.59,
+        "ci_high_usd": 2756.08,
+        "ci_low_pct": -7.8973,
+        "ci_high_pct": 4.6796
       }
     ]
   },

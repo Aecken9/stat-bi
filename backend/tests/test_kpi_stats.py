@@ -61,6 +61,19 @@ def test_a_flow_without_a_base_is_insufficient(previous, enough, why):
     assert why in verdict.method
 
 
+def test_a_flow_whose_base_is_not_clearly_above_zero_is_insufficient():
+    # A mean of 1 with a standard deviation of 10 over 31 days: the base's own 95% interval
+    # (about ±3.7) includes zero, so the ratio's interval is unbounded.
+    rng = np.random.default_rng(20261203)
+    previous = rng.normal(0, 10, 31)
+    previous += 1 - previous.mean()
+    change = flow_verdict(previous, np.full(30, 3.0), OCT, NOV, 5.0)
+    verdict = s.Verdict.model_validate(change.verdict)
+    assert verdict.state == "insufficient_data" and verdict.estimate is None
+    assert "too close to zero" in verdict.method
+    assert change.per_day_previous == pytest.approx(1.0)
+
+
 def clusters(customers: list[int | None], sessions: list[int], orders: list[int]) -> pd.DataFrame:
     return pd.DataFrame(
         {
@@ -110,6 +123,26 @@ def test_clustered_conversion_widens_the_interval():
     width = change.verdict["ci_high"] - change.verdict["ci_low"]
     assert width > 2 * (plain.verdict["ci_high"] - plain.verdict["ci_low"])
     assert change.verdict["estimate"] == pytest.approx(plain.verdict["estimate"])
+
+
+def test_a_design_effect_below_one_is_floored():
+    # The same 400 customers in both months, one session each month, and the same buyers:
+    # p_b - p_a varies far less than two independent binomials, so the raw deff is near 0.
+    customers = list(range(400))
+    orders_a = [1] * 40 + [0] * 360
+    orders_b = [1] * 40 + [1] * 10 + [0] * 350
+    change = conversion_verdict(
+        clusters(customers, [1] * 400, orders_a), clusters(customers, [1] * 400, orders_b), 0.5
+    )
+    assert change.design_effect < 0.2  # reported raw; the counts use the floor
+    assert "(floored at 1)" in change.verdict["method"]
+    assert "effective sessions 400 vs 400" in change.verdict["method"]
+    # At deff = 1 the interval is plain Newcombe on the raw counts.
+    (la, ua), (lb, ub) = wilson(40, 400), wilson(50, 400)
+    low = 0.025 - math.hypot(0.125 - lb, ua - 0.10)
+    high = 0.025 + math.hypot(ub - 0.125, 0.10 - la)
+    verdict = change.verdict
+    assert (verdict["ci_low"], verdict["ci_high"]) == pytest.approx((100 * low, 100 * high))
 
 
 def test_conversion_with_few_sessions_is_insufficient():
