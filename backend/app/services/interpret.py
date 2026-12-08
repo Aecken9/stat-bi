@@ -4,7 +4,7 @@ import math
 from collections.abc import Iterable, Mapping
 from typing import Literal
 
-from app.schemas import Assumption, ExecutiveSummary, Interpretation, StatDetails
+from app.schemas import Assumption, EvidenceLevel, ExecutiveSummary, Interpretation, StatDetails
 
 
 def assumption(name: str, passed: bool, note: str) -> Assumption:
@@ -69,6 +69,7 @@ def build_interpretation(
     statistics: Mapping[str, float | None],
     assumptions: Iterable[Assumption] = (),
     notes: str = "",
+    evidence_level: EvidenceLevel | None = None,
 ) -> Interpretation:
     """Assemble an `Interpretation`.
 
@@ -79,9 +80,13 @@ def build_interpretation(
         for name, value in statistics.items()
         if value is not None and math.isfinite(value)
     }
+    extra: dict[str, EvidenceLevel] = {}
+    if evidence_level is not None:
+        extra["evidence_level"] = evidence_level
     return Interpretation(
         executive=ExecutiveSummary(headline=headline, takeaway=takeaway, action=action),
         details=StatDetails(
             test=test, statistics=finite, assumptions=list(assumptions), notes=notes
         ),
+        **extra,
     )
