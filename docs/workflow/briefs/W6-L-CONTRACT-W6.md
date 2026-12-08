@@ -19,18 +19,23 @@ TypeScript type, and draft lane brief so the five W6b feature lanes (`L-VIZ`, `L
    Widened `StatLabModule` (`+ "event_impact"`), `VerdictBasis` (`+ "rank"`, closing the W5b L-LAB-TESTS carry-over),
    `ErrorCode` (`+ "sql_forbidden"`, `"sql_syntax_error"`, `"sql_timeout"`), and added optional `line`/`column` on
    `ErrorDetail`.
-3. `backend/app/services/sql_guard.py`: pure-function SQL security validator using DuckDB's `extract_statements` parser
-   plus a comment-/literal-aware tokenizer enforcing single-statement read-only allow-list (`SELECT`, `WITH`, `DESCRIBE`,
-   `SHOW`, `EXPLAIN <SELECT>`, `PRAGMA table_info(...)` only), forbidden functions/extensions, and replacement-scan
-   blocking.
-4. Stub routers registered in `backend/app/main.py`: `routers/channel_economics.py`, `routers/insights.py`,
+3. `backend/app/db/database.py` & `backend/app/services/sql_guard.py`: hardened every read-only DuckDB connection
+   (`READ_ONLY_CONFIG`: `enable_external_access=False`, `autoload_known_extensions=False`,
+   `autoinstall_known_extensions=False`, `memory_limit="1GB"`, `threads=2`, `max_temp_directory_size="128MB"`,
+   `lock_configuration=True`) as primary control, plus AST-walking `validate_sql()` (`json_serialize_sql()` +
+   `extract_statements`, table-function allow-list, catalog allow-list / quoted-ident scan rejection, no `PRAGMA`,
+   `count_placeholders()`).
+4. `backend/app/services/comparison.py`: shared pure-function `resolve_comparison_window()` (`mom`/`qoq`/`custom`) used
+   by all period-comparing W6 endpoints.
+5. Stub routers registered in `backend/app/main.py`: `routers/channel_economics.py`, `routers/insights.py`,
    `routers/event_impact.py`, `routers/sql_workbench.py` (with `SqlGuardError` handler in `main.py`).
-5. 9 main mock fixtures in `frontend/src/mocks/` grounded in seeded NovaCart numbers (`SEED = 20261203`), plus
+6. 9 main mock fixtures in `frontend/src/mocks/` grounded in seeded NovaCart numbers (`SEED = 20261203`), plus
    `frontend/src/api/types.ts` regenerated via `openapi-typescript` against the live API on port 8017.
-6. `backend/tests/test_schemas.py`: round-trip, stub-route, OpenAPI, optional-default, numerical invariant, and
-   comprehensive SQL guard allow/reject tests.
-7. Draft W6 briefs (`W6-COMMON.md`, `W6-L-VIZ.md`, `W6-L-INSIGHTS.md`, `W6-L-DID.md`, `W6-L-SQL-API.md`,
-   `W6-L-SQL-UI.md`, `W6-L-CONTRACT-W6.md`) and W6a/W6b updates in `docs/workflow/BOARD.md`.
+7. `backend/tests/test_schemas.py`: round-trip, stub-route, OpenAPI, optional-default, numerical invariant, hardened
+   connection, comparison resolver, and comprehensive SQL guard allow/reject tests.
+8. Finalized W6 briefs (`W6-COMMON.md`, `W6-L-VIZ.md`, `W6-L-INSIGHTS.md`, `W6-L-DID.md`, `W6-L-SQL-API.md`,
+   `W6-L-SQL-UI.md`, `W6-L-CONTRACT-W6.md`, with orchestrator decisions) and W6a/W6b updates + CCR #18 in
+   `docs/workflow/BOARD.md`.
 
 ## Out of scope
 Implementing live W6 statistical engines, live SQL execution/streaming, or frontend W6 components; installing CodeMirror

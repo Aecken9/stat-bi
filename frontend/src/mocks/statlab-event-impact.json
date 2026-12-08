@@ -9,7 +9,7 @@
   "se": 3.03,
   "ci_low": 165.17,
   "ci_high": 178.09,
-  "p_value": 0.0,
+  "p_value": 6.5636e-19,
   "unit": "ms",
   "cluster_unit": "week",
   "n_clusters": 16,
@@ -23,17 +23,20 @@
     "relative_pct": 20.97,
     "unit": "ms",
     "threshold": 25.0,
-    "p_value": 0.0,
+    "p_value": 6.5636e-19,
     "tost_p": 1.0,
-    "method": "Difference-in-differences with week-clustered SEs (16 weekly clusters, df = 15)",
+    "method": "Weekly treated-minus-control gap DiD across 16 relative-week bins (df = 15); lead/lag SE from pooled gap residual SD",
     "basis": "mean"
   },
   "pre_trend": {
-    "joint_p_value": 0.614,
+    "joint_p_value": 0.9905,
     "passed": true,
     "lead_periods": 7,
     "max_abs_lead": 9.17,
-    "note": "Pre-event weekly differences between mobile and desktop show no detectable trend (joint F-test p = 0.614)."
+    "slope": 0.012,
+    "slope_se": 0.935,
+    "test": "slope_t",
+    "note": "Pre-event weekly gap slope is +0.01 ms/week (SE 0.94, t-test df = 6, p = 0.991): no detectable pre-trend."
   },
   "group_means": {
     "treated_pre": 818.42,
@@ -52,63 +55,63 @@
       "rel_period": -8,
       "period_start": "2026-06-17",
       "estimate": 6.66,
-      "ci_low": -6.89,
-      "ci_high": 20.22,
-      "p_value": 0.3114,
+      "ci_low": -11.72,
+      "ci_high": 25.05,
+      "p_value": 0.4499,
       "is_reference": false
     },
     {
       "rel_period": -7,
       "period_start": "2026-06-24",
       "estimate": -4.59,
-      "ci_low": -18.14,
-      "ci_high": 8.97,
-      "p_value": 0.4817,
+      "ci_low": -22.97,
+      "ci_high": 13.8,
+      "p_value": 0.6009,
       "is_reference": false
     },
     {
       "rel_period": -6,
       "period_start": "2026-07-01",
       "estimate": -1.98,
-      "ci_low": -15.54,
-      "ci_high": 11.57,
-      "p_value": 0.7594,
+      "ci_low": -20.37,
+      "ci_high": 16.4,
+      "p_value": 0.8203,
       "is_reference": false
     },
     {
       "rel_period": -5,
       "period_start": "2026-07-08",
       "estimate": 2.33,
-      "ci_low": -11.23,
-      "ci_high": 15.88,
-      "p_value": 0.7195,
+      "ci_low": -16.06,
+      "ci_high": 20.71,
+      "p_value": 0.79,
       "is_reference": false
     },
     {
       "rel_period": -4,
       "period_start": "2026-07-15",
       "estimate": -1.76,
-      "ci_low": -15.32,
-      "ci_high": 11.8,
-      "p_value": 0.7858,
+      "ci_low": -20.14,
+      "ci_high": 16.63,
+      "p_value": 0.8403,
       "is_reference": false
     },
     {
       "rel_period": -3,
       "period_start": "2026-07-22",
       "estimate": -7.68,
-      "ci_low": -21.24,
-      "ci_high": 5.87,
-      "p_value": 0.2458,
+      "ci_low": -26.07,
+      "ci_high": 10.7,
+      "p_value": 0.3853,
       "is_reference": false
     },
     {
       "rel_period": -2,
       "period_start": "2026-07-29",
       "estimate": 9.17,
-      "ci_low": -4.39,
-      "ci_high": 22.73,
-      "p_value": 0.1699,
+      "ci_low": -9.22,
+      "ci_high": 27.55,
+      "p_value": 0.3028,
       "is_reference": false
     },
     {
@@ -124,72 +127,72 @@
       "rel_period": 0,
       "period_start": "2026-08-12",
       "estimate": 164.03,
-      "ci_low": 150.47,
-      "ci_high": 177.58,
-      "p_value": 0.0,
+      "ci_low": 145.64,
+      "ci_high": 182.41,
+      "p_value": 1.9566e-11,
       "is_reference": false
     },
     {
       "rel_period": 1,
       "period_start": "2026-08-19",
       "estimate": 185.31,
-      "ci_low": 171.75,
-      "ci_high": 198.86,
-      "p_value": 0.0,
+      "ci_low": 166.92,
+      "ci_high": 203.69,
+      "p_value": 3.7377e-12,
       "is_reference": false
     },
     {
       "rel_period": 2,
       "period_start": "2026-08-26",
       "estimate": 164.86,
-      "ci_low": 151.31,
-      "ci_high": 178.42,
-      "p_value": 0.0,
+      "ci_low": 146.48,
+      "ci_high": 183.25,
+      "p_value": 1.8264e-11,
       "is_reference": false
     },
     {
       "rel_period": 3,
       "period_start": "2026-09-02",
       "estimate": 171.44,
-      "ci_low": 157.89,
-      "ci_high": 185.0,
-      "p_value": 0.0,
+      "ci_low": 153.06,
+      "ci_high": 189.83,
+      "p_value": 1.0753e-11,
       "is_reference": false
     },
     {
       "rel_period": 4,
       "period_start": "2026-09-09",
       "estimate": 173.24,
-      "ci_low": 159.69,
-      "ci_high": 186.8,
-      "p_value": 0.0,
+      "ci_low": 154.86,
+      "ci_high": 191.63,
+      "p_value": 9.3306e-12,
       "is_reference": false
     },
     {
       "rel_period": 5,
       "period_start": "2026-09-16",
       "estimate": 172.24,
-      "ci_low": 158.68,
-      "ci_high": 185.8,
-      "p_value": 0.0,
+      "ci_low": 153.85,
+      "ci_high": 190.63,
+      "p_value": 1.0096e-11,
       "is_reference": false
     },
     {
       "rel_period": 6,
       "period_start": "2026-09-23",
       "estimate": 172.55,
-      "ci_low": 158.99,
-      "ci_high": 186.1,
-      "p_value": 0.0,
+      "ci_low": 154.16,
+      "ci_high": 190.93,
+      "p_value": 9.8562e-12,
       "is_reference": false
     },
     {
       "rel_period": 7,
       "period_start": "2026-09-30",
       "estimate": 171.54,
-      "ci_low": 157.98,
-      "ci_high": 185.1,
-      "p_value": 0.0,
+      "ci_low": 153.15,
+      "ci_high": 189.93,
+      "p_value": 1.0669e-11,
       "is_reference": false
     }
   ],
@@ -327,29 +330,37 @@
   "interpretation": {
     "executive": {
       "headline": "Mobile checkout latency jumped +171.6 ms relative to desktop after Aug 12, 2026",
-      "takeaway": "Using desktop as the concurrent control, mobile checkout latency rose by +171.6 ms (+21.0%, 95% CI [+165.2, +178.1] ms; full-year intervention step +168.85 ms). Pre-event trends were parallel (joint p = 0.614).",
+      "takeaway": "Using desktop as the concurrent control across 16 relative-week bins, mobile checkout latency rose by +171.63 ms (+21.0%, 95% CI [+165.17, +178.09] ms, p < 0.001; full-year intervention step +168.85 ms). Pre-event trends were parallel (slope +0.01 ms/week, p = 0.991).",
       "action": "Audit the Aug 12 mobile checkout release and run the same event window on conversion rate to check revenue at stake."
     },
     "details": {
-      "test": "Two-way fixed-effects DiD with week-clustered SEs",
+      "test": "Weekly treated-minus-control gap DiD (relative-week clusters)",
       "statistics": {
         "att_ms": 171.63,
         "se_ms": 3.03,
         "t_stat": 56.632,
-        "p_value": 0.0,
-        "pre_trend_joint_p": 0.614,
+        "p_value": 6.5636e-19,
+        "pre_trend_slope_ms_per_wk": 0.012,
+        "pre_trend_p": 0.9905,
+        "gap_resid_sd_ms": 6.061,
+        "gap_lag1_autocorr": -0.57,
         "n_clusters": 16.0
       },
       "assumptions": [
         {
           "name": "Parallel pre-trends",
           "passed": true,
-          "note": "7 weekly leads show no significant pre-event divergence (joint p = 0.614)."
+          "note": "Linear slope across 8 pre-event relative weeks is +0.01 ms/wk (p = 0.991)."
         },
         {
-          "name": "Enough clusters for clustered SEs",
+          "name": "Enough clusters for relative-week inference",
           "passed": true,
-          "note": "16 calendar weeks in the 8-week pre / 8-week post window (minimum 12)."
+          "note": "16 relative-week bins (floor((date - event_date)/7)) in the 8-week pre / 8-week post window (minimum 12)."
+        },
+        {
+          "name": "No serial correlation across relative weeks",
+          "passed": false,
+          "note": "Lag-1 autocorrelation of weekly gap residuals is -0.57 (exceeds ±0.40; negative lag-1 correlation is conservative for the weekly gap SE)."
         },
         {
           "name": "No concurrent control shock",
@@ -357,13 +368,13 @@
           "note": "Desktop latency moved -1.20 ms across the same boundary."
         }
       ],
-      "notes": "Quasi-experimental design: estimates the differential shift in mobile relative to desktop assuming no unobserved mobile-only shock on Aug 12."
+      "notes": "Quasi-experimental design: estimates the differential shift in mobile relative to desktop using weekly treated-minus-control gaps, assuming no unobserved mobile-only shock on Aug 12 and weak week-to-week residual serial correlation."
     },
     "evidence_level": "quasi_experimental"
   },
   "sql": [
     {
-      "label": "Mobile vs desktop latency around Aug 12",
+      "label": "Mobile vs desktop latency around Aug 12 (device filter dropped for control arm)",
       "sql": "SELECT date, device, sessions, avg_checkout_latency_ms FROM vw_mobile_latency_daily WHERE device IN (?, ?) AND date BETWEEN ? AND ? ORDER BY date, device",
       "params": [
         "mobile",

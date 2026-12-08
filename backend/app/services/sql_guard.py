@@ -1,8 +1,17 @@
 """Pure SQL security validator for the read-only SQL Workbench (API.md Wave 6 pin 4b).
 
-Uses DuckDB's own statement parser (`extract_statements`) plus a comment- and literal-aware
-SQL tokenizer so multi-statement batches, DDL/DML/session commands, external file/HTTP
-scanners, system/secret functions, and replacement scans are rejected before execution.
+Second defense-in-depth layer (behind the hardened read-only DuckDB connection in
+`app.db.database.READ_ONLY_CONFIG`). Uses DuckDB's own statement parser (`extract_statements`)
+and AST serializer (`json_serialize_sql`) to enforce:
+- Single statement only (multi-statement batches rejected).
+- Statement allow-list: `SELECT`, `WITH ... SELECT`, `DESCRIBE` (`DESC`), `SHOW` (`SHOW TABLES`
+  or `SHOW <table>`), and `EXPLAIN` / `EXPLAIN ANALYZE` of an allowed read-only query.
+  No `PRAGMA` statements are allowed (`DESCRIBE` and `pragma_table_info()` cover metadata).
+- Table-function allow-list (`range`, `generate_series`, `unnest`, `pragma_table_info`): every
+  other table function (file/HTTP/extension/catalog/system scanners) is rejected by default.
+- Base-table validation: rejects string-literal and quoted-identifier replacement scans (and
+  enforces membership in `allowed_tables` when the active dataset catalog is supplied).
+- Scalar function denylist blocking environment/config/secret/file/HTTP probing.
 
 No FastAPI imports: raises `SqlGuardError` with a contract error code (`sql_forbidden` or
 `sql_syntax_error`) and optional 1-based `line` / `column`.
@@ -10,45 +19,85 @@ No FastAPI imports: raises `SqlGuardError` with a contract error code (`sql_forb
 
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 import duckdb
 
 SqlGuardCode = Literal["sql_forbidden", "sql_syntax_error"]
 
-# Unconditionally forbidden function/extension identifiers anywhere outside string literals.
-ALWAYS_FORBIDDEN_IDENTIFIERS: frozenset[str] = frozenset(
+ALLOWED_SELECT_LEADERS: frozenset[str] = frozenset({"select", "with", "describe", "desc", "show"})
+
+# Strict allow-list for TABLE_FUNCTION AST nodes. Every external file/HTTP/extension/catalog
+# table function (read_csv*, read_parquet*, parquet_*, read_json*, read_ndjson*, read_text,
+# read_blob, read_xlsx, sniff_csv, glob, query, query_table, iceberg_*, delta_*, postgres_*,
+# mysql_*, sqlite_*, st_read, load_aws_credentials, sql_auto_complete, duckdb_*, pragma_*, etc.)
+# is rejected automatically by not appearing here.
+ALLOWED_TABLE_FUNCTIONS: frozenset[str] = frozenset(
+    {
+        "generate_series",
+        "pragma_table_info",
+        "range",
+        "unnest",
+    }
+)
+
+# Forbidden scalar / expression functions (checked on every FUNCTION AST node).
+FORBIDDEN_SCALAR_FUNCTIONS: frozenset[str] = frozenset(
     {
         "copy_database",
+        "current_setting",
         "delta_scan",
         "duckdb_databases",
+        "duckdb_dependencies",
         "duckdb_extensions",
+        "duckdb_functions",
         "duckdb_logs",
+        "duckdb_memory",
+        "duckdb_secret_types",
         "duckdb_secrets",
         "duckdb_settings",
+        "duckdb_tables",
         "duckdb_temporary_files",
+        "duckdb_views",
+        "getenv",
+        "glob",
         "http_get",
         "http_post",
         "httpfs",
+        "iceberg_metadata",
         "iceberg_scan",
+        "load_aws_credentials",
+        "mysql_query",
         "mysql_scan",
+        "parquet_bloom_probe",
         "parquet_file_metadata",
+        "parquet_kv_metadata",
         "parquet_metadata",
         "parquet_scan",
         "parquet_schema",
         "postgres_attach",
+        "postgres_query",
         "postgres_scan",
         "pragma_database_list",
+        "pragma_database_size",
+        "pragma_metadata_info",
+        "pragma_platform",
         "pragma_storage_info",
+        "pragma_user_agent",
         "pragma_version",
+        "query",
+        "query_table",
         "read_blob",
         "read_csv",
         "read_csv_auto",
         "read_json",
         "read_json_auto",
         "read_json_objects",
+        "read_json_objects_auto",
         "read_ndjson",
         "read_ndjson_auto",
         "read_ndjson_objects",
@@ -56,50 +105,25 @@ ALWAYS_FORBIDDEN_IDENTIFIERS: frozenset[str] = frozenset(
         "read_text",
         "read_xlsx",
         "sniff_csv",
+        "sql_auto_complete",
         "sqlite_attach",
+        "sqlite_query",
         "sqlite_scan",
+        "st_read",
         "which_secret",
     }
 )
 
-# Forbidden only when invoked as a function `name(...)` so benign column names (e.g. `query`) pass.
-FORBIDDEN_CALL_FUNCTIONS: frozenset[str] = frozenset(
-    {
-        "current_setting",
-        "getenv",
-        "glob",
-        "query",
-        "query_table",
-    }
-)
-
-FORBIDDEN_FUNCTIONS: frozenset[str] = ALWAYS_FORBIDDEN_IDENTIFIERS | FORBIDDEN_CALL_FUNCTIONS
-ALLOWED_PRAGMAS: frozenset[str] = frozenset({"table_info"})
-ALLOWED_SELECT_LEADERS: frozenset[str] = frozenset({"select", "with", "describe", "desc", "show"})
+ALLOWED_SCHEMAS: frozenset[str] = frozenset({"", "main"})
 _SAFE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
-
-_CLAUSE_ENDS_FROM: frozenset[str] = frozenset(
-    {
-        "where",
-        "group",
-        "having",
-        "order",
-        "limit",
-        "offset",
-        "union",
-        "intersect",
-        "except",
-        "qualify",
-        "window",
-        "fetch",
-        "for",
-        "values",
-        "select",
-    }
-)
-
 _LINE_RE = re.compile(r"LINE\s+(\d+)\s*:", re.IGNORECASE)
 _DOLLAR_TAG_RE = re.compile(r"\$[A-Za-z_0-9]*\$")
+
+_PARSER_CONFIG: dict[str, Any] = {
+    "enable_external_access": False,
+    "autoload_known_extensions": False,
+    "autoinstall_known_extensions": False,
+}
 
 
 @dataclass(frozen=True)
@@ -157,6 +181,25 @@ def tokenize_sql(sql: str) -> list[SqlToken]:
                 else:
                     i += 1
             continue
+        # Prefixed string literals: E'...', e'...', U&'...', B'...', X'...'
+        if (ch in ("E", "e", "B", "b", "X", "x") and i + 1 < n and sql[i + 1] == "'") or (
+            ch in ("U", "u") and i + 2 < n and sql[i + 1] == "&" and sql[i + 2] == "'"
+        ):
+            start = i
+            i += 3 if ch in ("U", "u") else 2
+            while i < n:
+                if sql[i] == "\\":
+                    i += 2
+                    continue
+                if sql[i] == "'":
+                    if i + 1 < n and sql[i + 1] == "'":
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            tokens.append(SqlToken("string", sql[start:i], start, i))
+            continue
         # Single-quoted string literal (handles '' escapes)
         if ch == "'":
             start = i
@@ -206,10 +249,14 @@ def tokenize_sql(sql: str) -> list[SqlToken]:
                 i += 1
             tokens.append(SqlToken("word", sql[start:i], start, i))
             continue
-        # Single-character punctuation / operator symbol
         tokens.append(SqlToken("symbol", ch, i, i + 1))
         i += 1
     return tokens
+
+
+def count_placeholders(sql: str) -> int:
+    """Count `?` parameter placeholders outside string literals and SQL comments."""
+    return sum(1 for tok in tokenize_sql(sql) if tok.kind == "symbol" and tok.value == "?")
 
 
 def _parse_error_position(err_text: str) -> tuple[int | None, int | None]:
@@ -226,61 +273,12 @@ def _parse_error_position(err_text: str) -> tuple[int | None, int | None]:
             caret_line = lines[idx + 1]
             caret_pos = caret_line.find("^")
             if caret_pos >= 0:
-                # Subtract the "LINE <n>: " prefix width so column is 1-based within the SQL line.
                 prefix_end = m.end()
                 if prefix_end < len(text) and text[prefix_end] == " ":
                     prefix_end += 1
                 col = max(1, caret_pos - prefix_end + 1)
             break
     return line, col
-
-
-def _validate_pragma_tokens(tokens: list[SqlToken]) -> None:
-    """Allow strictly `PRAGMA table_info(<single table/view identifier or literal>)`."""
-    trimmed = [t for t in tokens if not (t.kind == "symbol" and t.value == ";")]
-    if (
-        len(trimmed) < 5
-        or trimmed[0].kind != "word"
-        or trimmed[0].value.lower() != "pragma"
-        or trimmed[1].kind not in ("word", "quoted_ident")
-        or trimmed[1].value.lower() not in ALLOWED_PRAGMAS
-        or trimmed[2] != SqlToken("symbol", "(", trimmed[2].start, trimmed[2].end)
-        or trimmed[-1] != SqlToken("symbol", ")", trimmed[-1].start, trimmed[-1].end)
-    ):
-        raise SqlGuardError(
-            "sql_forbidden",
-            "Only PRAGMA table_info(<table>) is allowed; all other PRAGMA commands are rejected.",
-        )
-    inner = trimmed[3:-1]
-    # Allow single safe table/view identifier, schema.table, or string literal naming one.
-    if len(inner) == 1 and inner[0].kind in ("word", "quoted_ident"):
-        if not _SAFE_IDENT_RE.fullmatch(inner[0].value):
-            raise SqlGuardError(
-                "sql_forbidden",
-                "PRAGMA table_info accepts only a plain table or view identifier.",
-            )
-    elif len(inner) == 1 and inner[0].kind == "string":
-        unquoted = inner[0].value[1:-1] if inner[0].value.startswith("'") else ""
-        if not _SAFE_IDENT_RE.fullmatch(unquoted):
-            raise SqlGuardError(
-                "sql_forbidden",
-                "PRAGMA table_info accepts only a plain table or view identifier.",
-            )
-    elif (
-        len(inner) == 3
-        and inner[0].kind in ("word", "quoted_ident")
-        and inner[1].kind == "symbol"
-        and inner[1].value == "."
-        and inner[2].kind in ("word", "quoted_ident")
-        and _SAFE_IDENT_RE.fullmatch(inner[0].value)
-        and _SAFE_IDENT_RE.fullmatch(inner[2].value)
-    ):
-        pass
-    else:
-        raise SqlGuardError(
-            "sql_forbidden",
-            "PRAGMA table_info accepts only a single table or view name.",
-        )
 
 
 def _strip_explain_prefix(sql: str, tokens: list[SqlToken]) -> str:
@@ -300,72 +298,11 @@ def _strip_explain_prefix(sql: str, tokens: list[SqlToken]) -> str:
     if idx < len(tokens) and tokens[idx].kind == "word" and tokens[idx].value.lower() == "analyze":
         idx += 1
     if idx >= len(tokens):
-        raise SqlGuardError("sql_syntax_error", "EXPLAIN requires a SELECT statement.")
+        raise SqlGuardError("sql_syntax_error", "EXPLAIN requires a read-only SELECT statement.")
     return sql[tokens[idx].start :]
 
 
-def _check_forbidden_constructs(tokens: list[SqlToken]) -> None:
-    """Reject forbidden functions/extensions and DuckDB file/HTTP replacement scans."""
-    in_from_clause = False
-    paren_depth = 0
-    from_depth: int | None = None
-
-    for i, tok in enumerate(tokens):
-        next_tok = tokens[i + 1] if i + 1 < len(tokens) else None
-        is_call = next_tok is not None and next_tok.kind == "symbol" and next_tok.value == "("
-
-        if tok.kind in ("word", "quoted_ident"):
-            low = tok.value.lower()
-            if low in ALWAYS_FORBIDDEN_IDENTIFIERS:
-                raise SqlGuardError(
-                    "sql_forbidden",
-                    f"External or system function '{tok.value}' is not permitted.",
-                )
-            if low in FORBIDDEN_CALL_FUNCTIONS and is_call:
-                raise SqlGuardError(
-                    "sql_forbidden",
-                    f"Function '{tok.value}()' is not permitted in the read-only SQL Workbench.",
-                )
-
-            if tok.kind == "word":
-                if low in ("from", "join", "describe", "desc", "show"):
-                    if next_tok is not None and next_tok.kind == "string":
-                        raise SqlGuardError(
-                            "sql_forbidden",
-                            "Direct file or URL scans in FROM/JOIN/DESCRIBE/SHOW are forbidden.",
-                        )
-                    if low == "from":
-                        in_from_clause = True
-                        from_depth = paren_depth
-                elif in_from_clause and paren_depth == from_depth and low in _CLAUSE_ENDS_FROM:
-                    in_from_clause = False
-                    from_depth = None
-        elif tok.kind == "symbol":
-            if tok.value == "(":
-                paren_depth += 1
-            elif tok.value == ")":
-                if in_from_clause and from_depth is not None and paren_depth == from_depth:
-                    in_from_clause = False
-                    from_depth = None
-                paren_depth = max(0, paren_depth - 1)
-            elif (
-                tok.value == ","
-                and in_from_clause
-                and paren_depth == from_depth
-                and next_tok is not None
-                and next_tok.kind == "string"
-            ):
-                raise SqlGuardError(
-                    "sql_forbidden",
-                    "Direct file or URL scans in FROM clauses are not permitted.",
-                )
-
-
-def _extract_statements(sql: str) -> list[duckdb.Statement]:
-    con = duckdb.connect(
-        ":memory:",
-        config={"enable_external_access": False, "allow_unsigned_extensions": False},
-    )
+def _extract_statements(con: duckdb.DuckDBPyConnection, sql: str) -> list[duckdb.Statement]:
     try:
         return list(con.extract_statements(sql))
     except duckdb.Error as exc:
@@ -373,19 +310,267 @@ def _extract_statements(sql: str) -> list[duckdb.Statement]:
         line, column = _parse_error_position(err_text)
         first_line = err_text.splitlines()[0] if err_text else "Invalid SQL syntax."
         raise SqlGuardError("sql_syntax_error", first_line, line=line, column=column) from exc
-    finally:
-        con.close()
+    except ValueError as exc:
+        # DuckDB raises ValueError for unmapped statement types (e.g. `UPDATE EXTENSIONS`).
+        raise SqlGuardError(
+            "sql_forbidden",
+            "Unsupported statement type is not permitted in the read-only SQL Workbench.",
+        ) from exc
 
 
-def validate_sql(sql: str, *, _allow_explain: bool = True) -> str:
+def _statement_type(stmt: duckdb.Statement) -> duckdb.StatementType:
+    try:
+        return stmt.type
+    except ValueError as exc:
+        raise SqlGuardError(
+            "sql_forbidden",
+            "Unsupported statement type is not permitted in the read-only SQL Workbench.",
+        ) from exc
+
+
+def _serialize_ast(con: duckdb.DuckDBPyConnection, sql: str) -> dict[str, Any]:
+    raw = con.execute("SELECT json_serialize_sql(?)", [sql]).fetchone()
+    if raw is None or not raw[0]:
+        raise SqlGuardError("sql_forbidden", "Could not inspect SQL AST.")
+    parsed: dict[str, Any] = json.loads(raw[0])
+    if parsed.get("error"):
+        msg = str(parsed.get("error_message") or "Query form is not permitted.")
+        raise SqlGuardError("sql_forbidden", msg)
+    return parsed
+
+
+def _span_starts_quoted_or_literal(sql: str, loc: Any, length: Any) -> bool:
+    if not isinstance(loc, int) or not isinstance(length, int) or loc < 0 or loc >= len(sql):
+        return False
+    snippet = sql[loc : loc + max(length, 1)].lstrip()
+    if not snippet:
+        return False
+    ch = snippet[0]
+    if ch in ("'", '"', "$"):
+        return True
+    if len(snippet) >= 2 and ch in ("E", "e", "B", "b", "X", "x") and snippet[1] == "'":
+        return True
+    if len(snippet) >= 3 and ch in ("U", "u") and snippet[1:3] == "&'":
+        return True
+    return False
+
+
+def _validate_base_table(
+    node: dict[str, Any],
+    *,
+    sql: str,
+    cte_names: frozenset[str],
+    allowed_tables: frozenset[str] | None,
+) -> None:
+    catalog = str(node.get("catalog_name") or "")
+    schema = str(node.get("schema_name") or "")
+    table = str(node.get("table_name") or "")
+    low_table = table.lower()
+
+    if catalog:
+        raise SqlGuardError(
+            "sql_forbidden",
+            f"Cross-catalog reference '{catalog}' is not permitted.",
+        )
+    if schema.lower() not in ALLOWED_SCHEMAS:
+        raise SqlGuardError(
+            "sql_forbidden",
+            f"Schema '{schema}' is not permitted in the read-only SQL Workbench.",
+        )
+    if not schema and low_table in cte_names:
+        return
+
+    # Always reject string-literal replacement scans (e.g. 'secret.csv', $$x.csv$$, E'x.csv').
+    loc = node.get("query_location")
+    length = node.get("query_location_length")
+    if allowed_tables is not None:
+        if low_table not in allowed_tables:
+            raise SqlGuardError(
+                "sql_forbidden",
+                f"Table or view '{table}' is not in the active dataset catalog.",
+            )
+        if _span_starts_quoted_or_literal(sql, loc, length) and sql[loc : loc + 1] != '"':
+            raise SqlGuardError(
+                "sql_forbidden",
+                "String literals are not permitted in table position.",
+            )
+        return
+
+    # Offline validation (no catalog): reject any non-identifier name or quoted/literal table ref
+    # (catches quoted-identifier replacement scans such as `FROM "secret.csv"` and `FROM "C:/x"`).
+    if not _SAFE_IDENT_RE.fullmatch(table) or _span_starts_quoted_or_literal(sql, loc, length):
+        raise SqlGuardError(
+            "sql_forbidden",
+            f"File or quoted-identifier scan '{table}' is not permitted in table position.",
+        )
+
+
+def _validate_table_function(
+    node: dict[str, Any],
+    *,
+    sql: str,
+    cte_names: frozenset[str],
+    allowed_tables: frozenset[str] | None,
+) -> None:
+    fn = node.get("function")
+    if not isinstance(fn, dict):
+        raise SqlGuardError("sql_forbidden", "Malformed table function.")
+    fn_name = str(fn.get("function_name") or "").lower()
+    catalog = str(fn.get("catalog") or "")
+    schema = str(fn.get("schema") or "")
+    if catalog or schema.lower() not in ALLOWED_SCHEMAS:
+        raise SqlGuardError(
+            "sql_forbidden",
+            f"External table function '{fn_name}' is not permitted.",
+        )
+    if fn_name not in ALLOWED_TABLE_FUNCTIONS:
+        raise SqlGuardError(
+            "sql_forbidden",
+            f"Table function '{fn_name}()' is not permitted in the read-only SQL Workbench.",
+        )
+    if fn_name == "pragma_table_info":
+        args = fn.get("arguments") or []
+        if len(args) != 1:
+            raise SqlGuardError("sql_forbidden", "pragma_table_info expects one table name.")
+        expr = args[0].get("expression") if isinstance(args[0], dict) else None
+        lit = expr.get("literal") if isinstance(expr, dict) else None
+        text = str(lit.get("text") or "") if isinstance(lit, dict) else ""
+        if not _SAFE_IDENT_RE.fullmatch(text):
+            raise SqlGuardError(
+                "sql_forbidden",
+                "pragma_table_info accepts only a plain table or view identifier.",
+            )
+        if allowed_tables is not None and text.lower() not in allowed_tables:
+            raise SqlGuardError(
+                "sql_forbidden",
+                f"Table or view '{text}' is not in the active dataset catalog.",
+            )
+        return
+    # Walk arguments of allowed table functions (e.g. subqueries or scalar calls inside unnest).
+    for arg in fn.get("arguments") or []:
+        _walk_ast(arg, sql=sql, cte_names=cte_names, allowed_tables=allowed_tables)
+
+
+def _validate_show_ref(
+    node: dict[str, Any],
+    *,
+    sql: str,
+    cte_names: frozenset[str],
+    allowed_tables: frozenset[str] | None,
+) -> None:
+    show_type = str(node.get("show_type") or "")
+    if show_type == "DESCRIBE":
+        query = node.get("query")
+        if query is not None:
+            _walk_ast(query, sql=sql, cte_names=cte_names, allowed_tables=allowed_tables)
+        else:
+            tname = str(node.get("table_name") or "")
+            if not _SAFE_IDENT_RE.fullmatch(tname):
+                raise SqlGuardError(
+                    "sql_forbidden",
+                    f"DESCRIBE target '{tname}' is not permitted.",
+                )
+            if allowed_tables is not None and tname.lower() not in allowed_tables:
+                raise SqlGuardError(
+                    "sql_forbidden",
+                    f"Table or view '{tname}' is not in the active dataset catalog.",
+                )
+        return
+    if show_type == "SHOW_SPECIAL":
+        tname = str(node.get("table_name") or "")
+        # Allow strictly `SHOW TABLES`; reject `SHOW DATABASES` (leaks paths) & `SHOW ALL TABLES`.
+        if tname != '"tables"':
+            raise SqlGuardError(
+                "sql_forbidden",
+                "Only SHOW TABLES or SHOW <table> is permitted.",
+            )
+        return
+    raise SqlGuardError("sql_forbidden", f"SHOW form '{show_type}' is not permitted.")
+
+
+def _walk_ast(
+    node: Any,
+    *,
+    sql: str,
+    cte_names: frozenset[str],
+    allowed_tables: frozenset[str] | None,
+) -> None:
+    if isinstance(node, list):
+        for item in node:
+            _walk_ast(item, sql=sql, cte_names=cte_names, allowed_tables=allowed_tables)
+        return
+    if not isinstance(node, dict):
+        return
+
+    node_type = node.get("type")
+    node_class = node.get("class")
+
+    # Collect CTE names defined at this query node so they are recognized as non-base tables.
+    local_ctes = cte_names
+    cte_map = node.get("cte_map")
+    if isinstance(cte_map, dict) and isinstance(cte_map.get("map"), list):
+        new_names: set[str] = set(cte_names)
+        for entry in cte_map["map"]:
+            if isinstance(entry, dict) and isinstance(entry.get("key"), str):
+                # Walk CTE body with CTEs visible up to this point (plus self for RECURSIVE).
+                new_names.add(entry["key"].lower())
+                _walk_ast(
+                    entry.get("value"),
+                    sql=sql,
+                    cte_names=frozenset(new_names),
+                    allowed_tables=allowed_tables,
+                )
+        local_ctes = frozenset(new_names)
+
+    if node_type == "BASE_TABLE":
+        _validate_base_table(node, sql=sql, cte_names=local_ctes, allowed_tables=allowed_tables)
+        return
+
+    if node_type == "TABLE_FUNCTION":
+        _validate_table_function(node, sql=sql, cte_names=local_ctes, allowed_tables=allowed_tables)
+        return
+
+    if node_type == "SHOW_REF":
+        _validate_show_ref(node, sql=sql, cte_names=local_ctes, allowed_tables=allowed_tables)
+        return
+
+    if node_class == "FUNCTION" and node_type == "FUNCTION":
+        fn_name = str(node.get("function_name") or "").lower()
+        catalog = str(node.get("catalog") or "")
+        schema = str(node.get("schema") or "")
+        if catalog or schema.lower() not in ALLOWED_SCHEMAS:
+            raise SqlGuardError(
+                "sql_forbidden",
+                f"External function '{fn_name}()' is not permitted.",
+            )
+        if fn_name in FORBIDDEN_SCALAR_FUNCTIONS:
+            raise SqlGuardError(
+                "sql_forbidden",
+                f"Function '{fn_name}()' is not permitted in the read-only SQL Workbench.",
+            )
+
+    for key, value in node.items():
+        if key == "cte_map":
+            continue
+        _walk_ast(value, sql=sql, cte_names=local_ctes, allowed_tables=allowed_tables)
+
+
+def validate_sql(
+    sql: str,
+    *,
+    allowed_tables: Collection[str] | None = None,
+    _allow_explain: bool = True,
+) -> str:
     """Validate a read-only SQL Workbench query and return the stripped SQL string.
 
     Enforces API.md Wave 6 pin 4b:
     - Non-empty, single statement (via DuckDB's `extract_statements`).
-    - Statement allow-list: SELECT, WITH ... SELECT, DESCRIBE, SHOW, EXPLAIN <allowed SELECT>,
-      and PRAGMA table_info(<table>) only.
-    - Rejects all DDL/DML/session/extension statements, forbidden file/HTTP/system functions,
-      and string-literal replacement scans in FROM/JOIN clauses.
+    - Statement allow-list: `SELECT`, `WITH ... SELECT`, `DESCRIBE` (`DESC`), `SHOW` (`SHOW TABLES`
+      or `SHOW <table>`), and `EXPLAIN` / `EXPLAIN ANALYZE` of an allowed read-only query.
+      No `PRAGMA` statements are permitted.
+    - Walks `json_serialize_sql()` AST to enforce the table-function allow-list, reject
+      string-literal and quoted-identifier replacement scans (and enforce `allowed_tables`
+      catalog membership when supplied), and block forbidden scalar functions.
     """
     stripped = sql.strip()
     if not stripped:
@@ -395,42 +580,61 @@ def validate_sql(sql: str, *, _allow_explain: bool = True) -> str:
     if not tokens:
         raise SqlGuardError("sql_syntax_error", "SQL query contains no executable statement.")
 
-    statements = _extract_statements(stripped)
-    if len(statements) == 0:
-        raise SqlGuardError("sql_syntax_error", "SQL query contains no executable statement.")
-    if len(statements) > 1:
-        raise SqlGuardError(
-            "sql_forbidden",
-            "Only a single SQL statement is permitted per request.",
-        )
+    normalized_allowed = (
+        frozenset(name.lower() for name in allowed_tables) if allowed_tables is not None else None
+    )
 
-    stmt_type = statements[0].type
-    if stmt_type == duckdb.StatementType.SELECT:
+    con = duckdb.connect(":memory:", config=_PARSER_CONFIG)
+    try:
+        statements = _extract_statements(con, stripped)
+        if len(statements) == 0:
+            raise SqlGuardError("sql_syntax_error", "SQL query contains no executable statement.")
+        if len(statements) > 1:
+            raise SqlGuardError(
+                "sql_forbidden",
+                "Only a single SQL statement is permitted per request.",
+            )
+
+        stmt_type = _statement_type(statements[0])
+        if stmt_type == duckdb.StatementType.EXPLAIN:
+            if not _allow_explain:
+                raise SqlGuardError("sql_forbidden", "Nested EXPLAIN statements are not permitted.")
+            inner_sql = _strip_explain_prefix(stripped, tokens)
+            validate_sql(inner_sql, allowed_tables=normalized_allowed, _allow_explain=False)
+            return stripped
+
+        if stmt_type != duckdb.StatementType.SELECT:
+            raise SqlGuardError(
+                "sql_forbidden",
+                f"Statement type {stmt_type.name} is not permitted in the read-only SQL Workbench.",
+            )
+
         if tokens[0].kind != "word" or tokens[0].value.lower() not in ALLOWED_SELECT_LEADERS:
             raise SqlGuardError(
                 "sql_forbidden",
-                "Only SELECT, WITH, DESCRIBE, SHOW, EXPLAIN, and PRAGMA table_info statements "
-                "are permitted.",
+                "Only SELECT, WITH, DESCRIBE, SHOW, and EXPLAIN statements are permitted.",
             )
-    elif stmt_type == duckdb.StatementType.EXPLAIN:
-        if not _allow_explain:
-            raise SqlGuardError("sql_forbidden", "Nested EXPLAIN statements are not permitted.")
-        inner_sql = _strip_explain_prefix(stripped, tokens)
-        # Inner statement must itself be an allowed read-only SELECT (never EXPLAIN COPY/INSERT).
-        inner_stmts = _extract_statements(inner_sql)
-        if len(inner_stmts) != 1 or inner_stmts[0].type != duckdb.StatementType.SELECT:
-            raise SqlGuardError(
-                "sql_forbidden",
-                "EXPLAIN is only permitted on read-only SELECT, WITH, DESCRIBE, or SHOW queries.",
-            )
-        validate_sql(inner_sql, _allow_explain=False)
-    elif stmt_type == duckdb.StatementType.PRAGMA:
-        _validate_pragma_tokens(tokens)
-    else:
-        raise SqlGuardError(
-            "sql_forbidden",
-            f"Statement type {stmt_type.name} is not permitted in the read-only SQL Workbench.",
-        )
 
-    _check_forbidden_constructs(tokens)
-    return stripped
+        # Reject quoted-identifier or string-literal targets directly after DESCRIBE/DESC/SHOW
+        # (json_serialize_sql drops query_location on synthesized SHOW_REF -> BASE_TABLE nodes).
+        if (
+            tokens[0].value.lower() in ("describe", "desc", "show")
+            and len(tokens) >= 2
+            and tokens[1].kind in ("string", "quoted_ident")
+        ):
+            if normalized_allowed is None or tokens[1].kind == "string":
+                raise SqlGuardError(
+                    "sql_forbidden",
+                    "File or quoted-identifier scans after DESCRIBE/SHOW are not permitted.",
+                )
+
+        ast = _serialize_ast(con, stripped)
+        _walk_ast(
+            ast,
+            sql=stripped,
+            cte_names=frozenset(),
+            allowed_tables=normalized_allowed,
+        )
+        return stripped
+    finally:
+        con.close()

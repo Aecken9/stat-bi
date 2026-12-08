@@ -6,6 +6,7 @@ import re
 from datetime import date, timedelta
 from typing import Any
 
+import duckdb
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -13,8 +14,11 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from scipy import stats
 
 from app import schemas as s
+from app.db.database import get_conn, load_csv
 from app.main import MOCKS_DIR, app
-from app.services.sql_guard import SqlGuardError, validate_sql
+from app.services import InsufficientDataError
+from app.services.comparison import resolve_comparison_window
+from app.services.sql_guard import SqlGuardError, count_placeholders, validate_sql
 
 API_MD = MOCKS_DIR.parents[2] / "docs" / "contracts" / "API.md"
 
@@ -1128,12 +1132,38 @@ def test_w6_additive_fields_round_trip():
     assert parsed_opts.event_impact.default_preset is not None
     assert parsed_opts.event_impact.default_preset.module == "event_impact"
 
+    # CCR #18: clustered two-proportion t-variant is registered.
+    assert "two_proportion_t_clustered" in s.HypothesisTestName.__args__
+
+    # B4: SessionTestRecord supports multi-test scan metadata.
+    scan_rec = s.SessionTestRecord.model_validate(
+        {
+            "id": "scan-1",
+            "ran_at": "2026-12-08T17:00:00Z",
+            "source": "explore",
+            "label": "Explore scan",
+            "metric": "converted",
+            "p_value": 0.001,
+            "verdict_state": "clear_change",
+            "sql": [{"label": "scan", "sql": "SELECT 1", "params": []}],
+            "family_size": 18,
+            "scan_id": "explore-001",
+            "scan_p_values": [0.001, 0.25],
+        }
+    )
+    assert scan_rec.family_size == 18
+
+    # S6: ExploreRequest accepts comparison_mode / comparison_window.
+    exp_req = s.ExploreRequest.model_validate({"filters": FULL, "comparison_mode": "qoq"})
+    assert exp_req.comparison_mode == "qoq"
+
 
 def test_w6_channel_economics_fixture_arithmetic():
     payload = s.ChannelEconomicsResponse.model_validate(load("dashboard-channel-economics"))
     assert payload.level == "channel"
     assert payload.evidence_level == "descriptive"
     assert len(payload.rows) == 6
+    assert payload.overall.paid_only_ratios is True
     for row in payload.rows:
         assert row.margin_per_session == pytest.approx(row.net_margin / row.sessions, abs=0.01)
         if row.spend and row.spend > 0:
@@ -1149,6 +1179,13 @@ def test_w6_channel_economics_fixture_arithmetic():
     assert payload.overall.sessions == sum(r.sessions for r in payload.rows)
     assert payload.overall.orders == sum(r.orders for r in payload.rows)
     assert payload.overall.revenue == pytest.approx(sum(r.revenue for r in payload.rows), abs=0.05)
+    # S8: overall CPO and ROAS cover paid channels (spend > 0) only.
+    paid = [r for r in payload.rows if r.spend and r.spend > 0]
+    paid_spend = sum(r.spend for r in paid if r.spend is not None)
+    paid_orders = sum(r.orders for r in paid)
+    paid_revenue = sum(r.revenue for r in paid)
+    assert payload.overall.cost_per_order == pytest.approx(paid_spend / paid_orders, abs=0.01)
+    assert payload.overall.roas == pytest.approx(paid_revenue / paid_spend, abs=0.01)
 
 
 def test_w6_event_impact_fixture_matches_novacart_t6():
@@ -1162,21 +1199,34 @@ def test_w6_event_impact_fixture_matches_novacart_t6():
     assert payload.cluster_unit == "week"
     assert payload.interpretation.evidence_level == "quasi_experimental"
     assert payload.pre_trend.passed is True
+    assert payload.pre_trend.test == "slope_t"
+    assert payload.pre_trend.slope is not None and payload.pre_trend.slope_se is not None
     assert payload.pre_trend.joint_p_value is not None and payload.pre_trend.joint_p_value > 0.05
     expected_att = payload.group_means.treated_diff - payload.group_means.control_diff
     assert payload.att == pytest.approx(expected_att, abs=0.05)
-    assert 150.0 <= payload.att <= 190.0
-    assert payload.ci_low < payload.att < payload.ci_high
+    assert payload.ci_low == pytest.approx(165.17, abs=0.02)
+    assert payload.ci_high == pytest.approx(178.09, abs=0.02)
+    # N4: analytic p-value is never rounded to 0.0.
+    assert (
+        payload.p_value > 0.0
+        and payload.verdict.p_value is not None
+        and payload.verdict.p_value > 0.0
+    )
     assert payload.verdict.state == "clear_change"
     refs = [pt for pt in payload.event_study if pt.is_reference]
     assert len(refs) == 1 and refs[0].rel_period == -1 and refs[0].estimate == 0.0
     assert len(payload.event_study) == len(payload.parallel_trends) == 16
+    assumption_names = {a.name for a in payload.interpretation.details.assumptions}
+    assert "No serial correlation across relative weeks" in assumption_names
 
 
 def test_w6_insights_fixtures_follow_fdr_kitagawa_and_verdict_rules():
     explore = s.ExploreResponse.model_validate(load("insights-explore"))
     assert explore.fdr_method == "bh"
     assert explore.n_tests >= len(explore.findings)
+    # S7: exact BH-FDR count (Q3 wholesale AOV q=0.072 is not significant at 0.05).
+    assert explore.n_significant == 3
+    assert sum(1 for f in explore.findings if f.significant_after_fdr) == 3
     assert {f.family for f in explore.findings} == set(s.ExploreFamily.__args__)
     small_cells = [f for f in explore.findings if f.small_cell]
     assert small_cells and all(f.adjusted_estimate is not None for f in small_cells)
@@ -1193,9 +1243,12 @@ def test_w6_insights_fixtures_follow_fdr_kitagawa_and_verdict_rules():
         )
 
     brief = s.WhatChangedResponse.model_validate(load("insights-what-changed"))
+    assert brief.comparison_window == "Nov 2026 vs Oct 2026"
     assert [f.rank for f in brief.findings] == [1, 2, 3]
     for item in brief.findings:
         assert item.sql
+        # S6: every finding in the MoM brief strictly reflects the Oct/Nov 2026 window.
+        assert "Nov" in item.title and "Oct" in item.title
         PRESET_REQUESTS[item.investigate.module].model_validate(
             {"filters": item.investigate.filters.model_dump(mode="json"), **item.investigate.params}
         )
@@ -1251,11 +1304,14 @@ def test_w6_sql_schema_fixtures_put_views_first():
         "SHOW TABLES",
         "EXPLAIN SELECT * FROM vw_monthly_kpis",
         "EXPLAIN ANALYZE SELECT * FROM vw_monthly_kpis",
+        "EXPLAIN (FORMAT JSON) SELECT 1",
         "EXPLAIN WITH a AS (SELECT 1 AS x) SELECT * FROM a",
-        "PRAGMA table_info(vw_sessions)",
-        "PRAGMA table_info('dim_customers')",
-        "PRAGMA table_info(main.vw_monthly_kpis)",
+        "SELECT * FROM pragma_table_info('vw_sessions')",
+        "SELECT * FROM range(10)",
+        "SELECT * FROM generate_series(1, 5)",
+        "SELECT * FROM unnest(['a', 'b'])",
         "-- leading comment\nSELECT /* inline */ 'http://example.com' AS url, 'read_csv' AS label",
+        "SELECT '?' AS q",
         "SELECT query, \"glob\" FROM my_uploaded_table WHERE query = 'abc'",
         "SELECT * FROM vw_sessions WHERE date BETWEEN ? AND ?;",
     ],
@@ -1282,49 +1338,102 @@ def test_sql_guard_allows_read_only_statements(sql):
         "LOAD httpfs",
         "SET threads = 1",
         "CALL duckdb_settings()",
+        # S10: NO PRAGMA statements (DESCRIBE and pragma_table_info() cover metadata).
+        "PRAGMA table_info(vw_sessions)",
+        "PRAGMA table_info('dim_customers')",
         "PRAGMA database_list",
         "PRAGMA version",
         "PRAGMA memory_limit = '1GB'",
-        "PRAGMA table_info(a, b)",
+        "PRAGMA table_info('/etc/passwd')",
+        # N1: unknown StatementType ValueError -> sql_forbidden.
+        "UPDATE EXTENSIONS",
         "EXPLAIN COPY (SELECT 1) TO 'out.csv'",
         "EXPLAIN INSERT INTO dim_customers VALUES (1, DATE '2026-01-01', 'West', 'VIP', FALSE)",
         "EXPLAIN ANALYZE DELETE FROM fact_orders",
         "EXPLAIN PRAGMA table_info(vw_sessions)",
+        "SHOW DATABASES",
+        "SHOW ALL TABLES",
+        # B1: quoted-identifier & string-literal replacement scans.
+        'SELECT * FROM "C:/x/secret.csv"',
+        'SELECT * FROM orders JOIN "secret.csv" ON true',
+        'SELECT * FROM orders, "secret.csv"',
+        'DESCRIBE "secret.csv"',
+        'SHOW "secret.csv"',
+        "SELECT * FROM 'secret.csv'",
+        "FROM 'secret.csv'",
+        "DESCRIBE 'secret.csv'",
+        "SHOW 'secret.csv'",
+        "SUMMARIZE 'secret.csv'",
+        "TABLE 'secret.csv'",
+        # B2: nested subquery / comma-join replacement scans.
+        "SELECT * FROM (SELECT * FROM orders), 'secret.csv'",
+        "SELECT * FROM (SELECT 1) s, 'secret.csv'",
+        "SELECT * FROM (FROM orders) t, 'secret.csv'",
+        "SELECT * FROM orders JOIN (SELECT * FROM orders) s ON true, 'secret.csv'",
+        "SELECT * FROM range(3) r(x), 'secret.csv'",
+        "SELECT * FROM vw_sessions JOIN 'https://evil.example/x.parquet' ON 1=1",
+        "SELECT * FROM vw_sessions, 'secret.csv'",
+        # External / file / HTTP / extension / catalog table & scalar functions.
         "SELECT * FROM read_csv('secret.csv')",
         "SELECT * FROM read_csv_auto('secret.csv')",
+        "SELECT * FROM /* bypass */ READ_CSV('a.csv')",
         "SELECT * FROM read_parquet('https://evil.example/data.parquet')",
         "SELECT * FROM parquet_scan('a.parquet')",
+        "SELECT * FROM parquet_kv_metadata('a.parquet')",
+        "SELECT * FROM parquet_bloom_probe('a.parquet', 'c', 1)",
         "SELECT * FROM read_json('a.json')",
+        "SELECT * FROM read_json_objects_auto('a.json')",
         "SELECT * FROM read_ndjson_auto('a.ndjson')",
         "SELECT * FROM read_text('/etc/passwd')",
         "SELECT * FROM read_blob('/etc/passwd')",
         "SELECT * FROM sniff_csv('a.csv')",
         "SELECT * FROM glob('*')",
+        "SELECT * FROM iceberg_metadata('x')",
+        "SELECT * FROM postgres_query('x', 'y')",
+        "SELECT * FROM mysql_query('x', 'y')",
+        "SELECT * FROM sqlite_query('x', 'y')",
+        "SELECT * FROM st_read('x')",
+        "SELECT * FROM load_aws_credentials()",
+        "SELECT * FROM sql_auto_complete('SEL')",
         "SELECT * FROM duckdb_secrets()",
         "SELECT * FROM duckdb_databases()",
         "SELECT * FROM duckdb_extensions()",
         "SELECT * FROM duckdb_settings()",
+        "SELECT * FROM duckdb_functions()",
         "SELECT * FROM pragma_database_list()",
+        "SELECT * FROM pragma_database_size()",
         "SELECT * FROM sqlite_scan('a.db', 't')",
         "SELECT * FROM postgres_scan('dbname=x', 'public', 't')",
         "SELECT * FROM query('SELECT 1')",
+        "SELECT * FROM query_table('vw_sessions')",
         "SELECT current_setting('threads')",
         "SELECT getenv('PATH')",
-        "SELECT * FROM 'secret.csv'",
-        "FROM 'secret.csv'",
-        "DESCRIBE 'secret.csv'",
-        "SUMMARIZE 'secret.csv'",
-        "TABLE 'secret.csv'",
-        "PRAGMA table_info('/etc/passwd')",
-        "SELECT * FROM vw_sessions JOIN 'https://evil.example/x.parquet' ON 1=1",
-        "SELECT * FROM vw_sessions, 'secret.csv'",
-        "SELECT * FROM /* bypass */ READ_CSV('a.csv')",
+        "SELECT \"getenv\"('HOME')",
     ],
 )
 def test_sql_guard_rejects_forbidden_constructs(sql):
     with pytest.raises(SqlGuardError) as exc:
         validate_sql(sql)
     assert exc.value.code == "sql_forbidden"
+
+
+def test_sql_guard_catalog_allow_list_and_placeholder_counting():
+    catalog = {"vw_sessions", "dim_customers"}
+    assert validate_sql("SELECT * FROM vw_sessions", allowed_tables=catalog)
+    assert (
+        validate_sql(
+            "WITH c AS (SELECT * FROM dim_customers) SELECT * FROM c",
+            allowed_tables=catalog,
+        )
+        == "WITH c AS (SELECT * FROM dim_customers) SELECT * FROM c"
+    )
+    with pytest.raises(SqlGuardError) as exc:
+        validate_sql("SELECT * FROM not_in_catalog", allowed_tables=catalog)
+    assert exc.value.code == "sql_forbidden"
+
+    # N2: `?` inside strings and comments are not placeholders.
+    assert count_placeholders("SELECT '?' AS q") == 0
+    assert count_placeholders("SELECT '?' AS q FROM t WHERE a = ? -- ?\n/* ? */ AND b = ?") == 2
 
 
 @pytest.mark.parametrize(
@@ -1366,3 +1475,85 @@ def test_sql_query_and_export_endpoints_enforce_sql_guard():
         )
         assert bad_params.status_code == 400
         assert s.ErrorResponse.model_validate(bad_params.json()).error.code == "bad_filter"
+
+        # N2: literal '?' in string does not require a bound param.
+        literal_q = client.post(
+            path, json={"dataset": "novacart", "sql": "SELECT '?' AS q", "params": []}
+        )
+        assert literal_q.status_code == 200, literal_q.text
+
+
+def test_hardened_read_only_connection_blocks_mutation_extensions_and_file_reads(
+    monkeypatch, tmp_path
+):
+    # B5: verify READ_ONLY_CONFIG hardens both built-in and uploaded read-only connections.
+    monkeypatch.setenv("STATLENS_DATA_DIR", str(tmp_path))
+    csv_file = tmp_path / "sample.csv"
+    csv_file.write_text("id,val\n1,10\n2,20\n", encoding="utf-8")
+    load_csv(csv_file, "sample", dataset="upload_abc123")
+
+    ro1 = get_conn("upload_abc123", read_only=True)
+    ro2 = get_conn("upload_abc123", read_only=True)
+    try:
+        assert ro1.execute("SELECT COUNT(*) FROM sample").fetchone() == (2,)
+        assert ro2.execute("SELECT SUM(val) FROM sample").fetchone() == (30,)
+        for blocked_sql in (
+            "SET memory_limit = '2GB'",
+            "SET threads = 4",
+            "INSTALL httpfs",
+            "LOAD httpfs",
+            f"SELECT * FROM read_csv('{csv_file.as_posix()}')",
+            f"SELECT * FROM '{csv_file.as_posix()}'",
+            "SELECT * FROM sql_auto_complete('SEL')",
+        ):
+            with pytest.raises(duckdb.Error):
+                ro1.execute(blocked_sql).fetchall()
+    finally:
+        ro2.close()
+        ro1.close()
+
+
+def test_comparison_window_resolver():
+    # S9: shared mom / qoq / custom window resolver and error contract.
+    d_min, d_max = date(2025, 12, 1), date(2026, 11, 30)
+
+    mom = resolve_comparison_window("mom", None, d_min, d_max)
+    assert (mom.previous_from, mom.previous_to) == (date(2026, 10, 1), date(2026, 10, 31))
+    assert (mom.current_from, mom.current_to) == (date(2026, 11, 1), date(2026, 11, 30))
+    assert mom.label == "Nov 2026 vs Oct 2026"
+    assert mom.per_day_label == "Nov 2026 vs Oct 2026 · per day"
+
+    qoq = resolve_comparison_window("qoq", None, d_min, d_max)
+    assert (qoq.previous_from, qoq.previous_to) == (date(2026, 4, 1), date(2026, 6, 30))
+    assert (qoq.current_from, qoq.current_to) == (date(2026, 7, 1), date(2026, 9, 30))
+    assert qoq.label == "2026-Q3 vs 2026-Q2"
+
+    custom_spec = s.ComparisonWindowSpec(
+        current_from=date(2026, 8, 12),
+        current_to=date(2026, 11, 30),
+        previous_from=date(2026, 4, 23),
+        previous_to=date(2026, 8, 11),
+    )
+    custom = resolve_comparison_window("custom", custom_spec, d_min, d_max)
+    assert custom.label == "Aug 12 – Nov 30, 2026 vs Apr 23 – Aug 11, 2026"
+
+    with pytest.raises(ValueError):
+        resolve_comparison_window("custom", None, d_min, d_max)
+    with pytest.raises(ValueError):
+        resolve_comparison_window("mom", custom_spec, d_min, d_max)
+    with pytest.raises(ValueError):
+        resolve_comparison_window(
+            "custom",
+            s.ComparisonWindowSpec(
+                current_from=date(2026, 11, 30),
+                current_to=date(2026, 11, 1),
+                previous_from=date(2026, 10, 1),
+                previous_to=date(2026, 10, 31),
+            ),
+            d_min,
+            d_max,
+        )
+    with pytest.raises(InsufficientDataError):
+        resolve_comparison_window("mom", None, date(2026, 11, 1), date(2026, 11, 30))
+    with pytest.raises(InsufficientDataError):
+        resolve_comparison_window("qoq", None, date(2026, 7, 1), date(2026, 11, 30))

@@ -640,14 +640,26 @@ export interface components {
             revenue: number;
             /** Net Margin */
             net_margin: number;
-            /** Cost Per Order */
+            /**
+             * Cost Per Order
+             * @description Paid-channels-only (spend > 0) spend / orders in USD
+             */
             cost_per_order: number | null;
-            /** Roas */
+            /**
+             * Roas
+             * @description Paid-channels-only (spend > 0) revenue / spend ratio
+             */
             roas: number | null;
             /** Margin Per Session */
             margin_per_session: number | null;
             /** Net Contribution Per Session */
             net_contribution_per_session: number | null;
+            /**
+             * Paid Only Ratios
+             * @description True: overall cost_per_order and roas cover paid channels (spend > 0) only
+             * @default true
+             */
+            paid_only_ratios: boolean;
         };
         /** ChartOptions */
         ChartOptions: {
@@ -1267,6 +1279,13 @@ export interface components {
              * @description Max ranked findings returned
              */
             max_findings?: number;
+            /**
+             * Comparison Mode
+             * @description Period-comparison mode for rate_mix and segment_diff checks
+             */
+            comparison_mode?: ("mom" | "qoq" | "custom") | null;
+            /** @description Explicit date bounds when comparison_mode is custom */
+            comparison_window?: components["schemas"]["ComparisonWindowSpec"] | null;
         };
         /** ExploreResponse */
         ExploreResponse: {
@@ -1837,7 +1856,10 @@ export interface components {
         };
         /** PreTrendCheck */
         PreTrendCheck: {
-            /** Joint P Value */
+            /**
+             * Joint P Value
+             * @description p-value from pre-period gap slope t-test (df = pre_weeks - 2) or equal-gap F-test
+             */
             joint_p_value: number | null;
             /** Passed */
             passed: boolean;
@@ -1845,6 +1867,18 @@ export interface components {
             lead_periods: number;
             /** Max Abs Lead */
             max_abs_lead?: number | null;
+            /**
+             * Slope
+             * @description Linear slope per relative week across pre-event gaps, in `unit`
+             */
+            slope?: number | null;
+            /** Slope Se */
+            slope_se?: number | null;
+            /**
+             * Test
+             * @description Pre-trend test method on the weekly treated-minus-control gaps
+             */
+            test?: ("slope_t" | "gap_f") | null;
             /** Note */
             note: string;
         };
@@ -2314,6 +2348,21 @@ export interface components {
             verdict_state?: ("clear_change" | "inconclusive" | "no_meaningful_change" | "insufficient_data") | null;
             /** Sql */
             sql: components["schemas"]["SqlTraceEntry"][];
+            /**
+             * Family Size
+             * @description Total hypotheses tested by a scan (default 1); expands BH-FDR family size
+             */
+            family_size?: number | null;
+            /**
+             * Scan Id
+             * @description Optional identifier grouping findings from one Explore scan
+             */
+            scan_id?: string | null;
+            /**
+             * Scan P Values
+             * @description Optional full p-value vector of a multi-test scan for exact BH-FDR
+             */
+            scan_p_values?: number[] | null;
         };
         /** SparklinePoint */
         SparklinePoint: {

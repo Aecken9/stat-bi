@@ -195,12 +195,13 @@
     "spend": 56498.0,
     "revenue": 1006000.37,
     "net_margin": 556542.48,
-    "cost_per_order": 7.4,
-    "roas": 17.806,
+    "cost_per_order": 12.23,
+    "roas": 10.71,
     "margin_per_session": 9.43,
-    "net_contribution_per_session": 8.48
+    "net_contribution_per_session": 8.48,
+    "paid_only_ratios": true
   },
-  "spend_note": "Organic Search and Direct carry $0 tracked ad spend, so cost per order and ROAS are n/a for those channels.",
+  "spend_note": "Organic Search and Direct carry $0 tracked ad spend (CPO and ROAS are n/a); overall cost per order and ROAS are computed over paid channels (spend > 0) only.",
   "verdict": null,
   "evidence_level": "descriptive",
   "sql": [

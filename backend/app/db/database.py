@@ -103,6 +103,20 @@ def list_datasets() -> list[str]:
     return found
 
 
+# Mandatory hardening applied to every read-only DuckDB connection (NovaCart and uploads).
+# DuckDB shares one database instance per file per process, so every read-only connection
+# opens with this identical locked configuration (API.md Wave 6 pin 4b).
+READ_ONLY_CONFIG: dict[str, str | int | bool] = {
+    "enable_external_access": False,
+    "autoload_known_extensions": False,
+    "autoinstall_known_extensions": False,
+    "memory_limit": "1GB",
+    "threads": 2,
+    "max_temp_directory_size": "128MB",
+    "lock_configuration": True,
+}
+
+
 def get_conn(dataset: str = NOVACART_DATASET, read_only: bool = True) -> duckdb.DuckDBPyConnection:
     """Open a DuckDB connection for the given dataset.
 
@@ -110,8 +124,9 @@ def get_conn(dataset: str = NOVACART_DATASET, read_only: bool = True) -> duckdb.
     `backend/data/uploads/<dataset>.duckdb` so read-only serving of NovaCart never conflicts
     with CSV uploads.
 
-    Read-only connections disable DuckDB external filesystem access (`enable_external_access=False`)
-    so user-facing queries cannot read or write arbitrary host files.
+    Read-only connections apply `READ_ONLY_CONFIG` (external access disabled, extension
+    autoload/autoinstall disabled, bounded memory/threads/temp disk, and locked configuration)
+    as the primary security control for both dashboards and the SQL Workbench.
     """
     db_path = dataset_path(dataset)
     if read_only:
@@ -125,7 +140,7 @@ def get_conn(dataset: str = NOVACART_DATASET, read_only: bool = True) -> duckdb.
         return duckdb.connect(
             str(db_path),
             read_only=True,
-            config={"enable_external_access": False},
+            config=READ_ONLY_CONFIG,
         )
     db_path.parent.mkdir(parents=True, exist_ok=True)
     return duckdb.connect(str(db_path), read_only=False)

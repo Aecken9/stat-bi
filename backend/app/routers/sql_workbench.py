@@ -16,7 +16,7 @@ from app.schemas import (
     SqlQueryResponse,
     SqlSchemaResponse,
 )
-from app.services.sql_guard import validate_sql
+from app.services.sql_guard import count_placeholders, validate_sql
 
 router = APIRouter()
 
@@ -30,7 +30,7 @@ def _load_mock(name: str) -> Any:
 def _check_params(sql: str, params: list[Any] | None) -> None:
     if params is None:
         return
-    expected = sql.count("?")
+    expected = count_placeholders(sql)
     if len(params) != expected:
         raise ValueError(
             f"Parameter count mismatch: query has {expected} '?' placeholders, got {len(params)}."

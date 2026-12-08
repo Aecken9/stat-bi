@@ -78,6 +78,15 @@ SessionTestSource = Literal[
     "kpi",
 ]
 SqlColumnRole = Literal["numeric", "date", "categorical", "boolean", "id"]
+# CCR #18 (2026-12-08): canonical hypothesis `result.test` identifiers (adds clustered t-variant).
+HypothesisTestName = Literal[
+    "two_proportion_z",
+    "two_proportion_t_clustered",
+    "welch_t",
+    "quantile_diff",
+    "mann_whitney_u",
+    "bh_fdr_vs_pooled",
+]
 
 
 class Verdict(ApiModel):
@@ -1022,10 +1031,16 @@ class ChannelEconomicsSummary(ApiModel):
     spend: float | None
     revenue: float
     net_margin: float
-    cost_per_order: float | None
-    roas: float | None
+    cost_per_order: float | None = Field(
+        description="Paid-channels-only (spend > 0) spend / orders in USD"
+    )
+    roas: float | None = Field(description="Paid-channels-only (spend > 0) revenue / spend ratio")
     margin_per_session: float | None
     net_contribution_per_session: float | None
+    paid_only_ratios: bool = Field(
+        default=True,
+        description="True: overall cost_per_order and roas cover paid channels (spend > 0) only",
+    )
 
 
 class ChannelEconomicsResponse(ApiModel):
@@ -1056,6 +1071,12 @@ class ExploreRequest(ApiModel):
     )
     max_findings: int = Field(
         default_factory=lambda: 20, ge=1, le=100, description="Max ranked findings returned"
+    )
+    comparison_mode: ComparisonMode | None = Field(
+        default=None, description="Period-comparison mode for rate_mix and segment_diff checks"
+    )
+    comparison_window: ComparisonWindowSpec | None = Field(
+        default=None, description="Explicit date bounds when comparison_mode is custom"
     )
 
 
@@ -1197,6 +1218,19 @@ class SessionTestRecord(ApiModel):
     p_value: Probability | None = None
     verdict_state: VerdictState | None = None
     sql: SqlTrace
+    # Wave 6 pin 2d (B4): account for multi-test scans (e.g. Explore n_tests) cleanly in BH-FDR.
+    family_size: int | None = Field(
+        default=None,
+        ge=1,
+        description="Total hypotheses tested by a scan (default 1); expands BH-FDR family size",
+    )
+    scan_id: str | None = Field(
+        default=None, description="Optional identifier grouping findings from one Explore scan"
+    )
+    scan_p_values: list[Probability] | None = Field(
+        default=None,
+        description="Optional full p-value vector of a multi-test scan for exact BH-FDR",
+    )
 
 
 class SessionBudgetRequest(ApiModel):
@@ -1252,10 +1286,19 @@ class EventImpactRequest(ApiModel):
 
 
 class PreTrendCheck(ApiModel):
-    joint_p_value: Probability | None
+    joint_p_value: Probability | None = Field(
+        description="p-value from pre-gap slope t-test (df = pre_weeks - 2) or equal-gap F-test"
+    )
     passed: bool
     lead_periods: int = Field(ge=0)
     max_abs_lead: float | None = None
+    slope: float | None = Field(
+        default=None, description="Linear slope per relative week across pre-event gaps, in `unit`"
+    )
+    slope_se: float | None = Field(default=None, ge=0)
+    test: Literal["slope_t", "gap_f"] | None = Field(
+        default=None, description="Pre-trend test method on the weekly treated-minus-control gaps"
+    )
     note: str
 
 

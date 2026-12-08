@@ -31,40 +31,46 @@ answering whether Paid Social's growth paid off.
 
 ## Deliverables
 1. **Expected-range band on Trend:** trailing 6-month (min 3 prior months) t-prediction interval `mean ± t × s × sqrt(1 + 1/k)`
-   on the selected metric (per-day normalized for flow metrics, floored at 0 for non-negative metrics). Remove
-   `expected_range` from `w5/dashboard-chart-trend.json` once live and apply to main fixture.
+   on the selected metric (per-day normalized for flow metrics, floored at 0 for non-negative metrics). Note the small-k
+   `t_2` caveat: at `k = 3` prior months (`df = 2`, `t_{2, 0.975} = 4.303`), early-window bands are notably wide — label
+   the trailing window count (`k`) in tooltips / Statistical Details so users understand why the first points are wider.
+   Remove `expected_range` from `w5/dashboard-chart-trend.json` once live and apply to main fixture.
 2. **Trend metric picker & small multiples:** allow switching between Conversion, Revenue, Orders, AOV, Sessions, and
    Net profit, plus a `None / By device / By region` small-multiples toggle.
 3. **KPI sparklines & global comparison mode:** monthly sparkline inside each KPI tile (`include_sparklines: true`);
-   global `MoM / QoQ / Custom` comparison control in the sticky filter bar echoed onto card `comparison_window` labels.
+   global `MoM / QoQ / Custom` comparison control in the sticky filter bar using `services/comparison.py`, propagated
+   to every period-comparing endpoint (KPIs, Channel, AOV, Revenue Bridge, Channel Economics, What-changed, Root cause —
+   not Blindspots).
 4. **Cross-filtering with undo:** Plotly brush on trend and click on channel / small-multiple / economics bars update
    global `Filters`, pushing the prior snapshot onto an undo stack surfaced as an **Undo filter** chip in the sticky bar.
-5. **Channel economics card & endpoint:** live `POST /api/dashboard/channel-economics` computing CPO, ROAS, margin per
-   session, and net contribution per session for channels and campaigns, with seeded 95% bootstrap CIs (`SEED = 20261203`),
-   small-cell flagging (`sessions < 30` or `orders < 5`), and spend-scope enforcement (`spend_note` when region/device/tier
-   filter hides spend).
+5. **Channel economics card & endpoint:** standalone card next to Channel backed by live
+   `POST /api/dashboard/channel-economics` computing CPO, ROAS, margin per session, and net contribution per session for
+   channels and campaigns, with seeded 95% bootstrap CIs (`SEED = 20261203`), small-cell flagging (`sessions < 30` or
+   `orders < 5`), paid-channels-only overall CPO/ROAS (`paid_only_ratios: true`), `verdict` judging change in
+   `net_contribution_per_session` when comparing two periods, and spend-scope enforcement (`spend_note` when
+   region/device/tier filter hides spend).
 6. **Layout polish (audit §7):** fluid full-width dashboard grid, 13 px minimum readable text, sticky filter bar, plus
    W5b carry-over cleanup on AOV card duplicate window/evidence badge if touched in `DashboardGrid.tsx`.
+7. **Stretch:** KPI action-threshold UI controls in `HeaderBar` / `KpiStrip` (backend already honours `KpisRequest.thresholds`).
 
 ## Definition of done (in addition to W6-COMMON)
 - [ ] Backend tests assert exact NovaCart full-year channel economics: Paid Social CPO ≈ `$22.28`, ROAS ≈ `5.59×`,
       margin/session ≈ `$4.95`, net contribution/session ≈ `$3.31`; Email ROAS ≈ `35.75×`, CPO ≈ `$3.60`; Organic
-      Search and Direct have `spend == 0`, `cost_per_order is None`, `roas is None`.
+      Search and Direct have `spend == 0`, `cost_per_order is None`, `roas is None`; paid-only overall CPO ≈ `$12.23`
+      and ROAS ≈ `10.71×`.
 - [ ] Backend test asserts spend-scope guard: filtering `devices=["mobile"]` nulls `spend`, `cost_per_order`, `roas`,
       and `net_contribution_per_session` and populates `spend_note`.
 - [ ] Backend test asserts `expected_range` on Nov 2026 conversion and revenue (per-day calendar normalization tested on
       30- vs 31-day synthetic months).
 - [ ] Backend test asserts `comparison_mode="custom"` with inverted dates returns `400 bad_filter`, and `qoq` switches
-      KPI window to `2026-Q3 vs 2026-Q2`.
+      KPI window to `2026-Q3 vs 2026-Q2` (via `services/comparison.py`).
 - [ ] E2E or component test covers brushing/clicking to filter and clicking **Undo filter** to restore prior filters.
 
-## Open questions for the orchestrator
-1. **Channel economics placement:** should Channel Economics live as a new 6th card in `DashboardGrid` (beside Revenue
-   Bridge / Channel card) or as a tab inside the existing Channel card?
-2. **Global comparison mode scope:** should switching the global bar to `QoQ` or `Custom` also update the Revenue Bridge
-   and Blindspots audit, or only KPIs, Channel, AOV, and Channel Economics?
-3. **Campaign click cross-filtering:** since `Filters` has no `campaign_ids` key, API.md §1a pins clicking a campaign row
-   to filter `filters.channels` to that campaign's channel. Confirm whether `campaign_ids` should stay out of `Filters`
-   or be added via CCR.
-4. **W5b carry-overs:** should `L-VIZ` also pick up the W5b carry-over KPI threshold UI controls in `HeaderBar` /
-   `KpiStrip`, or keep those separate?
+## Decisions (orchestrator, 2026-12-08)
+1. **Channel economics placement:** standalone card next to the Channel card in `DashboardGrid`.
+2. **Global comparison mode scope:** applies to every endpoint that compares periods (KPIs, Channel, AOV, Revenue
+   Bridge, Channel Economics, Explore, What-changed, Root cause), via `backend/app/services/comparison.py`; **not**
+   Blindspots.
+3. **Campaign click cross-filtering:** no `campaign_ids` in `Filters` for W6; clicking a campaign row filters
+   `filters.channels` to that campaign's channel.
+4. **KPI threshold UI controls:** stay a separate item — assigned to `L-VIZ` as a **stretch** deliverable.

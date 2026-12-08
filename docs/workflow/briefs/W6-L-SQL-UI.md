@@ -62,15 +62,12 @@ mocks (`VITE_USE_MOCKS=1`) in parallel with `L-SQL-API`!
 - [ ] UI QA at 1440 px and 1024 px: zero console/page errors, zero horizontal page overflow, keyboard navigation
       (`Ctrl+Enter` runs query, `Escape` closes modal, focus returns to trigger button), screenshots in `docs/img/w6-sql-ui-*.png`.
 
-## Open questions for the orchestrator
-1. **Parameters from SQL Inspector:** when "Open in SQL Workbench" loads a trace with `?` placeholders and `params`
-   (e.g. `['2026-04-01', '2026-09-01']`), should the workbench keep `?` + editable/read-only parameter chips (sent in
-   `SqlQueryRequest.params`), or offer a one-click "Inline parameters into SQL" button so users can edit literals directly
-   in the editor?
-2. **Download CSV in mock mode (`VITE_USE_MOCKS=1`):** should Download CSV generate a client-side CSV blob from the
-   currently displayed `sql-query.json` rows when `isUsingMocks()` is true?
-3. **Results grid virtualization:** up to `10,000` rows may be returned. Is simple client-side pagination / windowing
-   (e.g. 200 rows per page or lightweight manual virtual scroll, zero extra dependencies) preferred over adding
-   `@tanstack/react-virtual`?
-4. **Query history:** should the workbench keep a small in-session "Recent queries" dropdown (client-side only), or keep
-   v1 focused strictly on `DESIGN.md §6.1`?
+## Decisions (orchestrator, 2026-12-08)
+1. **Parameters from SQL Inspector:** keep `?` placeholders with editable parameter chips sent in
+   `SqlQueryRequest.params` / `SqlExportRequest.params`, plus an **"Inline parameters"** secondary button for users who
+   want to splice literals into the editor text.
+2. **Download CSV in mock mode (`VITE_USE_MOCKS=1`):** generate a client-side CSV `Blob` from the displayed
+   `sql-query.json` rows when `isUsingMocks()` is true.
+3. **Results grid performance:** use simple client-side pagination or lightweight manual windowing for up to 10,000 rows
+   — **no new dependencies beyond CodeMirror 6**.
+4. **Query history:** out of scope for W6 (stick to `DESIGN.md §6.1`).

@@ -1,48 +1,45 @@
 {
   "dataset": "novacart",
   "comparison_window": "Nov 2026 vs Oct 2026",
-  "headline": "Headline conversion (−0.71 pp, p = 0.31) is inconclusive; the largest confirmed shifts are SAVE20 margin drag, Q3 channel mix headwind, and the Aug 12 mobile latency step.",
+  "headline": "No metric showed a clear change in Nov 2026 vs Oct 2026: sessions per day stayed within ±5% (no meaningful change), while revenue/day (−7.55%) and conversion (−0.71 pp) remain inconclusive.",
   "findings": [
     {
-      "id": "exp-confounding-promo",
+      "id": "wc-nov-revenue-per-day",
       "rank": 1,
-      "category": "association",
-      "title": "SAVE20 promo is associated with −$41.41 lower net profit per order after adjusting for tier and tenure",
-      "summary": "Unadjusted averages make SAVE20 look profitable (+$6.47/order) because VIP customers use it 10× more often; adjusting for tier and tenure reverses the association to −$41.41/order (95% CI [−$49.88, −$32.95]).",
-      "metric": "net_margin",
+      "category": "segment_diff",
+      "title": "Revenue per day moved −7.55% in Nov vs Oct (inconclusive, p = 0.294)",
+      "summary": "Total revenue fell −10.5% partly because November has 30 days vs October's 31. On a per-day basis (−7.55%, 95% CI [−21.8%, +6.73%]), the change spans both zero and the ±5% threshold.",
+      "metric": "gross_revenue",
       "verdict": {
-        "state": "clear_change",
-        "estimate": -41.41,
-        "ci_low": -49.88,
-        "ci_high": -32.95,
+        "state": "inconclusive",
+        "estimate": -7.55,
+        "ci_low": -21.8,
+        "ci_high": 6.73,
         "ci_level": 0.95,
-        "relative_pct": null,
-        "unit": "usd",
+        "relative_pct": -7.55,
+        "unit": "pct",
         "threshold": 5.0,
-        "p_value": 0.0001,
-        "tost_p": 1.0,
-        "method": "Customer-clustered OLS adjusted for customer tier and tenure",
-        "basis": "mean"
+        "p_value": 0.294,
+        "tost_p": 0.637,
+        "method": "Welch t-test on daily revenue (total ÷ calendar days), delta-method % CI",
+        "basis": "per_day"
       },
-      "evidence_level": "adjusted_association",
+      "evidence_level": "descriptive",
       "dollar_impact": {
-        "per_month": -4830.0,
-        "ci_low": -5818.0,
-        "ci_high": -3843.0
+        "per_month": -5508.0,
+        "ci_low": -15903.0,
+        "ci_high": 4910.0
       },
-      "q_value": 0.0009,
+      "q_value": 0.931,
       "investigate": {
-        "module": "regression",
+        "module": "hypothesis",
         "params": {
-          "outcome": "net_margin",
-          "predictors": [
-            "promo"
-          ],
-          "controls": [
-            "tenure_days",
-            "tier"
-          ],
-          "family": "ols"
+          "metric": "gross_revenue",
+          "group_by": "month",
+          "groups": [
+            "2026-10",
+            "2026-11"
+          ]
         },
         "filters": {
           "dataset": "novacart"
@@ -50,51 +47,51 @@
       },
       "sql": [
         {
-          "label": "Promo net margin adjusted for tier and tenure",
-          "sql": "SELECT promo_code, tier, tenure_days, net_margin FROM vw_sessions WHERE order_id IS NOT NULL AND date BETWEEN ? AND ?",
+          "label": "Daily revenue: Oct vs Nov 2026",
+          "sql": "SELECT date, revenue FROM vw_daily_kpis WHERE date BETWEEN ? AND ? ORDER BY date",
           "params": [
-            "2025-12-01",
+            "2026-10-01",
             "2026-11-30"
           ]
         }
       ]
     },
     {
-      "id": "exp-ratemix-channel",
+      "id": "wc-nov-conversion",
       "rank": 2,
       "category": "rate_mix",
-      "title": "Paid Social traffic growth created a −0.98 pp channel mix headwind in Q3",
-      "summary": "Every acquisition channel rose from Q2 to Q3 (6/6 up, sign test p = 0.031; rate effect +0.59 pp), yet Paid Social's +13.9 pp traffic share gain pulled the blended conversion rate down by −0.39 pp.",
+      "title": "Conversion dipped −0.71 pp (−5.5%) in Nov vs Oct, within sampling noise (p = 0.313)",
+      "summary": "Conversion moved from 12.99% (600/4,620) in October to 12.28% (550/4,480) in November; the customer-clustered 95% CI [−2.09, +0.67] pp spans zero and the ±0.50 pp action threshold.",
       "metric": "converted",
       "verdict": {
-        "state": "clear_change",
-        "estimate": -0.9821,
-        "ci_low": -1.12,
-        "ci_high": -0.85,
+        "state": "inconclusive",
+        "estimate": -0.71,
+        "ci_low": -2.09,
+        "ci_high": 0.67,
         "ci_level": 0.95,
-        "relative_pct": null,
+        "relative_pct": -5.47,
         "unit": "pp",
         "threshold": 0.5,
-        "p_value": 0.001,
-        "tost_p": 1.0,
-        "method": "Kitagawa mix component with 2,000 bootstrap resamples",
+        "p_value": 0.3126,
+        "tost_p": 0.6172,
+        "method": "Customer-clustered two-proportion interval (6,352 clusters, deff = 1.019)",
         "basis": "rate"
       },
       "evidence_level": "descriptive",
       "dollar_impact": {
-        "per_month": -6240.0,
-        "ci_low": -7120.0,
-        "ci_high": -5400.0
+        "per_month": -4193.0,
+        "ci_low": -12328.0,
+        "ci_high": 3943.0
       },
-      "q_value": 0.006,
+      "q_value": 0.931,
       "investigate": {
         "module": "hypothesis",
         "params": {
           "metric": "converted",
-          "group_by": "quarter",
+          "group_by": "month",
           "groups": [
-            "2026-Q2",
-            "2026-Q3"
+            "2026-10",
+            "2026-11"
           ]
         },
         "filters": {
@@ -103,72 +100,76 @@
       },
       "sql": [
         {
-          "label": "Channel funnel Q2 vs Q3",
-          "sql": "SELECT channel, quarter, COUNT(*) AS sessions, SUM(CASE WHEN converted THEN 1 ELSE 0 END) AS orders FROM vw_sessions WHERE quarter IN (?, ?) GROUP BY channel, quarter",
+          "label": "Conversion rate: Oct vs Nov 2026",
+          "sql": "SELECT month, sessions, orders, conversion_rate FROM vw_monthly_kpis WHERE month IN (?, ?) ORDER BY month",
           "params": [
-            "2026-Q2",
-            "2026-Q3"
+            "2026-10-01",
+            "2026-11-01"
           ]
         }
       ]
     },
     {
-      "id": "exp-changepoint-mobile-latency",
+      "id": "wc-nov-sessions-per-day",
       "rank": 3,
-      "category": "changepoint",
-      "title": "Mobile checkout latency stepped up +168.85 ms on Aug 12, 2026 while desktop stayed flat",
-      "summary": "A level-shift intervention and mobile-vs-desktop DiD both isolate a sharp +20.6% jump in mobile checkout latency starting 2026-08-12.",
-      "metric": "checkout_latency_ms",
+      "category": "segment_diff",
+      "title": "Sessions per day held flat (+0.20%/day) in Nov vs Oct — no meaningful change",
+      "summary": "Total sessions fell −3.03% solely from one fewer calendar day (30 vs 31). Daily traffic moved +0.20% (95% CI [−4.46%, +4.86%]), lying strictly inside ±5% (TOST p = 0.022).",
+      "metric": "sessions",
       "verdict": {
-        "state": "clear_change",
-        "estimate": 168.85,
-        "ci_low": 164.24,
-        "ci_high": 173.45,
+        "state": "no_meaningful_change",
+        "estimate": 0.202,
+        "ci_low": -4.46,
+        "ci_high": 4.86,
         "ci_level": 0.95,
-        "relative_pct": 20.61,
-        "unit": "ms",
-        "threshold": 25.0,
-        "p_value": 0.0001,
-        "tost_p": 1.0,
-        "method": "OLS level-shift intervention with Newey-West HAC SEs + block-bootstrap CUSUM",
-        "basis": "mean"
+        "relative_pct": 0.202,
+        "unit": "pct",
+        "threshold": 5.0,
+        "p_value": 0.931,
+        "tost_p": 0.0218,
+        "method": "Welch t-test on daily sessions (total ÷ calendar days), TOST at ±5%",
+        "basis": "per_day"
       },
-      "evidence_level": "quasi_experimental",
-      "dollar_impact": null,
-      "q_value": 0.0009,
+      "evidence_level": "descriptive",
+      "dollar_impact": {
+        "per_month": 142.0,
+        "ci_low": -3130.0,
+        "ci_high": 3414.0
+      },
+      "q_value": 0.931,
       "investigate": {
-        "module": "event_impact",
+        "module": "timeseries",
         "params": {
-          "metric": "checkout_latency_ms",
-          "event_date": "2026-08-12",
-          "segment_by": "device",
-          "treated": "mobile",
-          "control": "desktop"
+          "metric": "sessions",
+          "freq": "D",
+          "horizon": 30
         },
         "filters": {
-          "dataset": "novacart"
+          "dataset": "novacart",
+          "date_from": "2026-10-01",
+          "date_to": "2026-11-30"
         }
       },
       "sql": [
         {
-          "label": "Daily checkout latency by device",
-          "sql": "SELECT date, device, avg_checkout_latency_ms FROM vw_mobile_latency_daily WHERE device IN (?, ?) ORDER BY date",
+          "label": "Daily sessions: Oct vs Nov 2026",
+          "sql": "SELECT date, sessions FROM vw_daily_kpis WHERE date BETWEEN ? AND ? ORDER BY date",
           "params": [
-            "mobile",
-            "desktop"
+            "2026-10-01",
+            "2026-11-30"
           ]
         }
       ]
     }
   ],
-  "n_total_scanned": 18,
+  "n_total_scanned": 8,
   "sql": [
     {
-      "label": "Explore scan overview",
-      "sql": "SELECT COUNT(*) AS sessions, SUM(CASE WHEN converted THEN 1 ELSE 0 END) AS orders FROM vw_sessions WHERE date BETWEEN ? AND ?",
+      "label": "Nov vs Oct 2026 KPI window",
+      "sql": "SELECT month, sessions, orders, conversion_rate, revenue, aov FROM vw_monthly_kpis WHERE month IN (?, ?) ORDER BY month",
       "params": [
-        "2025-12-01",
-        "2026-11-30"
+        "2026-10-01",
+        "2026-11-01"
       ]
     }
   ]
