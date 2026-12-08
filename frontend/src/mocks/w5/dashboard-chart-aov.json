@@ -1,4 +1,17 @@
 {
   "comparison_window": "2026-Q3 vs 2026-Q2",
-  "evidence_level": "descriptive"
+  "evidence_level": "descriptive",
+  "lens_overlay": {
+    "wholesale_by_period": {
+      "2026-Q2": [],
+      "2026-Q3": [
+        11062.42,
+        9833.27,
+        8604.11,
+        7784.67,
+        6555.51,
+        5326.35
+      ]
+    }
+  }
 }

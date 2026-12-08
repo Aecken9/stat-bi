@@ -15,6 +15,22 @@ export function formatNum(
   return `${sign}${value.toFixed(decimals)}`;
 }
 
+/** Format a number to `sigFigs` significant figures (default 3) using a real minus sign. */
+export function formatSigFigs(
+  value: number | null | undefined,
+  sigFigs = 3,
+  signed = false,
+): string {
+  if (!isFiniteNumber(value)) return 'n/a';
+  if (value === 0) return '0';
+  const sign = value < 0 ? '−' : signed ? '+' : '';
+  const formatted = new Intl.NumberFormat('en-US', {
+    minimumSignificantDigits: sigFigs,
+    maximumSignificantDigits: sigFigs,
+  }).format(Math.abs(value));
+  return `${sign}${formatted}`;
+}
+
 export function formatInt(value: number | null | undefined): string {
   if (!isFiniteNumber(value)) return 'n/a';
   return new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(
@@ -175,7 +191,22 @@ const STAT_LABELS: Record<string, string> = {
   skew: 'Skewness (γ₁)',
   kurtosis: 'Excess kurtosis',
   sd: 'Standard deviation',
-  iqr_fence: 'Upper IQR fence',
+  iqr_fence: 'Classic 1.5×IQR upper fence',
+  upper_fence: 'Active upper fence',
+  medcouple: 'Medcouple (MC)',
+  n_outliers: 'Flagged observations',
+  n_medcouple_outliers: 'Medcouple-flagged',
+  n_iqr_outliers: 'Classic 1.5×IQR flagged',
+  n_log_iqr_outliers: 'Log-IQR flagged',
+  n_clipped_qq: 'Clipped Q-Q points',
+  top_0_1_pct_share: 'Top 0.1% share (%)',
+  top_1_pct_share: 'Top 1% share (%)',
+  top_0_1_pct_rows: 'Top 0.1% rows',
+  top_1_pct_rows: 'Top 1% rows',
+  gini: 'Gini coefficient',
+  tail_dominated: 'Driven by a few orders',
+  skew_body: 'Skewness excl. top 0.5%',
+  kurtosis_body: 'Kurtosis excl. top 0.5%',
 };
 
 export function formatStatKey(key: string): string {
