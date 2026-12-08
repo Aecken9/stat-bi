@@ -1007,9 +1007,7 @@ def _distribution_segment_frame(
     col_sql = bi_queries._DISTRIBUTION_COL_SQL[metric]
     id_col = "order_id" if grain == "order" else "session_id"
     extra_conds = (
-        ["order_id IS NOT NULL", "is_wholesale = ?"]
-        if grain == "order"
-        else ["is_wholesale = ?"]
+        ["order_id IS NOT NULL", "is_wholesale = ?"] if grain == "order" else ["is_wholesale = ?"]
     )
     where_sql, params = bi_queries.build_filter_clause(
         filters,
@@ -1096,11 +1094,7 @@ def statlab_distribution(body: DistributionRequest, db: Db) -> Any:
     fence_note = (
         f"Fences ({outliers.method}): {outliers.n_medcouple:,} flagged by medcouple vs. "
         f"{outliers.n_iqr:,} by classic 1.5xIQR"
-        + (
-            f" ({outliers.n_log_iqr:,} by log-IQR)."
-            if outliers.n_log_iqr is not None
-            else "."
-        )
+        + (f" ({outliers.n_log_iqr:,} by log-IQR)." if outliers.n_log_iqr is not None else ".")
     )
     interpretation = with_note(interpretation, fence_note)
     if qq.clipped_points:
