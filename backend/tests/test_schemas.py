@@ -56,7 +56,7 @@ ENDPOINTS: dict[str, tuple[Any, str, str, dict[str, Any] | None]] = {
             f"/api/dashboard/chart/{chart}",
             DASHBOARD,
         )
-        for chart in ("trend", "channel", "campaigns", "aov")
+        for chart in ("trend", "channel", "campaigns", "aov", "revenue_bridge")
     },
     "dashboard-blindspots": (
         s.BlindspotsResponse,
