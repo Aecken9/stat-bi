@@ -36,7 +36,7 @@ export function phantomCrisisBody(audit: TourAudit): string {
     p === null
       ? 'the drop cannot be told apart from chance'
       : `with no real change, a gap at least this large would still appear about ${Math.round(p * 100)}% of the time (p = ${p.toFixed(2)}), so the data cannot tell it apart from noise`;
-  return `Traditional BI shows conversion ${drop} month over month and paints it red. The Statistical Lens adds a 95% interval and a significance badge: ${verdict}.`;
+  return `Traditional BI shows conversion ${drop} month over month and paints it red. The Statistical Lens adds a 95% interval on the change and a verdict: ${verdict}.`;
 }
 
 export function simpsonBody(audit: TourAudit): string {

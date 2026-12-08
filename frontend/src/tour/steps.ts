@@ -179,7 +179,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
   {
     id: 'phantom-crisis',
     title: 'Phantom crisis: signal or noise?',
-    cue: 'Conversion rate card: 95% interval and significance badge.',
+    cue: 'Conversion rate card: 95% interval on the change and its verdict.',
     view: 'dashboard',
     body: phantomCrisisBody,
     probe: probeConversionKpi,

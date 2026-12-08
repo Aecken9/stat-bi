@@ -31,7 +31,7 @@ test('loads in Traditional BI with the KPI strip', async ({ page }) => {
   await expect(page.locator('[data-blindspot-id]')).toHaveCount(0);
 });
 
-test('the Statistical Lens calls the conversion drop noise', async ({ page }) => {
+test('the Statistical Lens calls the conversion drop inconclusive', async ({ page }) => {
   await page.goto('/');
   await expect(kpiCard(page, 'conversion')).toContainText('12.28%');
 
@@ -45,12 +45,14 @@ test('the Statistical Lens calls the conversion drop noise', async ({ page }) =>
   const body = (await (await lensKpis).json()) as KpisResponse;
   const kpi = body.kpis.find((item) => item.id === 'conversion');
   expect(kpi?.delta_pct).toBeCloseTo(-5.47, 2);
-  expect(kpi?.lens?.p_value).toBeCloseTo(0.308, 3);
-  expect(kpi?.lens?.badge).toBe('noise');
+  // Wave 5 pin 2: a verdict on the change, clustered by customer (L-KPI).
+  expect(kpi?.verdict?.state).toBe('inconclusive');
+  expect(kpi?.verdict?.p_value).toBeCloseTo(0.3126, 3);
 
   const conversion = kpiCard(page, 'conversion');
   await expect(conversion).toContainText('95% CI');
-  await expect(conversion).toContainText(/Noise\s*·\s*p = 0\.31/);
+  await expect(conversion).toContainText(/Inconclusive\s*p = 0\.31/);
+  await expect(conversion).not.toContainText('Noise');
 });
 
 test('the blindspot audit lists all seven blindspots', async ({ page }) => {
