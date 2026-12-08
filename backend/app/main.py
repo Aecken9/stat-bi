@@ -14,13 +14,23 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException
 
-from app.routers import dashboard, datasets, health, statlab
+from app.routers import (
+    channel_economics,
+    dashboard,
+    datasets,
+    event_impact,
+    health,
+    insights,
+    sql_workbench,
+    statlab,
+)
 from app.routers.common import DatasetNotFoundError
 from app.routers.datasets import MOCKS_DIR, UPLOAD_PATH
 from app.routers.limits import UploadSizeLimit
 from app.routers.registry import UploadRejected
 from app.schemas import ErrorCode, ErrorDetail, ErrorResponse
 from app.services import InsufficientDataError
+from app.services.sql_guard import SqlGuardError
 
 __all__ = ["MOCKS_DIR", "app"]
 
@@ -41,14 +51,30 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-for module in (health, datasets, dashboard, statlab):
+for module in (
+    health,
+    datasets,
+    dashboard,
+    channel_economics,
+    insights,
+    statlab,
+    event_impact,
+    sql_workbench,
+):
     app.include_router(module.router)
 
 
-def _error(status: int, code: ErrorCode, message: str) -> JSONResponse:
+def _error(
+    status: int,
+    code: ErrorCode,
+    message: str,
+    *,
+    line: int | None = None,
+    column: int | None = None,
+) -> JSONResponse:
     message = message.encode("utf-8", "backslashreplace").decode()  # it may echo the request
-    body = ErrorResponse(error=ErrorDetail(code=code, message=message))
-    return JSONResponse(status_code=status, content=body.model_dump())
+    body = ErrorResponse(error=ErrorDetail(code=code, message=message, line=line, column=column))
+    return JSONResponse(status_code=status, content=body.model_dump(exclude_none=True))
 
 
 @app.exception_handler(RequestValidationError)
@@ -81,6 +107,11 @@ async def dataset_not_found(request: Request, exc: DatasetNotFoundError) -> JSON
 @app.exception_handler(InsufficientDataError)
 async def insufficient_data(request: Request, exc: InsufficientDataError) -> JSONResponse:
     return _error(422, "insufficient_data", str(exc))
+
+
+@app.exception_handler(SqlGuardError)
+async def sql_guard_error(request: Request, exc: SqlGuardError) -> JSONResponse:
+    return _error(400, exc.code, exc.message, line=exc.line, column=exc.column)
 
 
 @app.exception_handler(ValueError)

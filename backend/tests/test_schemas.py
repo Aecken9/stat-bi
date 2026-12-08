@@ -14,6 +14,7 @@ from scipy import stats
 
 from app import schemas as s
 from app.main import MOCKS_DIR, app
+from app.services.sql_guard import SqlGuardError, validate_sql
 
 API_MD = MOCKS_DIR.parents[2] / "docs" / "contracts" / "API.md"
 
@@ -64,6 +65,36 @@ ENDPOINTS: dict[str, tuple[Any, str, str, dict[str, Any] | None]] = {
         "/api/dashboard/blindspots",
         {"filters": FULL},
     ),
+    "dashboard-channel-economics": (
+        s.ChannelEconomicsResponse,
+        "POST",
+        "/api/dashboard/channel-economics",
+        DASHBOARD,
+    ),
+    "insights-explore": (
+        s.ExploreResponse,
+        "POST",
+        "/api/insights/explore",
+        {"filters": FULL},
+    ),
+    "insights-what-changed": (
+        s.WhatChangedResponse,
+        "POST",
+        "/api/insights/what-changed",
+        {"filters": FULL},
+    ),
+    "insights-root-cause": (
+        s.RootCauseResponse,
+        "POST",
+        "/api/insights/root-cause",
+        {"filters": FULL},
+    ),
+    "insights-session-budget": (
+        s.SessionBudgetResponse,
+        "POST",
+        "/api/insights/session-budget",
+        {"tests": []},
+    ),
     "statlab-hypothesis": (
         s.HypothesisResponse,
         "POST",
@@ -94,12 +125,44 @@ ENDPOINTS: dict[str, tuple[Any, str, str, dict[str, Any] | None]] = {
         "/api/statlab/distribution",
         {"filters": FULL, "metric": "gross_revenue", "trim_pct": 5},
     ),
+    "statlab-event-impact": (
+        s.EventImpactResponse,
+        "POST",
+        "/api/statlab/event-impact",
+        {
+            "filters": FULL,
+            "metric": "checkout_latency_ms",
+            "event_date": "2026-08-12",
+            "segment_by": "device",
+            "treated": "mobile",
+            "control": "desktop",
+        },
+    ),
+    "sql-schema-novacart": (
+        s.SqlSchemaResponse,
+        "GET",
+        "/api/sql/schema/novacart",
+        None,
+    ),
+    "sql-schema-upload_7f3a9c": (
+        s.SqlSchemaResponse,
+        "GET",
+        "/api/sql/schema/upload_7f3a9c",
+        None,
+    ),
+    "sql-query": (
+        s.SqlQueryResponse,
+        "POST",
+        "/api/sql/query",
+        {"dataset": "novacart", "sql": "SELECT * FROM vw_monthly_kpis"},
+    ),
 }
 PRESET_REQUESTS: dict[str, type[BaseModel]] = {
     "hypothesis": s.HypothesisRequest,
     "regression": s.RegressionRequest,
     "timeseries": s.TimeseriesRequest,
     "distribution": s.DistributionRequest,
+    "event_impact": s.EventImpactRequest,
 }
 
 client = TestClient(app)
@@ -169,12 +232,21 @@ def test_openapi_lists_exactly_the_contract_operations():
         ("POST", "/api/dashboard/kpis"),
         ("POST", "/api/dashboard/chart/{chart_id}"),
         ("POST", "/api/dashboard/blindspots"),
+        ("POST", "/api/dashboard/channel-economics"),
+        ("POST", "/api/insights/explore"),
+        ("POST", "/api/insights/what-changed"),
+        ("POST", "/api/insights/root-cause"),
+        ("POST", "/api/insights/session-budget"),
         ("POST", "/api/statlab/hypothesis"),
         ("POST", "/api/statlab/regression"),
         ("POST", "/api/statlab/timeseries"),
         ("POST", "/api/statlab/distribution"),
+        ("POST", "/api/statlab/event-impact"),
         ("POST", "/api/datasets/{dataset_id}/overview"),
         ("GET", "/api/statlab/options/{dataset}"),
+        ("GET", "/api/sql/schema/{dataset}"),
+        ("POST", "/api/sql/query"),
+        ("POST", "/api/sql/export"),
     }
     components = spec["components"]["schemas"]
     assert [name for name in components if name.startswith("Filters")] == ["Filters"]
@@ -192,6 +264,8 @@ def test_route_declares_its_contract_models(name):
         path = "/api/datasets/{dataset_id}/overview"
     if name.startswith("statlab-options-"):
         path = "/api/statlab/options/{dataset}"
+    if name.startswith("sql-schema-"):
+        path = "/api/sql/schema/{dataset}"
     operation = app.openapi()["paths"][path][method.lower()]
     schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
     if name == "datasets":
@@ -205,7 +279,22 @@ def test_route_declares_its_contract_models(name):
 
 
 @pytest.mark.parametrize(
-    ("model", "field"), [("HypothesisRequest", "alpha"), ("TimeseriesRequest", "horizon")]
+    ("model", "field"),
+    [
+        ("HypothesisRequest", "alpha"),
+        ("TimeseriesRequest", "horizon"),
+        ("ExploreRequest", "alpha"),
+        ("ExploreRequest", "min_n"),
+        ("ExploreRequest", "max_findings"),
+        ("WhatChangedRequest", "limit"),
+        ("RootCauseRequest", "metric"),
+        ("SessionBudgetRequest", "alpha"),
+        ("EventImpactRequest", "pre_weeks"),
+        ("EventImpactRequest", "post_weeks"),
+        ("EventImpactRequest", "freq"),
+        ("EventImpactRequest", "alpha"),
+        ("SqlQueryRequest", "limit"),
+    ],
 )
 def test_defaulted_request_fields_stay_optional_in_generated_types(model, field):
     # openapi-typescript marks a property with a `default` as required, so neither may appear.
@@ -269,6 +358,42 @@ def test_cors_allows_the_vite_dev_server():
             "/api/statlab/timeseries",
             {"filters": FULL, "metric": "m", "freq": "D", "statistic": "p99"},
         ),
+        # Wave 6 pins: typed requests reject unknown fields and out-of-range parameters.
+        ("/api/dashboard/kpis", DASHBOARD | {"comparison_mode": "yoy"}),
+        ("/api/dashboard/chart/trend", DASHBOARD | {"options": {"metric": "unknown_metric"}}),
+        ("/api/dashboard/chart/trend", DASHBOARD | {"options": {"split_by": "channel"}}),
+        ("/api/dashboard/channel-economics", DASHBOARD | {"level": "region"}),
+        ("/api/insights/explore", {"filters": FULL, "min_n": 2}),
+        ("/api/insights/explore", {"filters": FULL, "max_findings": 101}),
+        ("/api/insights/what-changed", {"filters": FULL, "limit": 11}),
+        ("/api/insights/session-budget", {"alpha": 1.0, "tests": []}),
+        (
+            "/api/statlab/event-impact",
+            {
+                "filters": FULL,
+                "metric": "checkout_latency_ms",
+                "event_date": "2026-08-12",
+                "segment_by": "device",
+                "treated": "mobile",
+                "control": "desktop",
+                "pre_weeks": 1,
+            },
+        ),
+        (
+            "/api/statlab/event-impact",
+            {
+                "filters": FULL,
+                "metric": "checkout_latency_ms",
+                "event_date": "2026-08-12",
+                "segment_by": "device",
+                "treated": "mobile",
+                "control": "desktop",
+                "freq": "M",
+            },
+        ),
+        ("/api/sql/query", {"dataset": "novacart", "sql": "SELECT 1", "limit": 0}),
+        ("/api/sql/query", {"dataset": "novacart", "sql": "SELECT 1", "limit": 10001}),
+        ("/api/sql/query", {"dataset": "novacart", "sql": ""}),
     ],
 )
 def test_invalid_request_returns_the_contract_error(url, body):
@@ -854,3 +979,390 @@ def test_revenue_bridge_answers_with_the_pinned_models(api_client):
     options = DASHBOARD | {"options": {"target": "net_profit"}}
     response = api_client.post("/api/dashboard/chart/revenue_bridge", json=options)
     assert response.json()["data"]["target"] == "net_profit"
+
+
+# --- Wave 6 pins (API.md "Wave 6 pins") -----------------------------------------------------
+
+W6_STUB_ENDPOINTS = (
+    "dashboard-channel-economics",
+    "insights-explore",
+    "insights-what-changed",
+    "insights-root-cause",
+    "insights-session-budget",
+    "statlab-event-impact",
+    "sql-schema-novacart",
+    "sql-schema-upload_7f3a9c",
+    "sql-query",
+)
+
+
+@pytest.mark.parametrize("name", W6_STUB_ENDPOINTS)
+def test_w6_stub_routes_serve_their_fixtures(name):
+    response = call(name)
+    assert response.status_code == 200, response.text
+    assert response.json() == load(name)
+
+
+def test_w6_sql_export_stub_and_error_routes():
+    response = client.post(
+        "/api/sql/export",
+        json={"dataset": "novacart", "sql": "SELECT * FROM vw_monthly_kpis"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/csv")
+    assert "attachment;" in response.headers["content-disposition"]
+    assert int(response.headers["x-statlens-row-count"]) == load("sql-query")["row_count"]
+    assert response.headers["x-statlens-truncated"] == "false"
+
+    missing = client.get("/api/sql/schema/does_not_exist")
+    assert missing.status_code == 404
+    assert s.ErrorResponse.model_validate(missing.json()).error.code == "dataset_not_found"
+
+    same_arm = client.post(
+        "/api/statlab/event-impact",
+        json={
+            "filters": FULL,
+            "metric": "checkout_latency_ms",
+            "event_date": "2026-08-12",
+            "segment_by": "device",
+            "treated": "mobile",
+            "control": "mobile",
+        },
+    )
+    assert same_arm.status_code == 400
+    assert s.ErrorResponse.model_validate(same_arm.json()).error.code == "bad_filter"
+
+
+def test_w6_additive_fields_round_trip():
+    kpi_req = s.KpisRequest.model_validate(
+        {
+            "filters": FULL,
+            "lens": "statistical",
+            "comparison_mode": "custom",
+            "comparison_window": {
+                "current_from": "2026-08-12",
+                "current_to": "2026-11-30",
+                "previous_from": "2026-04-23",
+                "previous_to": "2026-08-11",
+            },
+            "include_sparklines": True,
+        }
+    )
+    assert kpi_req.include_sparklines is True
+
+    kpi_sample = load("dashboard-kpis")["kpis"][0] | {
+        "sparkline": [
+            {"period": "2026-10", "value": 4620.0},
+            {"period": "2026-11", "value": 4480.0},
+        ]
+    }
+    assert len(s.Kpi.model_validate(kpi_sample).sparkline or []) == 2
+
+    chart_req = s.ChartRequest.model_validate(
+        {
+            "filters": FULL,
+            "lens": "statistical",
+            "options": {"metric": "revenue", "split_by": "device", "comparison_mode": "qoq"},
+        }
+    )
+    assert chart_req.options is not None and chart_req.options.split_by == "device"
+
+    trend_add = s.TrendDataAdditions.model_validate(
+        {
+            "small_multiples": [
+                {"group": "mobile", "points": [{"period": "2026-11", "revenue": 1.0}]}
+            ]
+        }
+    )
+    assert trend_add.small_multiples is not None and len(trend_add.small_multiples) == 1
+
+    # Wave 5 carry-over closed: Mann-Whitney rank basis validates on Verdict.
+    rank_verdict = s.Verdict.model_validate(
+        {
+            "state": "inconclusive",
+            "estimate": -0.045,
+            "ci_low": -0.11,
+            "ci_high": 0.02,
+            "ci_level": 0.95,
+            "unit": "units",
+            "threshold": None,
+            "p_value": 0.18,
+            "tost_p": None,
+            "method": "Mann-Whitney U (rank-biserial r)",
+            "basis": "rank",
+        }
+    )
+    assert rank_verdict.basis == "rank"
+
+    # Optional event_impact options on StatLabOptionsResponse.
+    opts_payload = load("statlab-options-novacart") | {
+        "event_impact": {
+            "metrics": [
+                {
+                    "name": "checkout_latency_ms",
+                    "label": "Checkout latency (ms)",
+                    "kind": "continuous",
+                    "grain": "session",
+                }
+            ],
+            "segment_by": [
+                {"name": "device", "grains": ["session"], "values": ["mobile", "desktop", "tablet"]}
+            ],
+            "date_min": "2025-12-01",
+            "date_max": "2026-11-30",
+            "default_preset": {
+                "module": "event_impact",
+                "params": {
+                    "metric": "checkout_latency_ms",
+                    "event_date": "2026-08-12",
+                    "segment_by": "device",
+                    "treated": "mobile",
+                    "control": "desktop",
+                },
+                "filters": FULL,
+            },
+        }
+    }
+    parsed_opts = s.StatLabOptionsResponse.model_validate(opts_payload)
+    assert parsed_opts.event_impact is not None
+    assert parsed_opts.event_impact.default_preset is not None
+    assert parsed_opts.event_impact.default_preset.module == "event_impact"
+
+
+def test_w6_channel_economics_fixture_arithmetic():
+    payload = s.ChannelEconomicsResponse.model_validate(load("dashboard-channel-economics"))
+    assert payload.level == "channel"
+    assert payload.evidence_level == "descriptive"
+    assert len(payload.rows) == 6
+    for row in payload.rows:
+        assert row.margin_per_session == pytest.approx(row.net_margin / row.sessions, abs=0.01)
+        if row.spend and row.spend > 0:
+            assert row.cost_per_order == pytest.approx(row.spend / row.orders, abs=0.01)
+            assert row.roas == pytest.approx(row.revenue / row.spend, abs=0.01)
+            assert row.ci is not None
+            assert row.ci.cost_per_order_ci is not None
+            assert row.ci.cost_per_order_ci[0] <= row.cost_per_order <= row.ci.cost_per_order_ci[1]
+            assert row.ci.roas_ci is not None
+            assert row.ci.roas_ci[0] <= row.roas <= row.ci.roas_ci[1]
+        else:
+            assert row.cost_per_order is None and row.roas is None
+    assert payload.overall.sessions == sum(r.sessions for r in payload.rows)
+    assert payload.overall.orders == sum(r.orders for r in payload.rows)
+    assert payload.overall.revenue == pytest.approx(sum(r.revenue for r in payload.rows), abs=0.05)
+
+
+def test_w6_event_impact_fixture_matches_novacart_t6():
+    payload = s.EventImpactResponse.model_validate(load("statlab-event-impact"))
+    assert payload.event_date == date(2026, 8, 12)
+    assert (payload.segment_by, payload.treated, payload.control) == (
+        "device",
+        "mobile",
+        "desktop",
+    )
+    assert payload.cluster_unit == "week"
+    assert payload.interpretation.evidence_level == "quasi_experimental"
+    assert payload.pre_trend.passed is True
+    assert payload.pre_trend.joint_p_value is not None and payload.pre_trend.joint_p_value > 0.05
+    expected_att = payload.group_means.treated_diff - payload.group_means.control_diff
+    assert payload.att == pytest.approx(expected_att, abs=0.05)
+    assert 150.0 <= payload.att <= 190.0
+    assert payload.ci_low < payload.att < payload.ci_high
+    assert payload.verdict.state == "clear_change"
+    refs = [pt for pt in payload.event_study if pt.is_reference]
+    assert len(refs) == 1 and refs[0].rel_period == -1 and refs[0].estimate == 0.0
+    assert len(payload.event_study) == len(payload.parallel_trends) == 16
+
+
+def test_w6_insights_fixtures_follow_fdr_kitagawa_and_verdict_rules():
+    explore = s.ExploreResponse.model_validate(load("insights-explore"))
+    assert explore.fdr_method == "bh"
+    assert explore.n_tests >= len(explore.findings)
+    assert {f.family for f in explore.findings} == set(s.ExploreFamily.__args__)
+    small_cells = [f for f in explore.findings if f.small_cell]
+    assert small_cells and all(f.adjusted_estimate is not None for f in small_cells)
+    for finding in explore.findings:
+        assert finding.sql, finding.id
+        for entry in finding.sql:
+            assert entry.sql.count("?") == len(entry.params)
+            assert "vw_" in entry.sql
+        PRESET_REQUESTS[finding.investigate.module].model_validate(
+            {
+                "filters": finding.investigate.filters.model_dump(mode="json"),
+                **finding.investigate.params,
+            }
+        )
+
+    brief = s.WhatChangedResponse.model_validate(load("insights-what-changed"))
+    assert [f.rank for f in brief.findings] == [1, 2, 3]
+    for item in brief.findings:
+        assert item.sql
+        PRESET_REQUESTS[item.investigate.module].model_validate(
+            {"filters": item.investigate.filters.model_dump(mode="json"), **item.investigate.params}
+        )
+
+    rc = s.RootCauseResponse.model_validate(load("insights-root-cause"))
+    by_dim = {d.dimension: d for d in rc.dimensions}
+    assert by_dim["channel"].simpson_detected is True
+    for dim in rc.dimensions:
+        assert dim.rate_effect + dim.mix_effect == pytest.approx(dim.total_change, abs=1e-3)
+        assert sum(d.rate_effect for d in dim.drivers) == pytest.approx(dim.rate_effect, abs=1e-3)
+        assert sum(d.mix_effect for d in dim.drivers) == pytest.approx(dim.mix_effect, abs=1e-3)
+        assert dim.sign_test_p == pytest.approx(
+            stats.binomtest(dim.segments_up, dim.segments_total).pvalue, abs=1e-4
+        )
+
+    budget = s.SessionBudgetResponse.model_validate(load("insights-session-budget"))
+    ps = [e.p_value for e in budget.entries if e.p_value is not None]
+    qs = stats.false_discovery_control(ps, method="bh")
+    for entry, expected_q in zip(budget.entries, qs, strict=True):
+        assert entry.q_value == pytest.approx(float(expected_q), abs=1e-4)
+        assert entry.raw_significant == (entry.p_value < budget.alpha)
+        assert entry.fdr_significant == (entry.q_value < budget.alpha)
+        assert entry.flipped_by_fdr == (entry.raw_significant and not entry.fdr_significant)
+    assert budget.n_tests == len(budget.entries) == 7
+    assert budget.n_raw_significant > budget.n_fdr_significant
+    assert budget.warning is not None
+    assert len(budget.sql) == sum(len(e.sql) for e in budget.entries)
+
+
+def test_w6_sql_schema_fixtures_put_views_first():
+    nova = s.SqlSchemaResponse.model_validate(load("sql-schema-novacart"))
+    kinds = [obj.kind for obj in nova.objects]
+    first_table = kinds.index("table")
+    assert all(k == "view" for k in kinds[:first_table])
+    assert all(k == "table" for k in kinds[first_table:])
+    assert sum(1 for k in kinds if k == "view") == 9
+    assert sum(1 for k in kinds if k == "table") == 5
+    assert nova.total_rows == sum(o.row_count for o in nova.objects if o.kind == "table")
+
+    upload = s.SqlSchemaResponse.model_validate(load("sql-schema-upload_7f3a9c"))
+    assert upload.source == "upload"
+    assert upload.objects[0].name == "marketing_leads"
+    assert upload.objects[0].row_count == load("datasets-upload_7f3a9c-overview")["n_rows"]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT 1",
+        "SELECT channel, SUM(sessions) FROM vw_channel_funnel GROUP BY channel",
+        "WITH m AS (SELECT * FROM vw_monthly_kpis) SELECT * FROM m WHERE sessions > ?",
+        "DESCRIBE vw_sessions",
+        "SHOW TABLES",
+        "EXPLAIN SELECT * FROM vw_monthly_kpis",
+        "EXPLAIN ANALYZE SELECT * FROM vw_monthly_kpis",
+        "EXPLAIN WITH a AS (SELECT 1 AS x) SELECT * FROM a",
+        "PRAGMA table_info(vw_sessions)",
+        "PRAGMA table_info('dim_customers')",
+        "PRAGMA table_info(main.vw_monthly_kpis)",
+        "-- leading comment\nSELECT /* inline */ 'http://example.com' AS url, 'read_csv' AS label",
+        "SELECT query, \"glob\" FROM my_uploaded_table WHERE query = 'abc'",
+        "SELECT * FROM vw_sessions WHERE date BETWEEN ? AND ?;",
+    ],
+)
+def test_sql_guard_allows_read_only_statements(sql):
+    assert validate_sql(sql) == sql.strip()
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT 1; SELECT 2",
+        "SELECT 1; DROP TABLE fact_sessions",
+        "INSERT INTO dim_customers VALUES (9999, DATE '2026-01-01', 'West', 'VIP', FALSE)",
+        "UPDATE dim_customers SET tier = 'VIP'",
+        "DELETE FROM fact_orders",
+        "CREATE TABLE evil (x INT)",
+        "DROP VIEW vw_monthly_kpis",
+        "ALTER TABLE dim_customers ADD COLUMN x INT",
+        "COPY (SELECT 1) TO 'out.csv'",
+        "ATTACH 'other.duckdb' AS other",
+        "DETACH memory",
+        "INSTALL httpfs",
+        "LOAD httpfs",
+        "SET threads = 1",
+        "CALL duckdb_settings()",
+        "PRAGMA database_list",
+        "PRAGMA version",
+        "PRAGMA memory_limit = '1GB'",
+        "PRAGMA table_info(a, b)",
+        "EXPLAIN COPY (SELECT 1) TO 'out.csv'",
+        "EXPLAIN INSERT INTO dim_customers VALUES (1, DATE '2026-01-01', 'West', 'VIP', FALSE)",
+        "EXPLAIN ANALYZE DELETE FROM fact_orders",
+        "EXPLAIN PRAGMA table_info(vw_sessions)",
+        "SELECT * FROM read_csv('secret.csv')",
+        "SELECT * FROM read_csv_auto('secret.csv')",
+        "SELECT * FROM read_parquet('https://evil.example/data.parquet')",
+        "SELECT * FROM parquet_scan('a.parquet')",
+        "SELECT * FROM read_json('a.json')",
+        "SELECT * FROM read_ndjson_auto('a.ndjson')",
+        "SELECT * FROM read_text('/etc/passwd')",
+        "SELECT * FROM read_blob('/etc/passwd')",
+        "SELECT * FROM sniff_csv('a.csv')",
+        "SELECT * FROM glob('*')",
+        "SELECT * FROM duckdb_secrets()",
+        "SELECT * FROM duckdb_databases()",
+        "SELECT * FROM duckdb_extensions()",
+        "SELECT * FROM duckdb_settings()",
+        "SELECT * FROM pragma_database_list()",
+        "SELECT * FROM sqlite_scan('a.db', 't')",
+        "SELECT * FROM postgres_scan('dbname=x', 'public', 't')",
+        "SELECT * FROM query('SELECT 1')",
+        "SELECT current_setting('threads')",
+        "SELECT getenv('PATH')",
+        "SELECT * FROM 'secret.csv'",
+        "FROM 'secret.csv'",
+        "DESCRIBE 'secret.csv'",
+        "SUMMARIZE 'secret.csv'",
+        "TABLE 'secret.csv'",
+        "PRAGMA table_info('/etc/passwd')",
+        "SELECT * FROM vw_sessions JOIN 'https://evil.example/x.parquet' ON 1=1",
+        "SELECT * FROM vw_sessions, 'secret.csv'",
+        "SELECT * FROM /* bypass */ READ_CSV('a.csv')",
+    ],
+)
+def test_sql_guard_rejects_forbidden_constructs(sql):
+    with pytest.raises(SqlGuardError) as exc:
+        validate_sql(sql)
+    assert exc.value.code == "sql_forbidden"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "",
+        "   \n\t  ",
+        "-- only a comment\n/* and a block comment */",
+        "SELECT FROM WHERE",
+    ],
+)
+def test_sql_guard_rejects_empty_and_syntax_errors(sql):
+    with pytest.raises(SqlGuardError) as exc:
+        validate_sql(sql)
+    assert exc.value.code == "sql_syntax_error"
+
+
+def test_sql_query_and_export_endpoints_enforce_sql_guard():
+    for path in ("/api/sql/query", "/api/sql/export"):
+        forbidden = client.post(
+            path, json={"dataset": "novacart", "sql": "SELECT * FROM read_csv('a.csv')"}
+        )
+        assert forbidden.status_code == 400
+        assert s.ErrorResponse.model_validate(forbidden.json()).error.code == "sql_forbidden"
+
+        syntax = client.post(path, json={"dataset": "novacart", "sql": "SELECT FROM WHERE"})
+        assert syntax.status_code == 400
+        err = s.ErrorResponse.model_validate(syntax.json()).error
+        assert err.code == "sql_syntax_error"
+        assert err.line == 1 and err.column is not None
+
+        bad_params = client.post(
+            path,
+            json={
+                "dataset": "novacart",
+                "sql": "SELECT * FROM vw_monthly_kpis WHERE sessions > ?",
+                "params": [],
+            },
+        )
+        assert bad_params.status_code == 400
+        assert s.ErrorResponse.model_validate(bad_params.json()).error.code == "bad_filter"

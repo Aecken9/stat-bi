@@ -1,0 +1,627 @@
+{
+  "dataset": "novacart",
+  "metric": "converted",
+  "unit": "pp",
+  "comparison_window": "2026-Q3 vs 2026-Q2",
+  "overall_previous": 13.064,
+  "overall_current": 12.671,
+  "total_change": -0.393,
+  "dimensions": [
+    {
+      "dimension": "channel",
+      "total_change": -0.393,
+      "total_change_ci": [
+        -1.1465,
+        0.3605
+      ],
+      "rate_effect": 0.5891,
+      "rate_effect_ci": [
+        -0.1709,
+        1.3491
+      ],
+      "mix_effect": -0.9821,
+      "mix_effect_ci": [
+        -1.1221,
+        -0.8421
+      ],
+      "mix_share_pct": 62.51,
+      "simpson_detected": true,
+      "segments_up": 6,
+      "segments_total": 6,
+      "sign_test_p": 0.03125,
+      "cmh_p": 0.127,
+      "small_cells": 0,
+      "drivers": [
+        {
+          "segment": "Direct",
+          "n_previous": 2173,
+          "n_current": 1868,
+          "previous_value": 12.747,
+          "current_value": 13.062,
+          "change": 0.315,
+          "change_ci": [
+            -1.759,
+            2.389
+          ],
+          "previous_share_pct": 14.63,
+          "current_share_pct": 12.05,
+          "rate_effect": 0.042,
+          "mix_effect": -0.3331,
+          "small_cell": false,
+          "adjusted_value": null
+        },
+        {
+          "segment": "Email",
+          "n_previous": 2517,
+          "n_current": 2218,
+          "previous_value": 15.812,
+          "current_value": 17.764,
+          "change": 1.951,
+          "change_ci": [
+            -0.185,
+            4.087
+          ],
+          "previous_share_pct": 16.95,
+          "current_share_pct": 14.31,
+          "rate_effect": 0.305,
+          "mix_effect": -0.4432,
+          "small_cell": false,
+          "adjusted_value": null
+        },
+        {
+          "segment": "Organic Search",
+          "n_previous": 3783,
+          "n_current": 3404,
+          "previous_value": 13.376,
+          "current_value": 13.778,
+          "change": 0.402,
+          "change_ci": [
+            -1.184,
+            1.989
+          ],
+          "previous_share_pct": 25.47,
+          "current_share_pct": 21.96,
+          "rate_effect": 0.0954,
+          "mix_effect": -0.477,
+          "small_cell": false,
+          "adjusted_value": null
+        },
+        {
+          "segment": "Paid Search",
+          "n_previous": 2813,
+          "n_current": 2581,
+          "previous_value": 13.509,
+          "current_value": 13.832,
+          "change": 0.323,
+          "change_ci": [
+            -1.513,
+            2.159
+          ],
+          "previous_share_pct": 18.94,
+          "current_share_pct": 16.65,
+          "rate_effect": 0.0575,
+          "mix_effect": -0.3132,
+          "small_cell": false,
+          "adjusted_value": null
+        },
+        {
+          "segment": "Paid Social",
+          "n_previous": 1745,
+          "n_current": 3969,
+          "previous_value": 6.991,
+          "current_value": 7.281,
+          "change": 0.29,
+          "change_ci": [
+            -1.154,
+            1.734
+          ],
+          "previous_share_pct": 11.75,
+          "current_share_pct": 25.61,
+          "rate_effect": 0.0542,
+          "mix_effect": 0.9888,
+          "small_cell": false,
+          "adjusted_value": null
+        },
+        {
+          "segment": "Referral",
+          "n_previous": 1819,
+          "n_current": 1460,
+          "previous_value": 14.129,
+          "current_value": 14.452,
+          "change": 0.323,
+          "change_ci": [
+            -2.088,
+            2.735
+          ],
+          "previous_share_pct": 12.25,
+          "current_share_pct": 9.42,
+          "rate_effect": 0.035,
+          "mix_effect": -0.4044,
+          "small_cell": false,
+          "adjusted_value": null
+        }
+      ],
+      "verdict": {
+        "state": "inconclusive",
+        "estimate": -0.393,
+        "ci_low": -1.1465,
+        "ci_high": 0.3605,
+        "ci_level": 0.95,
+        "relative_pct": -3.008,
+        "unit": "pp",
+        "threshold": 0.5,
+        "p_value": 0.3066,
+        "tost_p": 0.3904,
+        "method": "Kitagawa rate-and-mix decomposition by channel with bootstrap CIs",
+        "basis": "rate"
+      },
+      "evidence_level": "descriptive",
+      "investigate": {
+        "module": "hypothesis",
+        "params": {
+          "metric": "converted",
+          "group_by": "quarter",
+          "groups": [
+            "2026-Q2",
+            "2026-Q3"
+          ]
+        },
+        "filters": {
+          "dataset": "novacart"
+        }
+      },
+      "sql": [
+        {
+          "label": "Rate vs mix by channel",
+          "sql": "SELECT channel AS seg, quarter, COUNT(*) AS sessions, SUM(CASE WHEN converted THEN 1 ELSE 0 END) AS orders FROM vw_sessions WHERE quarter IN (?, ?) GROUP BY channel, quarter ORDER BY channel, quarter",
+          "params": [
+            "2026-Q2",
+            "2026-Q3"
+          ]
+        }
+      ]
+    },
+    {
+      "dimension": "tier",
+      "total_change": -0.393,
+      "total_change_ci": [
+        -1.1465,
+        0.3605
+      ],
+      "rate_effect": -0.2928,
+      "rate_effect_ci": [
+        -1.0528,
+        0.4672
+      ],
+      "mix_effect": -0.1002,
+      "mix_effect_ci": [
+        -0.2402,
+        0.0398
+      ],
+      "mix_share_pct": 25.5,
+      "simpson_detected": false,
+      "segments_up": 0,
+      "segments_total": 4,
+      "sign_test_p": 0.125,
+      "cmh_p": 0.3066,
+      "small_cells": 0,
+      "drivers": [
+        {
+          "segment": "nan",
+          "n_previous": 5781,
+          "n_current": 6106,
+          "previous_value": 0.0,
+          "current_value": 0.0,
+          "change": 0.0,
+          "change_ci": [
+            0.0,
+            0.0
+          ],
+          "previous_share_pct": 38.93,
+          "current_share_pct": 39.39,
+          "rate_effect": 0.0,
+          "mix_effect": 0.0,
+          "small_cell": false,
+          "adjusted_value": null
+        },
+        {
+          "segment": "Plus",
+          "n_previous": 2771,
+          "n_current": 2806,
+          "previous_value": 21.905,
+          "current_value": 21.24,
+          "change": -0.665,
+          "change_ci": [
+            -2.824,
+            1.494
+          ],
+          "previous_share_pct": 18.66,
+          "current_share_pct": 18.1,
+          "rate_effect": -0.1223,
+          "mix_effect": -0.1201,
+          "small_cell": false,
+          "adjusted_value": null
+        },
+        {
+          "segment": "Standard",
+          "n_previous": 3391,
+          "n_current": 3530,
+          "previous_value": 20.879,
+          "current_value": 20.623,
+          "change": -0.256,
+          "change_ci": [
+            -2.167,
+            1.656
+          ],
+          "previous_share_pct": 22.84,
+          "current_share_pct": 22.77,
+          "rate_effect": -0.0583,
+          "mix_effect": -0.0126,
+          "small_cell": false,
+          "adjusted_value": null
+        },
+        {
+          "segment": "VIP",
+          "n_previous": 2907,
+          "n_current": 3058,
+          "previous_value": 21.5,
+          "current_value": 20.929,
+          "change": -0.571,
+          "change_ci": [
+            -2.647,
+            1.505
+          ],
+          "previous_share_pct": 19.58,
+          "current_share_pct": 19.73,
+          "rate_effect": -0.1122,
+          "mix_effect": 0.0325,
+          "small_cell": false,
+          "adjusted_value": null
+        }
+      ],
+      "verdict": {
+        "state": "inconclusive",
+        "estimate": -0.393,
+        "ci_low": -1.1465,
+        "ci_high": 0.3605,
+        "ci_level": 0.95,
+        "relative_pct": -3.008,
+        "unit": "pp",
+        "threshold": 0.5,
+        "p_value": 0.3066,
+        "tost_p": 0.3904,
+        "method": "Kitagawa rate-and-mix decomposition by tier with bootstrap CIs",
+        "basis": "rate"
+      },
+      "evidence_level": "descriptive",
+      "investigate": {
+        "module": "hypothesis",
+        "params": {
+          "metric": "converted",
+          "group_by": "quarter",
+          "groups": [
+            "2026-Q2",
+            "2026-Q3"
+          ]
+        },
+        "filters": {
+          "dataset": "novacart"
+        }
+      },
+      "sql": [
+        {
+          "label": "Rate vs mix by tier",
+          "sql": "SELECT tier AS seg, quarter, COUNT(*) AS sessions, SUM(CASE WHEN converted THEN 1 ELSE 0 END) AS orders FROM vw_sessions WHERE quarter IN (?, ?) GROUP BY tier, quarter ORDER BY tier, quarter",
+          "params": [
+            "2026-Q2",
+            "2026-Q3"
+          ]
+        }
+      ]
+    },
+    {
+      "dimension": "region",
+      "total_change": -0.393,
+      "total_change_ci": [
+        -1.1465,
+        0.3605
+      ],
+      "rate_effect": -0.4113,
+      "rate_effect_ci": [
+        -1.1713,
+        0.3487
+      ],
+      "mix_effect": 0.0183,
+      "mix_effect_ci": [
+        -0.1217,
+        0.1583
+      ],
+      "mix_share_pct": 4.25,
+      "simpson_detected": false,
+      "segments_up": 3,
+      "segments_total": 6,
+      "sign_test_p": 1.0,
+      "cmh_p": 0.3066,
+      "small_cells": 0,
+      "drivers": [
+        {
+          "segment": "Midwest",
+          "n_previous": 2354,
+          "n_current": 2412,
+          "previous_value": 12.022,
+          "current_value": 12.687,
+          "change": 0.664,
+          "change_ci": [
+            -1.204,
+            2.533
+          ],
+          "previous_share_pct": 15.85,
+          "current_share_pct": 15.56,
+          "rate_effect": 0.1044,
+          "mix_effect": -0.0359,
+          "small_cell": false,
+          "adjusted_value": null
+        },
+        {
+          "segment": "Northeast",
+          "n_previous": 3269,
+          "n_current": 3265,
+          "previous_value": 12.664,
+          "current_value": 11.792,
+          "change": -0.873,
+          "change_ci": [
+            -2.461,
+            0.716
+          ],
+          "previous_share_pct": 22.01,
+          "current_share_pct": 21.06,
+          "rate_effect": -0.188,
+          "mix_effect": -0.116,
+          "small_cell": false,
+          "adjusted_value": null
+        },
+        {
+          "segment": "Pacific NW",
+          "n_previous": 1923,
+          "n_current": 2095,
+          "previous_value": 14.093,
+          "current_value": 13.031,
+          "change": -1.062,
+          "change_ci": [
+            -3.182,
+            1.059
+          ],
+          "previous_share_pct": 12.95,
+          "current_share_pct": 13.52,
+          "rate_effect": -0.1405,
+          "mix_effect": 0.0768,
+          "small_cell": false,
+          "adjusted_value": null
+        },
+        {
+          "segment": "Southeast",
+          "n_previous": 2523,
+          "n_current": 2703,
+          "previous_value": 13.08,
+          "current_value": 13.504,
+          "change": 0.424,
+          "change_ci": [
+            -1.418,
+            2.265
+          ],
+          "previous_share_pct": 16.99,
+          "current_share_pct": 17.44,
+          "rate_effect": 0.073,
+          "mix_effect": 0.0597,
+          "small_cell": false,
+          "adjusted_value": null
+        },
+        {
+          "segment": "Southwest",
+          "n_previous": 2082,
+          "n_current": 2128,
+          "previous_value": 12.344,
+          "current_value": 12.406,
+          "change": 0.062,
+          "change_ci": [
+            -1.927,
+            2.052
+          ],
+          "previous_share_pct": 14.02,
+          "current_share_pct": 13.73,
+          "rate_effect": 0.0086,
+          "mix_effect": -0.036,
+          "small_cell": false,
+          "adjusted_value": null
+        },
+        {
+          "segment": "West",
+          "n_previous": 2699,
+          "n_current": 2897,
+          "previous_value": 14.265,
+          "current_value": 12.806,
+          "change": -1.458,
+          "change_ci": [
+            -3.253,
+            0.337
+          ],
+          "previous_share_pct": 18.18,
+          "current_share_pct": 18.69,
+          "rate_effect": -0.2688,
+          "mix_effect": 0.0697,
+          "small_cell": false,
+          "adjusted_value": null
+        }
+      ],
+      "verdict": {
+        "state": "inconclusive",
+        "estimate": -0.393,
+        "ci_low": -1.1465,
+        "ci_high": 0.3605,
+        "ci_level": 0.95,
+        "relative_pct": -3.008,
+        "unit": "pp",
+        "threshold": 0.5,
+        "p_value": 0.3066,
+        "tost_p": 0.3904,
+        "method": "Kitagawa rate-and-mix decomposition by region with bootstrap CIs",
+        "basis": "rate"
+      },
+      "evidence_level": "descriptive",
+      "investigate": {
+        "module": "hypothesis",
+        "params": {
+          "metric": "converted",
+          "group_by": "quarter",
+          "groups": [
+            "2026-Q2",
+            "2026-Q3"
+          ]
+        },
+        "filters": {
+          "dataset": "novacart"
+        }
+      },
+      "sql": [
+        {
+          "label": "Rate vs mix by region",
+          "sql": "SELECT region AS seg, quarter, COUNT(*) AS sessions, SUM(CASE WHEN converted THEN 1 ELSE 0 END) AS orders FROM vw_sessions WHERE quarter IN (?, ?) GROUP BY region, quarter ORDER BY region, quarter",
+          "params": [
+            "2026-Q2",
+            "2026-Q3"
+          ]
+        }
+      ]
+    },
+    {
+      "dimension": "device",
+      "total_change": -0.393,
+      "total_change_ci": [
+        -1.1465,
+        0.3605
+      ],
+      "rate_effect": -0.3942,
+      "rate_effect_ci": [
+        -1.1542,
+        0.3658
+      ],
+      "mix_effect": 0.0012,
+      "mix_effect_ci": [
+        -0.1388,
+        0.1412
+      ],
+      "mix_share_pct": 0.31,
+      "simpson_detected": false,
+      "segments_up": 0,
+      "segments_total": 3,
+      "sign_test_p": 0.25,
+      "cmh_p": 0.3066,
+      "small_cells": 0,
+      "drivers": [
+        {
+          "segment": "desktop",
+          "n_previous": 5590,
+          "n_current": 5859,
+          "previous_value": 13.113,
+          "current_value": 12.835,
+          "change": -0.278,
+          "change_ci": [
+            -1.509,
+            0.954
+          ],
+          "previous_share_pct": 37.64,
+          "current_share_pct": 37.8,
+          "rate_effect": -0.1048,
+          "mix_effect": 0.0204,
+          "small_cell": false,
+          "adjusted_value": null
+        },
+        {
+          "segment": "mobile",
+          "n_previous": 7716,
+          "n_current": 8052,
+          "previous_value": 13.025,
+          "current_value": 12.842,
+          "change": -0.183,
+          "change_ci": [
+            -1.231,
+            0.865
+          ],
+          "previous_share_pct": 51.96,
+          "current_share_pct": 51.95,
+          "rate_effect": -0.0953,
+          "mix_effect": -0.0014,
+          "small_cell": false,
+          "adjusted_value": null
+        },
+        {
+          "segment": "tablet",
+          "n_previous": 1544,
+          "n_current": 1589,
+          "previous_value": 13.083,
+          "current_value": 11.202,
+          "change": -1.881,
+          "change_ci": [
+            -4.169,
+            0.407
+          ],
+          "previous_share_pct": 10.4,
+          "current_share_pct": 10.25,
+          "rate_effect": -0.1942,
+          "mix_effect": -0.0177,
+          "small_cell": false,
+          "adjusted_value": null
+        }
+      ],
+      "verdict": {
+        "state": "inconclusive",
+        "estimate": -0.393,
+        "ci_low": -1.1465,
+        "ci_high": 0.3605,
+        "ci_level": 0.95,
+        "relative_pct": -3.008,
+        "unit": "pp",
+        "threshold": 0.5,
+        "p_value": 0.3066,
+        "tost_p": 0.3904,
+        "method": "Kitagawa rate-and-mix decomposition by device with bootstrap CIs",
+        "basis": "rate"
+      },
+      "evidence_level": "descriptive",
+      "investigate": {
+        "module": "hypothesis",
+        "params": {
+          "metric": "converted",
+          "group_by": "quarter",
+          "groups": [
+            "2026-Q2",
+            "2026-Q3"
+          ]
+        },
+        "filters": {
+          "dataset": "novacart"
+        }
+      },
+      "sql": [
+        {
+          "label": "Rate vs mix by device",
+          "sql": "SELECT device AS seg, quarter, COUNT(*) AS sessions, SUM(CASE WHEN converted THEN 1 ELSE 0 END) AS orders FROM vw_sessions WHERE quarter IN (?, ?) GROUP BY device, quarter ORDER BY device, quarter",
+          "params": [
+            "2026-Q2",
+            "2026-Q3"
+          ]
+        }
+      ]
+    }
+  ],
+  "sql": [
+    {
+      "label": "Overall Q2 vs Q3 conversion",
+      "sql": "SELECT quarter, COUNT(*) AS sessions, SUM(CASE WHEN converted THEN 1 ELSE 0 END) AS orders FROM vw_sessions WHERE quarter IN (?, ?) GROUP BY quarter ORDER BY quarter",
+      "params": [
+        "2026-Q2",
+        "2026-Q3"
+      ]
+    }
+  ]
+}

@@ -34,11 +34,19 @@ BlindspotKind = Literal[
     "changepoint",
     "multiple_testing",
 ]
-StatLabModule = Literal["hypothesis", "regression", "timeseries", "distribution"]
+StatLabModule = Literal["hypothesis", "regression", "timeseries", "distribution", "event_impact"]
 ChartId = Literal["trend", "channel", "campaigns", "aov", "revenue_bridge"]
 KpiId = Literal["sessions", "conversion", "revenue", "aov", "net_margin"]
 KpiUnit = Literal["count", "pct", "usd"]
-ErrorCode = Literal["bad_filter", "dataset_not_found", "insufficient_data", "upload_invalid"]
+ErrorCode = Literal[
+    "bad_filter",
+    "dataset_not_found",
+    "insufficient_data",
+    "upload_invalid",
+    "sql_forbidden",
+    "sql_syntax_error",
+    "sql_timeout",
+]
 
 Probability = Annotated[float, Field(ge=0, le=1)]
 
@@ -46,12 +54,30 @@ Probability = Annotated[float, Field(ge=0, le=1)]
 
 VerdictState = Literal["clear_change", "inconclusive", "no_meaningful_change", "insufficient_data"]
 VerdictUnit = Literal["pp", "pct", "usd", "count", "ms", "units"]
-VerdictBasis = Literal["per_day", "total", "rate", "mean", "median"]
+VerdictBasis = Literal["per_day", "total", "rate", "mean", "median", "rank"]
 EvidenceLevel = Literal["randomized", "quasi_experimental", "adjusted_association", "descriptive"]
 Segment = Literal["all", "retail", "wholesale"]
 ContinuousMethod = Literal["welch_bca", "quantile", "mann_whitney"]
 StudyDesign = Literal["randomized", "before_after", "observational_groups"]
 ControlRole = Literal["pre_treatment", "post_treatment"]
+
+# --- Wave 6 shared types (API.md "Wave 6 pins") ---------------------------------------------
+
+ComparisonMode = Literal["mom", "qoq", "custom"]
+TrendMetric = Literal["conversion_pct", "revenue", "orders", "aov", "sessions", "net_margin"]
+SmallMultiplesDimension = Literal["device", "region"]
+ExploreFamily = Literal["rate_mix", "segment_diff", "changepoint", "association"]
+SessionTestSource = Literal[
+    "hypothesis",
+    "regression",
+    "timeseries",
+    "distribution",
+    "event_impact",
+    "explore",
+    "root_cause",
+    "kpi",
+]
+SqlColumnRole = Literal["numeric", "date", "categorical", "boolean", "id"]
 
 
 class Verdict(ApiModel):
@@ -163,6 +189,20 @@ class KpiLens(ApiModel):
     badge: Badge
 
 
+class SparklinePoint(ApiModel):
+    period: str
+    value: float
+
+
+class ComparisonWindowSpec(ApiModel):
+    """Explicit custom comparison periods (API.md Wave 6 pin 1b)."""
+
+    current_from: dt.date
+    current_to: dt.date
+    previous_from: dt.date
+    previous_to: dt.date
+
+
 class Kpi(ApiModel):
     id: KpiId
     label: str
@@ -190,6 +230,10 @@ class Kpi(ApiModel):
     comparison_window: str | None = Field(
         default=None, description='e.g. "Nov 2026 vs Oct 2026 · per day"'
     )
+    # Wave 6 pin 1c (L-VIZ)
+    sparkline: list[SparklinePoint] | None = Field(
+        default=None, description="Optional monthly sparkline points over the filtered range"
+    )
 
 
 class KpiThresholds(ApiModel):
@@ -213,6 +257,9 @@ class Coef(ApiModel):
 class ErrorDetail(ApiModel):
     code: ErrorCode
     message: str
+    # Wave 6 pin 4b: optional 1-based position for SQL Workbench syntax errors.
+    line: int | None = Field(default=None, ge=1)
+    column: int | None = Field(default=None, ge=1)
 
 
 class ErrorResponse(ApiModel):
@@ -355,6 +402,16 @@ class KpisRequest(ApiModel):
     thresholds: KpiThresholds | None = Field(
         default=None, description="Per-KPI thresholds; a missing KPI uses its default"
     )
+    # Wave 6 pins 1b and 1c (L-VIZ)
+    comparison_mode: ComparisonMode | None = Field(
+        default=None, description="mom | qoq | custom; default preserves MoM"
+    )
+    comparison_window: ComparisonWindowSpec | None = Field(
+        default=None, description="Required when comparison_mode is custom"
+    )
+    include_sparklines: bool | None = Field(
+        default=None, description="True: include monthly sparkline series on each KPI"
+    )
 
 
 class KpisResponse(ApiModel):
@@ -367,6 +424,19 @@ class ChartOptions(ApiModel):
     segment: Segment | None = Field(default=None, description="aov chart only; default all")
     target: Literal["revenue", "net_profit"] | None = Field(
         default=None, description="revenue_bridge only; default revenue"
+    )
+    # Wave 6 pins 1b and 1d (L-VIZ)
+    metric: TrendMetric | None = Field(
+        default=None, description="trend chart metric picker; default conversion_pct"
+    )
+    split_by: SmallMultiplesDimension | None = Field(
+        default=None, description="trend chart small multiples by device or region"
+    )
+    comparison_mode: ComparisonMode | None = Field(
+        default=None, description="Global comparison mode override (mom | qoq | custom)"
+    )
+    comparison_window: ComparisonWindowSpec | None = Field(
+        default=None, description="Explicit date bounds when comparison_mode is custom"
     )
 
 
@@ -509,6 +579,17 @@ class ExpectedRangePoint(ApiModel):
 class TrendLensAdditions(OpenAdditions):
     changepoints: list[TrendAnnotationAdditions]
     expected_range: list[ExpectedRangePoint] | None
+
+
+class SmallMultipleSeries(ApiModel):
+    """One facet of the trend chart's small multiples (API.md Wave 6 pin 1d)."""
+
+    group: str
+    points: list[dict[str, Any]]
+
+
+class TrendDataAdditions(OpenAdditions):
+    small_multiples: list[SmallMultipleSeries] | None = None
 
 
 class BlindspotsRequest(ApiModel):
@@ -869,6 +950,16 @@ class MetricList(ApiModel):
     metrics: list[str]
 
 
+class EventImpactOptions(ApiModel):
+    """Vocabulary for the Event Impact (DiD) studio (API.md Wave 6 pin 3)."""
+
+    metrics: list[MetricOption]
+    segment_by: list[GroupOption]
+    date_min: dt.date | None = None
+    date_max: dt.date | None = None
+    default_preset: StatLabPreset | None = None
+
+
 class StatLabOptionsResponse(ApiModel):
     dataset: str
     filters: list[Literal["date", "channels", "regions", "devices", "tiers"]] = Field(
@@ -878,3 +969,411 @@ class StatLabOptionsResponse(ApiModel):
     regression: RegressionOptions
     timeseries: MetricList
     distribution: MetricList
+    # Wave 6 pin 3 (L-DID). Optional until L-DID populates it; null on datasets without a date col.
+    event_impact: EventImpactOptions | None = None
+
+
+# --- Wave 6: Channel economics (API.md Wave 6 pin 1e; L-VIZ) --------------------------------
+
+
+class ChannelEconomicsRequest(ApiModel):
+    filters: Filters
+    lens: Lens
+    level: Literal["channel", "campaign"] | None = Field(
+        default=None, description="Aggregation level; default channel"
+    )
+    comparison_mode: ComparisonMode | None = None
+    comparison_window: ComparisonWindowSpec | None = None
+
+
+class ChannelEconomicsCi(ApiModel):
+    """95% bootstrap intervals for channel/campaign economics (statistical lens only)."""
+
+    cost_per_order_ci: Interval | None = None
+    roas_ci: Interval | None = None
+    margin_per_session_ci: Interval | None = None
+    net_contribution_per_session_ci: Interval | None = None
+
+
+class ChannelEconomicsRow(ApiModel):
+    name: str
+    channel: str | None = None
+    campaign_id: int | None = None
+    sessions: int = Field(ge=0)
+    orders: int = Field(ge=0)
+    spend: float | None = Field(description="USD; null when spend-scope filters hide spend")
+    revenue: float = Field(description="USD")
+    net_margin: float = Field(description="USD")
+    cost_per_order: float | None = Field(description="spend / orders in USD; null if unpaid/0")
+    roas: float | None = Field(description="revenue / spend ratio; null if unpaid/0")
+    margin_per_session: float | None = Field(description="net_margin / sessions in USD")
+    net_contribution_per_session: float | None = Field(
+        description="(net_margin - spend) / sessions in USD; null if spend is hidden"
+    )
+    small_cell: bool = Field(default=False, description="True when sessions < 30 or orders < 5")
+    ci: ChannelEconomicsCi | None = Field(
+        default=None, description="Statistical lens only; null in traditional mode or small cells"
+    )
+
+
+class ChannelEconomicsSummary(ApiModel):
+    sessions: int = Field(ge=0)
+    orders: int = Field(ge=0)
+    spend: float | None
+    revenue: float
+    net_margin: float
+    cost_per_order: float | None
+    roas: float | None
+    margin_per_session: float | None
+    net_contribution_per_session: float | None
+
+
+class ChannelEconomicsResponse(ApiModel):
+    level: Literal["channel", "campaign"]
+    comparison_window: str | None = None
+    rows: list[ChannelEconomicsRow]
+    overall: ChannelEconomicsSummary
+    spend_note: str | None = None
+    verdict: Verdict | None = None
+    evidence_level: EvidenceLevel
+    sql: SqlTrace
+
+
+# --- Wave 6: Insight engine (API.md Wave 6 pin 2; L-INSIGHTS) -------------------------------
+
+
+class ExploreRequest(ApiModel):
+    filters: Filters
+    families: list[ExploreFamily] | None = Field(
+        default=None, description="Finding families to scan; omitted means all four"
+    )
+    alpha: float = Field(default_factory=lambda: 0.05, gt=0, lt=1, description="Default 0.05")
+    min_n: int = Field(
+        default_factory=lambda: 30,
+        ge=5,
+        le=1000,
+        description="Small-cell floor; slices below this are flagged and shrunk",
+    )
+    max_findings: int = Field(
+        default_factory=lambda: 20, ge=1, le=100, description="Max ranked findings returned"
+    )
+
+
+class ExploreFinding(ApiModel):
+    id: str
+    family: ExploreFamily
+    title: str
+    summary: str
+    metric: str
+    dimension: str | None = None
+    segment: str | None = None
+    verdict: Verdict
+    evidence_level: EvidenceLevel
+    p_value: Probability | None
+    q_value: Probability | None = Field(description="BH-FDR adjusted across the entire scan")
+    significant_after_fdr: bool
+    dollar_impact: DollarImpact | None = None
+    effect_rank_score: float = Field(ge=0)
+    small_cell: bool = False
+    adjusted_estimate: float | None = Field(
+        default=None, description="Small-sample adjusted estimate when small_cell is true"
+    )
+    investigate: StatLabPreset
+    sql: SqlTrace = Field(description="Exact parameterized SQL that produced this finding")
+
+
+class ExploreResponse(ApiModel):
+    dataset: str
+    comparison_window: str | None = None
+    fdr_method: Literal["bh"]
+    alpha: Probability
+    n_tests: int = Field(ge=0)
+    n_significant: int = Field(ge=0)
+    min_n: int = Field(ge=5)
+    small_cells_suppressed: int = Field(ge=0)
+    findings: list[ExploreFinding]
+    sql: SqlTrace
+
+
+class WhatChangedRequest(ApiModel):
+    filters: Filters
+    limit: int = Field(default_factory=lambda: 3, ge=1, le=10, description="Default 3 findings")
+    comparison_mode: ComparisonMode | None = None
+    comparison_window: ComparisonWindowSpec | None = None
+
+
+class WhatChangedFinding(ApiModel):
+    id: str
+    rank: int = Field(ge=1)
+    category: ExploreFamily
+    title: str
+    summary: str
+    metric: str
+    verdict: Verdict
+    evidence_level: EvidenceLevel
+    dollar_impact: DollarImpact | None = None
+    q_value: Probability | None = None
+    investigate: StatLabPreset
+    sql: SqlTrace
+
+
+class WhatChangedResponse(ApiModel):
+    dataset: str
+    comparison_window: str
+    headline: str
+    findings: list[WhatChangedFinding]
+    n_total_scanned: int = Field(ge=0)
+    sql: SqlTrace
+
+
+class RootCauseRequest(ApiModel):
+    filters: Filters
+    metric: str = Field(default_factory=lambda: "converted", description="Default converted")
+    dimensions: list[str] | None = Field(
+        default=None, description="Dimensions to decompose; omitted means all eligible"
+    )
+    comparison_mode: ComparisonMode | None = None
+    comparison_window: ComparisonWindowSpec | None = None
+
+
+class RootCauseSegmentDriver(ApiModel):
+    segment: str
+    n_previous: int = Field(ge=0)
+    n_current: int = Field(ge=0)
+    previous_value: float
+    current_value: float
+    change: float
+    change_ci: Interval | None = None
+    previous_share_pct: float = Field(ge=0, le=100)
+    current_share_pct: float = Field(ge=0, le=100)
+    rate_effect: float
+    mix_effect: float
+    small_cell: bool = False
+    adjusted_value: float | None = None
+
+
+class RootCauseDimension(ApiModel):
+    dimension: str
+    total_change: float
+    total_change_ci: Interval | None = None
+    rate_effect: float
+    rate_effect_ci: Interval | None = None
+    mix_effect: float
+    mix_effect_ci: Interval | None = None
+    mix_share_pct: float | None = Field(
+        default=None, ge=0, le=100, description="Share of |rate| + |mix| attributable to mix"
+    )
+    simpson_detected: bool
+    segments_up: int = Field(ge=0)
+    segments_total: int = Field(ge=0)
+    sign_test_p: Probability | None = None
+    cmh_p: Probability | None = None
+    small_cells: int = Field(ge=0)
+    drivers: list[RootCauseSegmentDriver]
+    verdict: Verdict
+    evidence_level: EvidenceLevel
+    investigate: StatLabPreset
+    sql: SqlTrace
+
+
+class RootCauseResponse(ApiModel):
+    dataset: str
+    metric: str
+    unit: VerdictUnit
+    comparison_window: str
+    overall_previous: float
+    overall_current: float
+    total_change: float
+    dimensions: list[RootCauseDimension]
+    sql: SqlTrace
+
+
+class SessionTestRecord(ApiModel):
+    id: str
+    ran_at: str = Field(description="ISO-8601 UTC timestamp")
+    source: SessionTestSource
+    label: str
+    metric: str
+    p_value: Probability | None = None
+    verdict_state: VerdictState | None = None
+    sql: SqlTrace
+
+
+class SessionBudgetRequest(ApiModel):
+    alpha: float = Field(default_factory=lambda: 0.05, gt=0, lt=1, description="Default 0.05")
+    tests: list[SessionTestRecord]
+
+
+class SessionBudgetEntry(ApiModel):
+    id: str
+    ran_at: str
+    source: SessionTestSource
+    label: str
+    metric: str
+    p_value: Probability | None
+    q_value: Probability | None
+    raw_significant: bool
+    fdr_significant: bool
+    flipped_by_fdr: bool
+    verdict_state: VerdictState | None = None
+    sql: SqlTrace
+
+
+class SessionBudgetResponse(ApiModel):
+    n_tests: int = Field(ge=0)
+    n_with_p: int = Field(ge=0)
+    alpha: Probability
+    fdr_method: Literal["bh"]
+    n_raw_significant: int = Field(ge=0)
+    n_fdr_significant: int = Field(ge=0)
+    badge_text: str = Field(description='e.g. "7 tests this session · FDR-adjusted"')
+    warning: str | None = None
+    entries: list[SessionBudgetEntry]
+    sql: SqlTrace = Field(description="Aggregated SQL audit trail of every logged session test")
+
+
+# --- Wave 6: Event Impact / Difference-in-Differences (API.md Wave 6 pin 3; L-DID) ----------
+
+
+class EventImpactRequest(ApiModel):
+    filters: Filters
+    metric: str
+    event_date: dt.date = Field(description="First day of the post-event window (ISO date)")
+    segment_by: str = Field(description='Grouping dimension, e.g. "device"')
+    treated: str = Field(description='Treated segment, e.g. "mobile"')
+    control: str = Field(description='Control segment, e.g. "desktop"')
+    pre_weeks: int = Field(default_factory=lambda: 8, ge=2, le=52, description="Default 8 weeks")
+    post_weeks: int = Field(default_factory=lambda: 8, ge=2, le=52, description="Default 8 weeks")
+    freq: Literal["W", "D"] = Field(default_factory=lambda: "W", description="Default W")
+    alpha: float = Field(default_factory=lambda: 0.05, gt=0, lt=1, description="Default 0.05")
+    threshold: float | None = Field(
+        default=None, gt=0, description="Action threshold in `unit`; omitted uses metric default"
+    )
+
+
+class PreTrendCheck(ApiModel):
+    joint_p_value: Probability | None
+    passed: bool
+    lead_periods: int = Field(ge=0)
+    max_abs_lead: float | None = None
+    note: str
+
+
+class DidGroupMeans(ApiModel):
+    treated_pre: float
+    treated_post: float
+    control_pre: float
+    control_post: float
+    treated_diff: float
+    control_diff: float
+    n_treated_pre: int = Field(ge=0)
+    n_treated_post: int = Field(ge=0)
+    n_control_pre: int = Field(ge=0)
+    n_control_post: int = Field(ge=0)
+
+
+class EventStudyPoint(ApiModel):
+    rel_period: int = Field(description="Periods relative to event_date (-1 is omitted reference)")
+    period_start: dt.date
+    estimate: float
+    ci_low: float | None = None
+    ci_high: float | None = None
+    p_value: Probability | None = None
+    is_reference: bool = False
+
+
+class ParallelTrendPoint(ApiModel):
+    rel_period: int
+    period_start: dt.date
+    treated_value: float
+    control_value: float
+    treated_n: int = Field(ge=0)
+    control_n: int = Field(ge=0)
+
+
+class EventImpactResponse(ApiModel):
+    metric: str
+    event_date: dt.date
+    segment_by: str
+    treated: str
+    control: str
+    freq: Literal["W", "D"]
+    att: float = Field(description="Difference-in-differences ATT estimate, in `unit`")
+    se: float = Field(ge=0, description="Week-clustered standard error, in `unit`")
+    ci_low: float
+    ci_high: float
+    p_value: Probability
+    unit: VerdictUnit
+    cluster_unit: Literal["week"]
+    n_clusters: int = Field(ge=1)
+    df: int | None = Field(default=None, ge=1)
+    verdict: Verdict
+    pre_trend: PreTrendCheck
+    group_means: DidGroupMeans
+    event_study: list[EventStudyPoint]
+    parallel_trends: list[ParallelTrendPoint]
+    dollar_impact: DollarImpact | None = None
+    interpretation: Interpretation
+    sql: SqlTrace
+
+
+# --- Wave 6: SQL Workbench (API.md Wave 6 pin 4; L-SQL-API / L-SQL-UI) ----------------------
+
+
+class SqlSchemaColumn(ApiModel):
+    name: str
+    dtype: str
+    role: SqlColumnRole
+    nullable: bool = True
+
+
+class SqlSchemaObject(ApiModel):
+    name: str
+    kind: Literal["view", "table"]
+    row_count: int = Field(ge=0)
+    columns: list[SqlSchemaColumn]
+
+
+class SqlSchemaResponse(ApiModel):
+    dataset: str
+    dataset_name: str
+    source: Literal["builtin", "upload"]
+    total_rows: int = Field(ge=0)
+    objects: list[SqlSchemaObject] = Field(description="Governed vw_* views first, then tables")
+
+
+class SqlQueryRequest(ApiModel):
+    dataset: str
+    sql: str = Field(min_length=1, max_length=20_000)
+    params: list[Any] | None = Field(
+        default=None, description="Optional bound ? parameters (e.g. from SQL Inspector)"
+    )
+    limit: int = Field(
+        default_factory=lambda: 1000,
+        ge=1,
+        le=10_000,
+        description="Display row cap; default 1000, max 10000",
+    )
+
+
+class SqlResultColumn(ApiModel):
+    name: str
+    dtype: str
+    role: SqlColumnRole
+
+
+class SqlQueryResponse(ApiModel):
+    dataset: str
+    columns: list[SqlResultColumn]
+    rows: list[list[Any]]
+    row_count: int = Field(ge=0)
+    truncated: bool
+    limit: int = Field(ge=1, le=10_000)
+    elapsed_ms: float = Field(ge=0)
+    sql: SqlTrace
+
+
+class SqlExportRequest(ApiModel):
+    dataset: str
+    sql: str = Field(min_length=1, max_length=20_000)
+    params: list[Any] | None = None

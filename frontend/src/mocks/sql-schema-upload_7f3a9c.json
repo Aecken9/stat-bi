@@ -1,0 +1,51 @@
+{
+  "dataset": "upload_7f3a9c",
+  "dataset_name": "marketing_leads.csv",
+  "source": "upload",
+  "total_rows": 1200,
+  "objects": [
+    {
+      "name": "marketing_leads",
+      "kind": "table",
+      "row_count": 1200,
+      "columns": [
+        {
+          "name": "lead_id",
+          "dtype": "BIGINT",
+          "role": "id",
+          "nullable": false
+        },
+        {
+          "name": "deal_value",
+          "dtype": "DOUBLE",
+          "role": "numeric",
+          "nullable": true
+        },
+        {
+          "name": "touchpoints",
+          "dtype": "INTEGER",
+          "role": "numeric",
+          "nullable": false
+        },
+        {
+          "name": "source",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": false
+        },
+        {
+          "name": "region",
+          "dtype": "VARCHAR",
+          "role": "categorical",
+          "nullable": false
+        },
+        {
+          "name": "created_date",
+          "dtype": "DATE",
+          "role": "date",
+          "nullable": false
+        }
+      ]
+    }
+  ]
+}
