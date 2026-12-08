@@ -320,11 +320,13 @@ def test_continuous_hypothesis_uses_the_pinned_shape(api_client):
     body["groups"] = ["2026-Q2", "2026-Q3"]
     response = post(api_client, "/api/statlab/hypothesis", body)
     result = response["result"]
-    assert result["test"] == "mann_whitney_u"
-    assert {"estimand", "diff", "u", "df", "rank_biserial", "mde", "mde_units"} <= set(result)
+    assert result["test"] == "welch_t"
+    assert response["continuous_method"] == "welch_bca"
+    assert {"estimand", "diff", "t", "df", "cohens_d", "mde", "mde_units"} <= set(result)
+    assert "power" not in result
     assert set(result["groups"][0]) == {"name", "n", "mean", "median", "sd", "ci_low", "ci_high"}
     assert [g["n"] for g in result["groups"]] == [1940, 1964]
-    assert result["diff"] == pytest.approx(89.60 - 93.30)
+    assert result["diff"] == pytest.approx(22.545, abs=0.01)
     assert set(response["charts"]) == {"group_summaries", "bootstrap_diff"}
 
 

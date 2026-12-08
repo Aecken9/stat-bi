@@ -59,9 +59,13 @@ def test_t1_the_november_conversion_drop_is_noise(api_client, spots):
     spot = spots["phantom_crisis"]
     assert spot["evidence"]["p_value"] == pytest.approx(kpi["lens"]["p_value"])
     assert spot["evidence"]["z"] == pytest.approx(-1.019, abs=0.001)
-    result = run_preset(api_client, spot)["result"]
+    preset_response = run_preset(api_client, spot)
+    result = preset_response["result"]
     assert [g["successes"] for g in result["groups"]] == [600, 550]
-    assert result["p_value"] == pytest.approx(spot["evidence"]["p_value"])
+    # Hypothesis endpoint clusters by customer_id (p = 0.3124 vs unclustered blindspot 0.3080).
+    assert result["p_value"] == pytest.approx(spot["evidence"]["p_value"], abs=0.01)
+    assert preset_response["clustered_by"] == "customer_id"
+    assert preset_response["verdict"]["state"] == "inconclusive"
 
 
 def test_t2_the_channel_overlay_flags_simpsons_paradox(api_client, spots):
