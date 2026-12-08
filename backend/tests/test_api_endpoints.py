@@ -379,10 +379,13 @@ def test_weekly_series_sum_days_and_re_derive_ratios(api_client, novacart):
     assert first["observed"] == pytest.approx(latency)
 
 
-@pytest.mark.parametrize(("statistic", "col", "q"), [
-    ("p75", "p75_checkout_latency_ms", 0.75),
-    ("p95", "p95_checkout_latency_ms", 0.95),
-])
+@pytest.mark.parametrize(
+    ("statistic", "col", "q"),
+    [
+        ("p75", "p75_checkout_latency_ms", 0.75),
+        ("p95", "p95_checkout_latency_ms", 0.95),
+    ],
+)
 def test_latency_percentiles_match_view_and_weekly_quantiles(
     api_client, novacart, statistic, col, q
 ):
