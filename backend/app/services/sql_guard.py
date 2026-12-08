@@ -12,6 +12,12 @@ and AST serializer (`json_serialize_sql`) to enforce:
 - Base-table validation: rejects string-literal and quoted-identifier replacement scans (and
   enforces membership in `allowed_tables` when the active dataset catalog is supplied).
 - Scalar function denylist blocking environment/config/secret/file/HTTP probing.
+- Size bounds on scalar functions whose output size an argument sets (`range()` as a list,
+  `repeat`, `lpad`/`rpad`, `list_resize`, `format`/`printf` widths, `bar`): DuckDB builds such a
+  value in one step that `conn.interrupt()` cannot stop, so the 10 s timeout alone cannot.
+
+`precheck_sql` runs every check except catalog membership, so the workbench can refuse a query
+before it opens a dataset; `validate_sql(..., allowed_tables=...)` then checks membership.
 
 No FastAPI imports: raises `SqlGuardError` with a contract error code (`sql_forbidden` or
 `sql_syntax_error`) and optional 1-based `line` / `column`.
@@ -23,6 +29,7 @@ import json
 import re
 from collections.abc import Collection
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
 import duckdb
@@ -115,9 +122,46 @@ FORBIDDEN_SCALAR_FUNCTIONS: frozenset[str] = frozenset(
 )
 
 ALLOWED_SCHEMAS: frozenset[str] = frozenset({"", "main"})
+_SYSTEM_VIEW_PREFIXES = ("duckdb_", "pragma_", "pg_", "information_schema")
+_SYSTEM_VIEWS = frozenset(
+    {"sqlite_master", "sqlite_schema", "sqlite_temp_master", "sqlite_temp_schema"}
+)
 _SAFE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 _LINE_RE = re.compile(r"LINE\s+(\d+)\s*:", re.IGNORECASE)
 _DOLLAR_TAG_RE = re.compile(r"\$[A-Za-z_0-9]*\$")
+
+# Scalar functions whose output size is set by an argument. DuckDB builds such a value in one
+# step that `conn.interrupt()` cannot stop (measured on DuckDB 2.0.1: `SELECT range(2000000000)`,
+# `list_resize([1], 500000000)` and `repeat([1, 2, 3], 300000000)` ran for minutes after the
+# interrupt, and `lpad('x', 2000000000, 'y')` for 16 s). Their size arguments must be integer
+# literals, one call may produce at most `MAX_AMPLIFIER_SIZE` items, and the product over all such
+# calls in one statement (which covers nesting, e.g. a `range()` in a lambda over another
+# `range()`) at most `MAX_AMPLIFIER_PRODUCT`. The table-function forms (`FROM range(...)`) stream
+# and stay interruptible, so they are not bounded here.
+MAX_AMPLIFIER_SIZE = 1_000_000
+MAX_AMPLIFIER_PRODUCT = 10_000_000
+_SIZE_ARGUMENT: dict[str, int] = {
+    "array_resize": 1,
+    "list_resize": 1,
+    "lpad": 1,
+    "repeat": 1,
+    "rpad": 1,
+}
+_SEQUENCE_FUNCTIONS = frozenset({"generate_series", "range"})
+_FORMAT_FUNCTIONS = frozenset({"format", "printf"})
+_BAR_WIDTH_ARGUMENT = 3  # bar(x, min, max[, width])
+_FORMAT_SPEC_RE = re.compile(r"\{[^{}]*\}|%[^A-Za-z%]*")
+_DIGITS_RE = re.compile(r"\d+")
+
+
+class _DeferredCatalog:
+    """Marker for `precheck_sql`: every check except membership in the dataset catalog."""
+
+    def __repr__(self) -> str:
+        return "DEFERRED_CATALOG"
+
+
+DEFERRED_CATALOG: Any = _DeferredCatalog()
 
 _PARSER_CONFIG: dict[str, Any] = {
     "enable_external_access": False,
@@ -276,9 +320,33 @@ def _parse_error_position(err_text: str) -> tuple[int | None, int | None]:
                 prefix_end = m.end()
                 if prefix_end < len(text) and text[prefix_end] == " ":
                     prefix_end += 1
-                col = max(1, caret_pos - prefix_end + 1)
+                # DuckDB elides the start of a long line ("LINE 1: ...tail"): no column then.
+                if not text.startswith("...", prefix_end):
+                    col = max(1, caret_pos - prefix_end + 1)
             break
     return line, col
+
+
+def error_position(err_text: str, original_sql: str) -> tuple[int | None, int | None]:
+    """1-based (line, column) of a DuckDB error on `original_sql.strip()`, in `original_sql`.
+
+    The guard and the workbench run the stripped text, so leading blank lines and indentation
+    of the first line are added back to report the position the user sees in the editor.
+    """
+    line, col = _parse_error_position(err_text)
+    return shift_position(original_sql, line, col)
+
+
+def shift_position(
+    original_sql: str, line: int | None, col: int | None
+) -> tuple[int | None, int | None]:
+    """Map a position in `original_sql.strip()` back to `original_sql`."""
+    if line is None:
+        return None, col
+    prefix = original_sql[: len(original_sql) - len(original_sql.lstrip())]
+    if line == 1 and col is not None:
+        col += len(prefix) - (prefix.rfind("\n") + 1)
+    return line + prefix.count("\n"), col
 
 
 def _strip_explain_prefix(sql: str, tokens: list[SqlToken]) -> str:
@@ -355,6 +423,135 @@ def _span_starts_quoted_or_literal(sql: str, loc: Any, length: Any) -> bool:
     return False
 
 
+def _not_in_catalog(name: str, allowed_tables: frozenset[str] | None) -> bool:
+    if allowed_tables is None or allowed_tables is DEFERRED_CATALOG:
+        return False
+    return name.lower() not in allowed_tables
+
+
+def _integer_literal(arg: Any) -> int | None:
+    """The value of an integer literal argument (`5`, `-5`, `1e6`), else None."""
+    expr = arg.get("expression") if isinstance(arg, dict) else None
+    if not isinstance(expr, dict) or expr.get("class") != "CONSTANT":
+        return None
+    literal = expr.get("literal")
+    if not isinstance(literal, dict) or literal.get("kind") not in ("INTEGER", "NUMERIC"):
+        return None
+    try:
+        value = Decimal(str(literal.get("text")))
+    except InvalidOperation:
+        return None
+    if not value.is_finite() or value != value.to_integral_value():
+        return None
+    return int(value)
+
+
+def _string_literal(arg: Any) -> str | None:
+    expr = arg.get("expression") if isinstance(arg, dict) else None
+    if not isinstance(expr, dict) or expr.get("class") != "CONSTANT":
+        return None
+    literal = expr.get("literal")
+    if not isinstance(literal, dict) or literal.get("kind") != "STRING":
+        return None
+    return str(literal.get("text") or "")
+
+
+def _too_large(fn_name: str, detail: str) -> SqlGuardError:
+    return SqlGuardError(
+        "sql_forbidden",
+        f"{fn_name}() {detail} In the SQL Workbench its size must be an integer literal of at "
+        f"most {MAX_AMPLIFIER_SIZE:,}; use the table function FROM range(...) for long sequences.",
+    )
+
+
+def _amplifier_size(fn_name: str, args: list[Any]) -> int | None:
+    """Items one call can produce, None for a function that is not size-controlled.
+
+    Raises `SqlGuardError` when the size is not an integer literal within the bound.
+    """
+    if fn_name in _SEQUENCE_FUNCTIONS:
+        values = [_integer_literal(a) for a in args]
+        if not 1 <= len(values) <= 3 or any(v is None for v in values):
+            raise _too_large(fn_name, "needs integer literal bounds.")
+        ints = [int(v) for v in values if v is not None]
+        start, stop = (0, ints[0]) if len(ints) == 1 else (ints[0], ints[1])
+        step = ints[2] if len(ints) == 3 else 1
+        span = abs(stop - start) // max(abs(step), 1) + 1
+        if span > MAX_AMPLIFIER_SIZE:
+            raise _too_large(fn_name, "would produce too many values.")
+        return span
+    if fn_name in _SIZE_ARGUMENT:
+        index = _SIZE_ARGUMENT[fn_name]
+        size = _integer_literal(args[index]) if len(args) > index else None
+        if size is None:
+            raise _too_large(fn_name, "needs an integer literal size.")
+        if abs(size) > MAX_AMPLIFIER_SIZE:
+            raise _too_large(fn_name, "would produce too large a value.")
+        return max(abs(size), 1)
+    if fn_name in _FORMAT_FUNCTIONS:
+        fmt = _string_literal(args[0]) if args else None
+        if fmt is None:
+            raise SqlGuardError(
+                "sql_forbidden", f"{fn_name}() needs a string literal format in the SQL Workbench."
+            )
+        widest = 1
+        for spec in _FORMAT_SPEC_RE.findall(fmt):
+            if "*" in spec:
+                raise SqlGuardError(
+                    "sql_forbidden", f"{fn_name}() widths taken from arguments are not permitted."
+                )
+            for digits in _DIGITS_RE.findall(spec):
+                widest = max(widest, int(digits[:9]) if len(digits) <= 9 else 10**9)
+        if widest > MAX_AMPLIFIER_SIZE:
+            raise _too_large(fn_name, "has a field width that is too large.")
+        return widest
+    if fn_name == "bar" and len(args) > _BAR_WIDTH_ARGUMENT:
+        width = _integer_literal(args[_BAR_WIDTH_ARGUMENT])
+        if width is None:
+            raise _too_large(fn_name, "needs an integer literal width.")
+        if abs(width) > MAX_AMPLIFIER_SIZE:
+            raise _too_large(fn_name, "has a width that is too large.")
+        return max(abs(width), 1)
+    return None
+
+
+def _check_amplifiers(node: Any) -> int:
+    """Validate every size-controlled scalar call; return the product of their sizes."""
+    product = 1
+    if isinstance(node, list):
+        for item in node:
+            product *= _check_amplifiers(item)
+            _check_product(product)
+        return product
+    if not isinstance(node, dict):
+        return product
+    children: dict[str, Any] = node
+    if node.get("type") == "TABLE_FUNCTION" and isinstance(node.get("function"), dict):
+        # The streamed table function itself is not bounded; its arguments are.
+        children = {k: v for k, v in node.items() if k != "function"}
+        product *= _check_amplifiers(node["function"].get("arguments") or [])
+        _check_product(product)
+    elif node.get("class") == "FUNCTION":
+        name = str(node.get("function_name") or "").lower()
+        size = _amplifier_size(name, list(node.get("arguments") or []))
+        if size is not None:
+            product *= size
+            _check_product(product)
+    for value in children.values():
+        product *= _check_amplifiers(value)
+        _check_product(product)
+    return product
+
+
+def _check_product(product: int) -> None:
+    if product > MAX_AMPLIFIER_PRODUCT:
+        raise SqlGuardError(
+            "sql_forbidden",
+            "Together the range(), repeat(), pad, resize and format calls in this query could "
+            f"build more than {MAX_AMPLIFIER_PRODUCT:,} items; use FROM range(...) instead.",
+        )
+
+
 def _validate_base_table(
     node: dict[str, Any],
     *,
@@ -384,7 +581,7 @@ def _validate_base_table(
     loc = node.get("query_location")
     length = node.get("query_location_length")
     if allowed_tables is not None:
-        if low_table not in allowed_tables:
+        if allowed_tables is not DEFERRED_CATALOG and low_table not in allowed_tables:
             raise SqlGuardError(
                 "sql_forbidden",
                 f"Table or view '{table}' is not in the active dataset catalog.",
@@ -402,6 +599,13 @@ def _validate_base_table(
         raise SqlGuardError(
             "sql_forbidden",
             f"File or quoted-identifier scan '{table}' is not permitted in table position.",
+        )
+    # ...and DuckDB's built-in catalog views (`duckdb_settings`, `sqlite_master`, ...), which
+    # resolve without a schema; with a catalog they are simply not in it.
+    if low_table.startswith(_SYSTEM_VIEW_PREFIXES) or low_table in _SYSTEM_VIEWS:
+        raise SqlGuardError(
+            "sql_forbidden",
+            f"System catalog view '{table}' is not permitted in the read-only SQL Workbench.",
         )
 
 
@@ -440,7 +644,7 @@ def _validate_table_function(
                 "sql_forbidden",
                 "pragma_table_info accepts only a plain table or view identifier.",
             )
-        if allowed_tables is not None and text.lower() not in allowed_tables:
+        if _not_in_catalog(text, allowed_tables):
             raise SqlGuardError(
                 "sql_forbidden",
                 f"Table or view '{text}' is not in the active dataset catalog.",
@@ -459,7 +663,7 @@ def _validate_show_ref(
     allowed_tables: frozenset[str] | None,
 ) -> None:
     show_type = str(node.get("show_type") or "")
-    if show_type == "DESCRIBE":
+    if show_type in ("DESCRIBE", "SHOW"):  # DESCRIBE <t>, DESC <t>, SHOW <t>
         query = node.get("query")
         if query is not None:
             _walk_ast(query, sql=sql, cte_names=cte_names, allowed_tables=allowed_tables)
@@ -470,7 +674,7 @@ def _validate_show_ref(
                     "sql_forbidden",
                     f"DESCRIBE target '{tname}' is not permitted.",
                 )
-            if allowed_tables is not None and tname.lower() not in allowed_tables:
+            if _not_in_catalog(tname, allowed_tables):
                 raise SqlGuardError(
                     "sql_forbidden",
                     f"Table or view '{tname}' is not in the active dataset catalog.",
@@ -555,6 +759,16 @@ def _walk_ast(
         _walk_ast(value, sql=sql, cte_names=local_ctes, allowed_tables=allowed_tables)
 
 
+def precheck_sql(sql: str) -> str:
+    """Every `validate_sql` check except membership in the dataset catalog.
+
+    The workbench runs this before it opens the dataset, so a forbidden or malformed query is
+    refused without touching any database; `validate_sql(..., allowed_tables=...)` then runs on
+    the dataset's own catalog.
+    """
+    return validate_sql(sql, allowed_tables=DEFERRED_CATALOG)
+
+
 def validate_sql(
     sql: str,
     *,
@@ -572,7 +786,19 @@ def validate_sql(
       string-literal and quoted-identifier replacement scans (and enforce `allowed_tables`
       catalog membership when supplied), and block forbidden scalar functions.
     """
-    stripped = sql.strip()
+    try:
+        return _validate(sql.strip(), allowed_tables=allowed_tables, allow_explain=_allow_explain)
+    except SqlGuardError as exc:
+        exc.line, exc.column = shift_position(sql, exc.line, exc.column)
+        raise
+
+
+def _validate(
+    stripped: str,
+    *,
+    allowed_tables: Collection[str] | None,
+    allow_explain: bool,
+) -> str:
     if not stripped:
         raise SqlGuardError("sql_syntax_error", "SQL query cannot be empty.")
 
@@ -580,9 +806,11 @@ def validate_sql(
     if not tokens:
         raise SqlGuardError("sql_syntax_error", "SQL query contains no executable statement.")
 
-    normalized_allowed = (
-        frozenset(name.lower() for name in allowed_tables) if allowed_tables is not None else None
-    )
+    normalized_allowed: frozenset[str] | None
+    if allowed_tables is None or allowed_tables is DEFERRED_CATALOG:
+        normalized_allowed = allowed_tables
+    else:
+        normalized_allowed = frozenset(name.lower() for name in allowed_tables)
 
     con = duckdb.connect(":memory:", config=_PARSER_CONFIG)
     try:
@@ -597,7 +825,7 @@ def validate_sql(
 
         stmt_type = _statement_type(statements[0])
         if stmt_type == duckdb.StatementType.EXPLAIN:
-            if not _allow_explain:
+            if not allow_explain:
                 raise SqlGuardError("sql_forbidden", "Nested EXPLAIN statements are not permitted.")
             inner_sql = _strip_explain_prefix(stripped, tokens)
             validate_sql(inner_sql, allowed_tables=normalized_allowed, _allow_explain=False)
@@ -635,6 +863,7 @@ def validate_sql(
             cte_names=frozenset(),
             allowed_tables=normalized_allowed,
         )
+        _check_amplifiers(ast)
         return stripped
     finally:
         con.close()

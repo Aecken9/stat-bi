@@ -1,40 +1,80 @@
-"""Stub router for the SQL Workbench API (API.md Wave 6 pin 4; filled in by L-SQL-API)."""
+"""SQL Workbench API (API.md Wave 6 pin 4; DESIGN.md §6.1): schema, read-only query, CSV export.
 
-import csv
-import io
-import json
+Security, in order of strength (pin 4b):
+1. Every query runs on `get_conn(dataset, read_only=True)`, which applies `READ_ONLY_CONFIG`
+   (no external access, no extension loading, 1 GB memory, 2 threads, 128 MB temp, locked
+   configuration): the primary control.
+2. `sql_guard.precheck_sql` refuses forbidden or malformed SQL before any database is opened,
+   and `sql_guard.validate_sql(..., allowed_tables=...)` then checks it against the active
+   dataset's own tables and views, so an upload only ever sees its own table.
+3. `services.sql_workbench` bounds each request's DuckDB time (10 s, `conn.interrupt()`), the
+   rows returned (`limit`, 1,000,000 for exports) and the size of a displayed result.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
+import duckdb
 from fastapi import APIRouter
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 
-from app.routers.common import DatasetNotFoundError
-from app.routers.datasets import MOCKS_DIR
+from app.db.database import NOVACART_DATASET, get_conn
+from app.routers import registry
+from app.routers.common import DatasetNotFoundError, check_input
+from app.routers.datasets import NOVACART_NAME
 from app.schemas import (
     SqlExportRequest,
     SqlQueryRequest,
     SqlQueryResponse,
     SqlSchemaResponse,
 )
-from app.services.sql_guard import count_placeholders, validate_sql
+from app.services import sql_workbench as wb
+from app.services.sql_guard import count_placeholders, precheck_sql, validate_sql
 
 router = APIRouter()
 
-_STUB_SCHEMAS = {"novacart", "upload_7f3a9c"}
+TRACE_LABEL = "SQL Workbench query"
 
 
-def _load_mock(name: str) -> Any:
-    return json.loads((MOCKS_DIR / f"{name}.json").read_text(encoding="utf-8"))
+@contextmanager
+def _open(dataset: str) -> Iterator[tuple[duckdb.DuckDBPyConnection, registry.Upload | None]]:
+    """The dataset's hardened read-only connection (closed on exit) and its upload record."""
+    conn, upload = _connect(dataset)
+    try:
+        yield conn, upload
+    finally:
+        conn.close()
 
 
-def _check_params(sql: str, params: list[Any] | None) -> None:
-    if params is None:
-        return
+def _connect(dataset: str) -> tuple[duckdb.DuckDBPyConnection, registry.Upload | None]:
+    upload = None
+    if dataset != NOVACART_DATASET:
+        upload = registry.find(dataset)
+        if upload is None:
+            raise DatasetNotFoundError(f"Dataset {dataset[:64]!r} was not found.")
+    try:
+        return get_conn(dataset, read_only=True), upload
+    except (FileNotFoundError, ValueError) as error:  # its message holds a server path
+        raise DatasetNotFoundError(f"Dataset {dataset[:64]!r} has not been built.") from error
+
+
+def _check_params(sql: str, params: list[Any] | None) -> list[Any]:
+    values = list(params or [])
+    check_input(values)
     expected = count_placeholders(sql)
-    if len(params) != expected:
+    if len(values) != expected:
         raise ValueError(
-            f"Parameter count mismatch: query has {expected} '?' placeholders, got {len(params)}."
+            f"Parameter count mismatch: query has {expected} '?' placeholders, got {len(values)}."
         )
+    return values
+
+
+def _validated(conn: duckdb.DuckDBPyConnection, sql: str) -> str:
+    return validate_sql(sql, allowed_tables=wb.allowed_tables(conn))
 
 
 @router.get(
@@ -43,10 +83,32 @@ def _check_params(sql: str, params: list[Any] | None) -> None:
     response_model_exclude_unset=True,
 )
 def sql_schema(dataset: str) -> Any:
-    # Stub until L-SQL-API introspects DuckDB views and base tables live.
-    if dataset not in _STUB_SCHEMAS:
-        raise DatasetNotFoundError(f"Dataset {dataset!r} not found.")
-    return _load_mock(f"sql-schema-{dataset}")
+    with _open(dataset) as (conn, upload):
+        objects = wb.list_catalog(conn)
+    profile = {c.name: c for c in upload.profile.columns} if upload else {}
+    payload_objects = []
+    for obj in objects:
+        columns = []
+        for col in obj.columns:
+            known = profile.get(col.name) if upload and obj.name == upload.profile.table else None
+            role = wb.column_role(col.name, col.dtype)
+            nullable = col.nullable
+            if known is not None:
+                role = "boolean" if col.dtype.upper() == "BOOLEAN" else known.role
+                nullable = known.n_missing > 0
+            columns.append(
+                {"name": col.name, "dtype": col.dtype, "role": role, "nullable": nullable}
+            )
+        payload_objects.append(
+            {"name": obj.name, "kind": obj.kind, "row_count": obj.row_count, "columns": columns}
+        )
+    return {
+        "dataset": dataset,
+        "dataset_name": upload.name if upload else NOVACART_NAME,
+        "source": "upload" if upload else "builtin",
+        "total_rows": sum(o.row_count for o in objects if o.kind == "table"),
+        "objects": payload_objects,
+    }
 
 
 @router.post(
@@ -55,10 +117,25 @@ def sql_schema(dataset: str) -> Any:
     response_model_exclude_unset=True,
 )
 def sql_query(body: SqlQueryRequest) -> Any:
-    validated = validate_sql(body.sql)
-    _check_params(validated, body.params)
-    # Stub until L-SQL-API executes read-only DuckDB queries with row cap and 10s timeout.
-    return _load_mock("sql-query")
+    params = _check_params(precheck_sql(body.sql), body.params)
+    with _open(body.dataset) as (conn, _):
+        validated = _validated(conn, body.sql)
+        result = wb.run_query(conn, validated, params, body.limit, original_sql=body.sql)
+    return {
+        "dataset": body.dataset,
+        "columns": [{"name": c.name, "dtype": c.dtype, "role": c.role} for c in result.columns],
+        "rows": result.rows,
+        "row_count": len(result.rows),
+        "truncated": result.truncated,
+        "limit": body.limit,
+        "elapsed_ms": round(result.elapsed_ms, 2),
+        "sql": [{"label": TRACE_LABEL, "sql": validated, "params": params}],
+    }
+
+
+def _export_filename(dataset: str) -> str:
+    safe = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in dataset)[:64]
+    return f"{safe}_{dt.datetime.now().strftime('%Y%m%d-%H%M')}.csv"
 
 
 @router.post(
@@ -71,22 +148,20 @@ def sql_query(body: SqlQueryRequest) -> Any:
     },
 )
 def sql_export(body: SqlExportRequest) -> Response:
-    validated = validate_sql(body.sql)
-    _check_params(validated, body.params)
-    # Stub until L-SQL-API streams the full query result up to 1,000,000 rows.
-    mock = _load_mock("sql-query")
-    buf = io.StringIO()
-    writer = csv.writer(buf)
-    writer.writerow([col["name"] for col in mock["columns"]])
-    for row in mock["rows"]:
-        writer.writerow(["" if v is None else v for v in row])
-    safe_dataset = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in body.dataset)
-    return Response(
-        content=buf.getvalue(),
-        media_type="text/csv; charset=utf-8",
-        headers={
-            "Content-Disposition": f'attachment; filename="{safe_dataset}_20261208-0000.csv"',
-            "X-StatLens-Row-Count": str(len(mock["rows"])),
-            "X-StatLens-Truncated": "false",
-        },
-    )
+    params = _check_params(precheck_sql(body.sql), body.params)
+    conn, _ = _connect(body.dataset)
+    try:
+        validated = _validated(conn, body.sql)
+    except BaseException:
+        conn.close()
+        raise
+    # The export owns the connection from here and closes it when the stream ends.
+    export = wb.CsvExport(conn, validated, params, original_sql=body.sql)
+    headers = {"Content-Disposition": f'attachment; filename="{_export_filename(body.dataset)}"'}
+    media_type = "text/csv; charset=utf-8"
+    if export.done:  # small result: already in memory, so the row count can be sent up front
+        content = "".join(export)
+        headers["X-StatLens-Row-Count"] = str(export.row_count)
+        headers["X-StatLens-Truncated"] = "true" if export.truncated else "false"
+        return Response(content=content, media_type=media_type, headers=headers)
+    return StreamingResponse(iter(export), media_type=media_type, headers=headers)
