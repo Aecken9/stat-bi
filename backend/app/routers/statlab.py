@@ -33,11 +33,13 @@ from app.schemas import (
 from app.services import InsufficientDataError, bi_queries, profiler, upload_queries
 from app.services.blindspots import MIN_N
 from app.services.distributions import (
+    concentration_payload,
     describe,
+    fence_outliers,
     histogram_payload,
-    iqr_outliers,
     kde_payload,
     qq_payload,
+    tail_sensitivity,
     trim_sensitivity,
 )
 from app.services.hypothesis import compare_two_groups, wilson_ci
@@ -360,11 +362,62 @@ def statlab_timeseries(body: TimeseriesRequest, db: Db) -> Any:
 # --- Distribution ---------------------------------------------------------------------------
 
 
+def _distribution_segment_frame(
+    conn: Any, filters: Filters, *, metric: str, segment: str
+) -> bi_queries.QueryResult:
+    """Distribution `(id, value)` rows for a NovaCart segment (`retail` or `wholesale`)."""
+    if metric not in bi_queries.DISTRIBUTION_METRICS:
+        raise ValueError(
+            f"Unsupported distribution metric {metric!r}; "
+            f"allowed: {', '.join(bi_queries.DISTRIBUTION_METRICS)}"
+        )
+    grain = bi_queries.DISTRIBUTION_METRICS[metric]
+    col_sql = bi_queries._DISTRIBUTION_COL_SQL[metric]
+    id_col = "order_id" if grain == "order" else "session_id"
+    extra_conds = (
+        ["order_id IS NOT NULL", "is_wholesale = ?"]
+        if grain == "order"
+        else ["is_wholesale = ?"]
+    )
+    where_sql, params = bi_queries.build_filter_clause(
+        filters,
+        extra_conditions=extra_conds,
+        extra_params=[segment == "wholesale"],
+    )
+    sql = (
+        f"SELECT\n"
+        f"    {id_col} AS id,\n"
+        f"    {col_sql} AS value\n"
+        f"FROM vw_sessions\n"
+        f"{where_sql}\n"
+        f"ORDER BY {id_col}"
+    )
+    frame = conn.execute(sql, params).df()
+    return bi_queries.QueryResult(
+        frame=frame,
+        trace=[
+            {
+                "label": f"Distribution values: {metric} ({segment})",
+                "sql": sql,
+                "params": params,
+            }
+        ],
+    )
+
+
 @router.post("/api/statlab/distribution", **_route_options(DistributionResponse))
 def statlab_distribution(body: DistributionRequest, db: Db) -> Any:
     queries = open_lab(db, body)
+    segment = body.segment or "all"
+    if queries.upload is not None and segment != "all":
+        raise ValueError("segment filtering is only supported on the NovaCart dataset")
     if queries.upload is None:
-        frame = queries.run(bi_queries.get_distribution_frame, body.filters, metric=body.metric)
+        if segment == "all":
+            frame = queries.run(bi_queries.get_distribution_frame, body.filters, metric=body.metric)
+        else:
+            frame = queries.run(
+                _distribution_segment_frame, body.filters, metric=body.metric, segment=segment
+            )
     else:
         column = profiler.numeric_metric(queries.upload, body.metric)
         frame = queries.run(
@@ -378,12 +431,52 @@ def statlab_distribution(body: DistributionRequest, db: Db) -> Any:
         ids = profiler.safe_ids(frame["id"])
     values = frame["value"].to_numpy(dtype=float)
     unit = _unit(queries, body.metric)
+    qq_kind = body.qq or ("lognormal" if unit == "usd" and bool((values > 0).all()) else "normal")
     description = describe(values, body.trim_pct, unit=unit)
     histogram = histogram_payload(values, unit=unit)
-    kde, qq = kde_payload(values), qq_payload(values)
-    outliers = iqr_outliers(values, ids, unit=unit)
+    kde = kde_payload(values)
+    qq = qq_payload(values, kind=qq_kind)
+    outliers = fence_outliers(values, ids, unit=unit)
+    tail = tail_sensitivity(values, unit=unit)
+    conc = concentration_payload(values)
     listed = outliers.outliers
-    interpretation = with_statistics(description.interpretation, iqr_fence=outliers.upper_fence)
+    stats_extra: dict[str, float | None] = {
+        "iqr_fence": outliers.iqr_upper_fence,
+        "upper_fence": outliers.upper_fence,
+        "medcouple": outliers.medcouple,
+        "n_outliers": len(outliers.outliers),
+        "n_medcouple_outliers": outliers.n_medcouple,
+        "n_iqr_outliers": outliers.n_iqr,
+        "n_log_iqr_outliers": outliers.n_log_iqr,
+        "n_clipped_qq": len(qq.clipped_points),
+    }
+    if conc is not None:
+        stats_extra.update(
+            {
+                "top_0_1_pct_share": conc.concentration.top_0_1_pct_share,
+                "top_1_pct_share": conc.concentration.top_1_pct_share,
+                "top_0_1_pct_rows": conc.top_0_1_pct_rows,
+                "top_1_pct_rows": conc.top_1_pct_rows,
+                "gini": conc.gini,
+            }
+        )
+    interpretation = with_statistics(description.interpretation, **stats_extra)
+    fence_note = (
+        f"Fences ({outliers.method}): {outliers.n_medcouple:,} flagged by medcouple vs. "
+        f"{outliers.n_iqr:,} by classic 1.5xIQR"
+        + (
+            f" ({outliers.n_log_iqr:,} by log-IQR)."
+            if outliers.n_log_iqr is not None
+            else "."
+        )
+    )
+    interpretation = with_note(interpretation, fence_note)
+    if qq.clipped_points:
+        interpretation = with_note(
+            interpretation,
+            f"Q-Q plot ({qq.kind}): {len(qq.clipped_points):,} extreme point(s) lie outside "
+            "the drawn linear range and are annotated separately.",
+        )
     if queries.upload is not None and len(listed) > MAX_OUTLIERS:
         interpretation = with_note(
             interpretation, f"Of {len(listed):,} outliers the {MAX_OUTLIERS:,} largest are listed."
@@ -398,4 +491,11 @@ def statlab_distribution(body: DistributionRequest, db: Db) -> Any:
         "sensitivity": trim_sensitivity(values, unit=unit).points,
         "interpretation": interpretation,
         "sql": queries.sql,
+        "segment": segment,
+        "qq_kind": qq.kind,
+        "fence_method": outliers.method,
+        "clipped_points": qq.clipped_points,
+        "concentration": conc.concentration if conc is not None else None,
+        "lorenz": conc.lorenz if conc is not None else None,
+        "tail_sensitivity": tail.points,
     }

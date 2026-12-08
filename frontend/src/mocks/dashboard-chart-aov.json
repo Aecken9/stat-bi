@@ -1,5 +1,7 @@
 {
   "chart_id": "aov",
+  "comparison_window": "2026-Q3 vs 2026-Q2",
+  "evidence_level": "descriptive",
   "data": {
     "quarters": [
       {"period": "2026-Q2", "orders": 1988, "revenue": 230589.44, "mean_order_value": 115.9907, "median_order_value": 84.61},
@@ -11,6 +13,7 @@
     ]
   },
   "lens_overlay": {
+    "segment": "all",
     "distributions": [
       {
         "period": "2026-Q2",

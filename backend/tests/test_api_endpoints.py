@@ -636,3 +636,134 @@ def test_unknown_routes_and_methods_keep_fastapis_body(api_client):
     assert api_client.get("/api/nope").json() == {"detail": "Not Found"}
     response = api_client.get("/api/dashboard/kpis")
     assert (response.status_code, response.json()) == (405, {"detail": "Method Not Allowed"})
+
+
+# --- Wave 5: Distribution studio and Order value segments (L-LAB-DIST) ----------------------
+
+
+def test_distribution_segments_fences_qq_concentration_and_tail(api_client, novacart):
+    all_res = post(api_client, "/api/statlab/distribution", DISTRIBUTION)
+    retail_res = post(api_client, "/api/statlab/distribution", DISTRIBUTION | {"segment": "retail"})
+    wholesale_res = post(
+        api_client, "/api/statlab/distribution", DISTRIBUTION | {"segment": "wholesale"}
+    )
+
+    assert (all_res["segment"], retail_res["segment"], wholesale_res["segment"]) == (
+        "all",
+        "retail",
+        "wholesale",
+    )
+    assert retail_res["summary"]["n"] + wholesale_res["summary"]["n"] == all_res["summary"]["n"]
+    assert all_res["summary"]["n"] == 7634
+    assert wholesale_res["summary"]["n"] == 6
+    assert all_res["interpretation"]["evidence_level"] == "descriptive"
+
+    # Medcouple fences default for skewed positive data and stop flagging 533 normal orders.
+    assert all_res["fence_method"] == "medcouple"
+    assert retail_res["fence_method"] == "medcouple"
+    assert wholesale_res["fence_method"] == "iqr"
+    stats_all = all_res["interpretation"]["details"]["statistics"]
+    assert stats_all["n_iqr_outliers"] == 533
+    assert stats_all["n_medcouple_outliers"] == len(all_res["outliers"]) == 86
+    assert stats_all["tail_dominated"] == 1.0
+    assert retail_res["interpretation"]["details"]["statistics"]["tail_dominated"] == 0.0
+
+    # Log-normal Q-Q is default for positive money with zero clipping; normal Q-Q annotates whales.
+    assert all_res["qq_kind"] == "lognormal"
+    assert all_res["clipped_points"] == []
+    assert all_res["qq"]["sample"][-1] == pytest.approx(np.log(12599.84), abs=1e-4)
+
+    normal_res = post(api_client, "/api/statlab/distribution", DISTRIBUTION | {"qq": "normal"})
+    assert normal_res["qq_kind"] == "normal"
+    assert len(normal_res["clipped_points"]) == 6
+    assert max(pt["sample"] for pt in normal_res["clipped_points"]) == pytest.approx(12599.84)
+
+    # Concentration, Lorenz curve, and top-tail robustness check.
+    assert all_res["concentration"]["top_0_1_pct_share"] == pytest.approx(6.02, abs=0.05)
+    assert all_res["concentration"]["top_1_pct_share"] == pytest.approx(10.33, abs=0.05)
+    assert len(all_res["lorenz"]) == 21
+    assert (all_res["lorenz"][0]["value_pct"], all_res["lorenz"][-1]["value_pct"]) == (0.0, 100.0)
+    assert [p["top_pct"] for p in all_res["tail_sensitivity"]] == [0.0, 0.1, 0.5, 1.0, 2.0, 5.0]
+    assert all_res["tail_sensitivity"][0]["n_removed"] == 0
+    assert all_res["tail_sensitivity"][0]["mean"] == pytest.approx(all_res["summary"]["mean"])
+
+    # Non-money metric defaults to normal Q-Q and classic IQR when symmetric.
+    latency_res = post(
+        api_client,
+        "/api/statlab/distribution",
+        {"filters": NOVACART, "metric": "checkout_latency_ms", "trim_pct": 0},
+    )
+    assert latency_res["qq_kind"] == "normal"
+    assert latency_res["fence_method"] == "iqr"
+
+    # Segment SQL traces re-execute cleanly on DuckDB.
+    for body in (retail_res, wholesale_res):
+        assert any("is_wholesale = ?" in entry["sql"] for entry in body["sql"])
+        for entry in body["sql"]:
+            assert entry["sql"].count("?") == len(entry["params"])
+            assert novacart.execute(entry["sql"], entry["params"]).fetchall()
+
+
+def test_distribution_rejects_segment_on_upload_and_nonpositive_lognormal(
+    api_client, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("STATLENS_DATA_DIR", str(tmp_path))
+    csv_bytes = b"id,val\n" + b"\n".join(f"{i},{i - 5}".encode() for i in range(40))
+    upload = api_client.post(
+        "/api/datasets/upload", files={"file": ("signed.csv", csv_bytes, "text/csv")}
+    )
+    assert upload.status_code == 200, upload.text
+    ds_id = upload.json()["dataset_id"]
+
+    # Segment != all is bad_filter on uploads.
+    bad_seg = api_client.post(
+        "/api/statlab/distribution",
+        json={"filters": {"dataset": ds_id}, "metric": "val", "trim_pct": 0, "segment": "retail"},
+    )
+    assert_error(bad_seg, 400, "bad_filter")
+
+    # Log-normal Q-Q rejects non-positive values.
+    bad_qq = api_client.post(
+        "/api/statlab/distribution",
+        json={"filters": {"dataset": ds_id}, "metric": "val", "trim_pct": 0, "qq": "lognormal"},
+    )
+    assert_error(bad_qq, 400, "bad_filter")
+
+
+def test_aov_chart_segment_option_filters_orders_and_sets_card_metadata(api_client, novacart):
+    all_aov = post(api_client, "/api/dashboard/chart/aov", DEFAULT)
+    retail_aov = post(
+        api_client, "/api/dashboard/chart/aov", DEFAULT | {"options": {"segment": "retail"}}
+    )
+    wholesale_aov = post(
+        api_client, "/api/dashboard/chart/aov", DEFAULT | {"options": {"segment": "wholesale"}}
+    )
+
+    for res in (all_aov, retail_aov):
+        assert res["comparison_window"] == "2026-Q3 vs 2026-Q2"
+        assert res["evidence_level"] == "descriptive"
+    assert "comparison_window" not in wholesale_aov
+    assert wholesale_aov["evidence_level"] == "descriptive"
+
+    # Retail removes the 6 Q3 wholesale orders without deleting legitimate retail orders.
+    q2_r, q3_r = retail_aov["data"]["quarters"]
+    assert (q2_r["orders"], q3_r["orders"]) == (1940, 1958)
+    assert q3_r["mean_order_value"] == pytest.approx(120.68, abs=0.05)
+    assert q3_r["median_order_value"] == pytest.approx(89.60, abs=0.05)
+    assert retail_aov["lens_overlay"]["wholesale_values"] == []
+    assert retail_aov["lens_overlay"]["segment"] == "retail"
+
+    # Wholesale isolates the 6 Q3 wholesale orders cleanly.
+    (q3_w,) = wholesale_aov["data"]["quarters"]
+    assert q3_w["period"] == "2026-Q3"
+    assert q3_w["orders"] == 6
+    assert q3_w["mean_order_value"] == pytest.approx(9819.02, abs=0.05)
+    assert len(wholesale_aov["lens_overlay"]["wholesale_values"]) == 6
+    assert wholesale_aov["lens_overlay"]["segment"] == "wholesale"
+
+    # Segment SQL traces re-execute cleanly.
+    for body in (retail_aov, wholesale_aov):
+        assert any("is_wholesale = ?" in entry["sql"] for entry in body["sql"])
+        for entry in body["sql"]:
+            assert entry["sql"].count("?") == len(entry["params"])
+            novacart.execute(entry["sql"], entry["params"]).fetchall()
