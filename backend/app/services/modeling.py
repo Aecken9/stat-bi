@@ -15,15 +15,39 @@ from statsmodels.stats.diagnostic import het_breuschpagan
 from statsmodels.stats.outliers_influence import variance_inflation_factor
 from statsmodels.tools.sm_exceptions import ConvergenceWarning, PerfectSeparationWarning
 
-from app.schemas import Assumption, Coef, Interpretation, RegressionFit, Vif
+from app.schemas import (
+    Assumption,
+    Coef,
+    ControlWarning,
+    EValue,
+    Influence,
+    InfluentialRow,
+    Interpretation,
+    RegressionFit,
+    RegressionSensitivity,
+    Vif,
+)
 from app.services import SEED, InsufficientDataError, to_float_array
 from app.services.hypothesis import bh_fdr, wilson_bounds
+from app.services.inference import cooks_distance, e_value
 from app.services.interpret import Unit, assumption, build_interpretation, format_number, format_p
 
 Family = Literal["ols", "logit"]
+SensitivityKind = Literal["main", "robust_huber", "without_wholesale", "per_customer"]
 
 INTERCEPT = "Intercept"
 VIF_LIMIT = 5.0
+# Treatment VIF at which the controls explain 60% of the treatment's variation (R2 = 1 - 1/VIF):
+# the adjusted estimate then leans on the few rows where treatment and controls disagree.
+TREATMENT_VIF_WARN = 2.5
+INFLUENCE_TOP = 10  # influential rows listed, largest Cook's distance first
+COMMON_OUTCOME = 0.15  # a 0/1 outcome this common converts odds ratios with sqrt(OR)
+PROMO_DISCOUNT = 0.20  # SAVE20 takes 20% off gross revenue (DATA_SPEC)
+MINUS = "−"
+RANDOMIZED_HOLDOUT = (
+    "Settle it with a randomized holdout: apply the change to a random share of eligible "
+    "customers, hold the rest back, and compare."
+)
 MAX_LEVELS = 50
 RESIDUAL_SAMPLE = 500
 PRIOR_STRENGTH_BOUNDS = (1e-2, 1e6)  # bounds on kappa = alpha + beta (DATA_SPEC, T3)
@@ -42,10 +66,17 @@ class ModelComparison:
     """Naive (predictors only) against adjusted (predictors plus controls), on the same rows.
 
     When `robust_errors` is set, OLS intervals and p-values are heteroskedasticity-robust (HC3,
-    or HC1 when a row has leverage 1) because the Breusch-Pagan test rejected constant variance.
-    Logit estimates are log-odds.
+    or HC1 when a row has leverage 1) because the Breusch-Pagan test rejected constant variance,
+    or clustered when `clustered` is set. Logit estimates are log-odds.
     `fit` describes the adjusted model. `primary_term` is the first term of the first predictor:
-    the effect the interpretation talks about.
+    the association the interpretation talks about, and every diagnostic below is about.
+
+    `vif` has one entry per input: a numeric or binary column's VIF, or a multi-level factor's
+    GVIF^(1/df) (Fox & Monette 1992), which is (GVIF^(1/(2 df)))^2, so one `< 5` rule fits all.
+    `treatment_vif` is the entry of the first predictor. `standardized` is `adjusted` with each
+    numeric non-binary input per 2 SD (Gelman 2008). `influence` (OLS only) lists the rows with
+    the largest Cook's distance; `kept` are the positions in the input of the complete rows.
+    `huber` (OLS, on request) is the primary term in a Huber M-estimator refit.
     """
 
     family: Family
@@ -61,6 +92,22 @@ class ModelComparison:
     dropped_controls: list[str]
     robust_errors: bool
     interpretation: Interpretation
+    kept: np.ndarray
+    treatment_vif: float
+    standardized: list[Coef]
+    e_value: EValue | None
+    influence: Influence | None
+    clustered: bool = False
+    n_clusters: int | None = None
+    huber: Coef | None = None
+
+    @property
+    def treatment(self) -> Coef:
+        return next(c for c in self.adjusted if c.term == self.primary_term)
+
+    def sensitivity_row(self, kind: SensitivityKind, label: str) -> RegressionSensitivity:
+        """The primary term of this fit as one row of a sensitivity table."""
+        return _sensitivity(kind, label, self.treatment, self.fit.n)
 
 
 @dataclass(frozen=True)
@@ -270,30 +317,34 @@ def _interpret_models(
     flipped = naive_significant and naive.estimate * adjusted.estimate < 0
     held = _listed([names.get(c, c) for c in controls])
     verb = "is" if len(controls) == 1 else "are"
+    # Wording follows the evidence (LANGUAGE.md, D16): an adjusted association, never an effect.
     if not controls:
-        headline = f"No usable controls: the {term} effect on {outcome} is unadjusted"
-        action = "Add controls for likely confounders before acting."
+        headline = f"No usable controls: the {term} association with {outcome} is unadjusted"
+        action = "Add controls for likely confounders before reading anything into it."
     elif significant and flipped:
         side = "lower" if adjusted.estimate < 0 else "higher"
         headline = (
-            f"The {term} effect reverses: it goes with {side} {outcome} "
-            f"once {held} {verb} held equal"
+            f"{term} is associated with {side} {outcome} once {held} {verb} held equal, "
+            "the reverse of the raw gap"
         )
         action = (
-            "Do not decide from the raw comparison. Use the adjusted estimate, and confirm it "
-            "with a randomized test before a large change."
+            "Do not decide from the raw comparison, and do not read the adjusted number as "
+            f"what {term} does either: it is an adjusted association. {RANDOMIZED_HOLDOUT}"
         )
     elif significant and not naive_significant:
         headline = f"A {term} association with {outcome} appears once {held} {verb} held equal"
-        action = "The raw comparison hides this driver; confirm it before acting."
+        action = f"The raw comparison hides this association. {RANDOMIZED_HOLDOUT}"
     elif significant:
-        headline = f"{term} remains associated with {outcome} after controlling for {held}"
-        action = "Use the adjusted size of the effect, not the raw gap, in any business case."
+        headline = f"{term} remains associated with {outcome} after holding {held} equal"
+        action = (
+            "Quote the adjusted association, not the raw gap, and treat it as a lead, not a "
+            f"measured effect. {RANDOMIZED_HOLDOUT}"
+        )
     elif naive_significant:
-        headline = f"The raw {term} gap does not hold up after controlling for {held}"
+        headline = f"The raw {term} gap does not hold up after holding {held} equal"
         action = "Do not credit the raw gap to this driver; the controls can account for it."
     else:
-        headline = f"No reliable {term} effect on {outcome}, with or without controls"
+        headline = f"No reliable {term} association with {outcome}, with or without controls"
         action = "Do not act on this driver without more evidence."
     if controls and not significant and any(c.p_value < alpha for c in others):
         strongest = min(others, key=lambda c: c.p_value)
@@ -329,8 +380,8 @@ def _interpret_models(
         statistics=statistics,
         assumptions=assumptions,
         notes=(
-            f"Observational estimate: it adjusts only for the listed controls, not every driver "
-            f"of {', '.join(names.get(p, p) for p in predictors)}."
+            f"Adjusted association, not a measured effect: it holds only the listed controls "
+            f"equal, not every driver of {', '.join(names.get(p, p) for p in predictors)}."
             + (" Coefficients are log-odds." if family == "logit" else "")
             + (
                 f" Intervals and p-values use {covariance} robust standard errors."
@@ -338,7 +389,7 @@ def _interpret_models(
                 else ""
             )
         ),
-    )
+    ).model_copy(update={"evidence_level": "adjusted_association"})
 
 
 def _single_row_terms(design: pd.DataFrame) -> list[str] | None:
@@ -357,6 +408,143 @@ def _single_row_terms(design: pd.DataFrame) -> list[str] | None:
     return [term for term, used in zip(design.columns, share > 1e-6, strict=True) if used]
 
 
+def _sensitivity(kind: SensitivityKind, label: str, coef: Coef, n: int) -> RegressionSensitivity:
+    return RegressionSensitivity(
+        kind=kind,
+        label=label,
+        estimate=coef.estimate,
+        ci_low=coef.ci_low,
+        ci_high=coef.ci_high,
+        p_value=coef.p_value,
+        n=n,
+    )
+
+
+def _cluster_codes(ids: Sequence, size: int) -> np.ndarray:
+    """Integer codes per cluster id; a missing id (anonymous) is a cluster of its own."""
+    codes, _ = pd.factorize(pd.Series(list(ids), dtype=object), use_na_sentinel=True)
+    if codes.size != size:
+        raise ValueError("clusters must have one id per row")
+    missing = codes < 0
+    start = int(codes.max()) + 1 if not missing.all() else 0
+    codes = codes.copy()
+    codes[missing] = start + np.arange(int(missing.sum()))
+    return codes
+
+
+def _input_vifs(design: pd.DataFrame, blocks: Mapping[str, Sequence[str]]) -> dict[str, float]:
+    """VIF per input; a factor's GVIF^(1/df) (Fox & Monette 1992).
+
+    With R the correlation matrix of every non-intercept column, GVIF = det(R_11) det(R_22) /
+    det(R) for the input's columns (1) against the rest (2). For one column this is 1/(1 - R2_j),
+    the classical VIF.
+    """
+    columns = [c for c in design.columns if c != INTERCEPT]
+    corr = np.corrcoef(design[columns].to_numpy(dtype=float), rowvar=False)
+
+    def logdet(index: list[int]) -> float:
+        if not index:
+            return 0.0
+        sign, value = np.linalg.slogdet(corr[np.ix_(index, index)])
+        return float(value) if sign > 0 else -math.inf
+
+    total = logdet(list(range(len(columns))))
+    result = {}
+    for name, block in blocks.items():
+        inside = [columns.index(c) for c in block]
+        outside = [i for i in range(len(columns)) if i not in inside]
+        log_gvif = logdet(inside) + logdet(outside) - total
+        result[name] = math.exp(log_gvif / len(inside)) if math.isfinite(total) else math.inf
+    return result
+
+
+def _standardized(adjusted: list[Coef], design: pd.DataFrame, scaled: Sequence[str]) -> list[Coef]:
+    """Coefficients of numeric non-binary inputs per 2 SD (Gelman 2008); the rest unchanged.
+
+    The fit is linear in each input, so scaling an input by 1 / (2 SD) multiplies its estimate
+    and interval by 2 SD and leaves its p-value alone.
+    """
+    factors = {term: 2 * float(design[term].std(ddof=1)) for term in scaled}
+    return [
+        c.model_copy(
+            update={
+                "estimate": c.estimate * factors[c.term],
+                "ci_low": c.ci_low * factors[c.term],
+                "ci_high": c.ci_high * factors[c.term],
+            }
+        )
+        if c.term in factors
+        else c
+        for c in adjusted
+    ]
+
+
+def _e_value(coef: Coef, family: Family, y: np.ndarray) -> EValue | None:
+    """E-value of the treatment's estimate and CI (VanderWeele & Ding 2017).
+
+    OLS: d = estimate / SD(outcome), RR = exp(0.91 d). Logit: the odds ratio, square-rooted when
+    the outcome is common (prevalence between 15% and 85%).
+    """
+    try:
+        if family == "ols":
+            sd = float(np.std(y, ddof=1))
+            result = e_value(coef.estimate, coef.ci_low, coef.ci_high, scale="difference", sd=sd)
+        else:
+            rate = float(y.mean())
+            common = COMMON_OUTCOME <= rate <= 1 - COMMON_OUTCOME
+            ratios = [
+                math.exp(min(max(v, -700.0), 700.0))
+                for v in (coef.estimate, coef.ci_low, coef.ci_high)
+            ]
+            result = e_value(*ratios, scale="or_common" if common else "or")
+    except ValueError:
+        return None
+    if not math.isfinite(result.e_value):
+        return None
+    ci_limit = result.e_value_ci
+    if ci_limit is not None and not math.isfinite(ci_limit):
+        ci_limit = None
+    return EValue(estimate=result.e_value, ci_limit=ci_limit)
+
+
+def _influence(
+    design: pd.DataFrame, y: np.ndarray, row_ids: Sequence[int | str]
+) -> Influence | None:
+    """The rows with the largest Cook's distance on the adjusted OLS design (threshold 4 / n)."""
+    matrix = design.drop(columns=INTERCEPT).to_numpy(dtype=float)
+    try:
+        cooks = cooks_distance(matrix, y, add_intercept=True)
+    except (InsufficientDataError, ValueError):
+        return None
+    distances = np.asarray(cooks.distances)
+    finite = np.flatnonzero(np.isfinite(distances))  # leverage-1 rows have no defined distance
+    if finite.size == 0:
+        return None
+    top = finite[np.argsort(-distances[finite], kind="stable")][:INFLUENCE_TOP]
+    rows = [
+        InfluentialRow(
+            row_id=row_ids[i],
+            cooks_d=float(distances[i]),
+            leverage=float(cooks.leverage[i]),
+            outcome=float(y[i]),
+        )
+        for i in top
+    ]
+    return Influence(top_rows=rows, max_cooks_d=rows[0].cooks_d, threshold=cooks.threshold)
+
+
+def _huber(y: np.ndarray, design: pd.DataFrame, term: str, alpha: float) -> Coef | None:
+    """The term in a Huber M-estimator refit (k = 1.345, MAD scale, statsmodels' H1 errors)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            result = sm.RLM(y, design, M=sm.robust.norms.HuberT()).fit()
+        except (np.linalg.LinAlgError, ValueError):
+            return None
+    coef = next(c for c in _coefficients(result, list(design.columns), alpha) if c.term == term)
+    return coef if math.isfinite(coef.estimate) else None
+
+
 def naive_vs_adjusted(
     df: pd.DataFrame,
     outcome: str,
@@ -368,16 +556,23 @@ def naive_vs_adjusted(
     seed: int = SEED,
     unit: Unit | None = None,
     names: Mapping[str, str] | None = None,
+    clusters: Sequence | None = None,
+    cluster_name: str = "cluster",
+    row_ids: Sequence[int | str] | None = None,
+    huber: bool = False,
 ) -> ModelComparison:
     """Fit `outcome ~ treatment` and `outcome ~ treatment + controls` on complete rows.
 
     OLS reports R-squared; logit reports AUC. If Breusch-Pagan rejects constant variance on the
     adjusted OLS model (p < 0.05), both coefficient tables use HC3 robust standard errors. When a
     row has leverage 1, HC3 is undefined: HC1 is used instead, or classical errors if a predictor
-    term depends on that row.
-    VIF_j = 1 / (1 - R2_j) is computed on the adjusted design. Constant controls (for example
-    after filtering to one tier) are dropped and reported; a constant or perfectly collinear term
-    raises InsufficientDataError.
+    term depends on that row. With `clusters` (one id per row of `df`; a missing id is a cluster
+    of one), OLS tables use cluster-robust (CR1) errors instead, which also allow unequal
+    variance; logit ignores them. `row_ids` (one per row of `df`) name the influential rows, by
+    default their 1-based position. `huber` adds a Huber refit of the primary term (OLS).
+    VIFs are computed on the adjusted design (see ModelComparison). Constant controls (for
+    example after filtering to one tier) are dropped and reported; a constant or perfectly
+    collinear term raises InsufficientDataError.
     """
     if family not in ("ols", "logit"):
         raise ValueError(f"unknown family {family!r}")
@@ -394,8 +589,14 @@ def naive_vs_adjusted(
     if missing:
         raise ValueError(f"unknown columns: {', '.join(missing)}")
 
-    frame = df[columns].replace([np.inf, -np.inf], np.nan).dropna().reset_index(drop=True)
+    complete = df[columns].replace([np.inf, -np.inf], np.nan).notna().all(axis=1).to_numpy()
+    kept = np.flatnonzero(complete)
+    frame = df.loc[complete, columns].reset_index(drop=True)
     n_dropped = len(df) - len(frame)
+    if clusters is not None and len(clusters) != len(df):
+        raise ValueError("clusters must have one id per row")
+    if row_ids is not None and len(row_ids) != len(df):
+        raise ValueError("row_ids must have one id per row")
     if len(frame) < 3:
         raise InsufficientDataError(f"only {len(frame)} complete rows")
     if not _is_numeric(frame[outcome]):
@@ -437,11 +638,29 @@ def naive_vs_adjusted(
     bp_p, covariance, hc3, single_row = math.nan, None, None, None
     errors_note = "Classical standard errors are used."
     tables = (naive_result, result)
+    codes = (
+        _cluster_codes([clusters[i] for i in kept], len(kept))
+        if clusters is not None and family == "ols"
+        else None
+    )
+    n_clusters = None if codes is None else int(np.unique(codes).size)
     if family == "ols":
         bp_p = float(het_breuschpagan(np.asarray(result.resid), matrix)[1])
         single_row = _single_row_terms(design)
         if single_row is None:
             hc3 = tuple(r.get_robustcov_results(cov_type="HC3") for r in tables)
+        if codes is not None:
+            if n_clusters is None or n_clusters < 2:
+                raise InsufficientDataError("clustered errors need at least two clusters")
+            covariance = f"{cluster_name}-clustered"
+            tables = tuple(
+                r.get_robustcov_results(cov_type="cluster", groups=codes) for r in tables
+            )
+            errors_note = (
+                f"Intervals and p-values use standard errors clustered by {cluster_name} "
+                f"({n_clusters:,} clusters), which also allow unequal variance."
+            )
+        elif single_row is None:
             if bp_p < 0.05:
                 covariance, tables = "HC3", hc3
                 errors_note = "Intervals and p-values use HC3 robust standard errors."
@@ -466,32 +685,65 @@ def naive_vs_adjusted(
     adjusted = _coefficients(tables[1], list(design.columns), alpha)
     naive_fit = _model_fit(naive_result, y, family)
     fit = _model_fit(result, y, family)
+    inputs = dict(zip(predictors, treatment_blocks, strict=True))
+    inputs |= dict(zip(used, control_blocks, strict=True))
+    blocks = {name: list(block.columns) for name, block in inputs.items()}
+    factors = any(len(b) > 1 for b in blocks.values())
+    if design.shape[1] == 2:  # one slope: nothing to be collinear with
+        input_vifs = {next(iter(blocks)): 1.0}
+    elif factors:
+        input_vifs = _input_vifs(design, blocks)
+    else:  # the classical VIF, as before
+        terms = list(design.columns)
+        input_vifs = {
+            name: float(variance_inflation_factor(matrix, terms.index(b[0])))
+            for name, b in blocks.items()
+        }
     vif = [
-        Vif(term=term, vif=float(variance_inflation_factor(matrix, i)))
-        for i, term in enumerate(design.columns)
-        if term != INTERCEPT
+        Vif(term=name if len(blocks[name]) > 1 else blocks[name][0], vif=value)
+        for name, value in input_vifs.items()
+    ]
+    scaled = [
+        b[0]
+        for name, b in blocks.items()
+        if b == [name] and np.unique(design[name]).size > 2  # numeric, not 0/1 or a dummy
     ]
 
     primary = treatment_blocks[0].columns[0]
     at = list(design.columns).index(primary)
     naive_primary = next(c for c in naive if c.term == primary)
     adjusted_primary = adjusted[at]
+    treatment_vif = input_vifs[predictors[0]]
     max_vif = max(entry.vif for entry in vif)
     n_parameters = design.shape[1] - 1
     checks = [
         assumption(
             f"Low multicollinearity (VIF < {VIF_LIMIT:g})",
             max_vif < VIF_LIMIT,
-            f"Largest VIF is {max_vif:.2f}.",
+            f"Largest VIF is {max_vif:.2f}"
+            + ("; a factor counts as GVIF^(1/df)." if factors else "."),
         )
     ]
+    if used:
+        share = 100 * max(0.0, 1 - 1 / treatment_vif)
+        checks.append(
+            assumption(
+                f"Treatment overlap (treatment VIF < {TREATMENT_VIF_WARN:g})",
+                treatment_vif < TREATMENT_VIF_WARN,
+                f"The controls explain {share:.0f}% of the variation in "
+                f"{_prose_term(predictors[0], names or {})} (VIF {treatment_vif:.2f}); the "
+                "higher this is, the fewer comparable rows the adjusted estimate rests on.",
+            )
+        )
     statistics: dict[str, float | None] = {
         "naive_estimate": naive_primary.estimate,
         "adjusted_estimate": adjusted_primary.estimate,
         "naive_p_value": naive_primary.p_value,
         "adjusted_p_value": adjusted_primary.p_value,
         "max_vif": max_vif,
+        "treatment_vif": treatment_vif,
         "n": len(frame),
+        "clusters": n_clusters,
     }
     if family == "ols":
         residuals = np.asarray(result.resid, dtype=float)
@@ -569,6 +821,7 @@ def naive_vs_adjusted(
         assumptions=checks,
         formula=f"{outcome} ~ {' + '.join([*predictors, *used])}",
     )
+    ids = [row_ids[i] for i in kept] if row_ids is not None else [int(i) + 1 for i in kept]
     return ModelComparison(
         family=family,
         outcome=outcome,
@@ -583,7 +836,101 @@ def naive_vs_adjusted(
         dropped_controls=dropped,
         robust_errors=covariance is not None,
         interpretation=interpretation,
+        kept=kept,
+        treatment_vif=treatment_vif,
+        standardized=_standardized(adjusted, design, scaled),
+        e_value=_e_value(adjusted_primary, family, y),
+        influence=_influence(design, y, ids) if family == "ols" else None,
+        clustered=codes is not None,
+        n_clusters=n_clusters,
+        huber=_huber(y, design, primary, alpha) if huber and family == "ols" else None,
     )
+
+
+def _usd(value: float) -> str:
+    """Dollars to about three significant digits, with a real minus sign (LANGUAGE.md)."""
+    return f"{MINUS if value < 0 else '+'}${format_number(abs(value))}"
+
+
+def _sentence_start(column: str, names: Mapping[str, str]) -> str:
+    """A column as the first word of a sentence: NovaCart's prose name capitalized, an upload's
+    column name as it is."""
+    if column not in names:
+        return column
+    name = names[column]
+    return name[:1].upper() + name[1:]
+
+
+def control_warnings(
+    roles: Mapping[str, str] | None,
+    controls: Sequence[str],
+    names: Mapping[str, str] | None = None,
+) -> list[ControlWarning]:
+    """One warning per control declared `post_treatment` (a possible mediator or collider).
+
+    Unlisted controls count as measured before the treatment. A role for a column that is not a
+    control is a ValueError.
+    """
+    roles = dict(roles or {})
+    stray = [c for c in roles if c not in controls]
+    if stray:
+        raise ValueError(f"control_roles names columns that are not controls: {', '.join(stray)}")
+    names = names or {}
+    return [
+        ControlWarning(
+            control=control,
+            role="post_treatment",
+            message=(
+                f"{_sentence_start(control, names)} is marked as measured after the treatment. If "
+                "the treatment can move it (a mediator), holding it equal hides part of the "
+                "association; if the treatment and the outcome both move it (a collider), "
+                "holding it equal can create an association that is not there. Compare the fit "
+                "with and without it."
+            ),
+        )
+        for control in controls
+        if roles.get(control) == "post_treatment"
+    ]
+
+
+def promo_plausibility(
+    estimate: float,
+    face_value: float,
+    *,
+    per: Literal["order", "customer"],
+    before_discount: bool = False,
+    without_wholesale: float | None = None,
+    n_wholesale: int = 0,
+) -> str | None:
+    """A warning when the promo's adjusted association exceeds the code's face value.
+
+    `face_value` is the average discount a promo row received: 20% of the gross revenue of the
+    average SAVE20 order (`per="order"`), or of a SAVE20 customer's SAVE20 orders
+    (`per="customer"`). A code cannot cost more than it takes off, so a larger association comes
+    from the model or from a few rows, not from the discount. `before_discount` marks an outcome
+    recorded before the discount (gross revenue), which the code does not lower directly.
+    """
+    if not (math.isfinite(estimate) and face_value > 0) or abs(estimate) <= face_value:
+        return None
+    where = "the average SAVE20 order" if per == "order" else "the average SAVE20 customer"
+    text = (
+        f"The adjusted association ({_usd(estimate)} per {per}) is larger than the SAVE20 "
+        f"discount itself (20% off, about ${format_number(face_value)} on {where}). A code "
+        "cannot cost more than it takes off, so part of this number comes from the model or a "
+        "few rows, not from the discount."
+    )
+    if before_discount:
+        text += (
+            " Order value is recorded before the discount, so the code does not lower it "
+            "directly; the association reflects who uses the code."
+        )
+    if without_wholesale is not None and n_wholesale:
+        rows = "wholesale orders" if per == "order" else "wholesale customers"
+        text += (
+            f" {n_wholesale} {rows} carry the most influence; without them it is "
+            f"{_usd(without_wholesale)} per {per}."
+        )
+    return text
 
 
 # --- Rate-mix decomposition -----------------------------------------------------------------

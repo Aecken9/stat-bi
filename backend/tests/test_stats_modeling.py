@@ -57,10 +57,13 @@ def test_ols_reveals_the_confounded_promo():
     assert (adjusted["promo"].ci_low, adjusted["promo"].ci_high) == pytest.approx(
         tuple(reference.conf_int().iloc[-2])
     )
-    assert all(v.vif < 5 for v in result.vif) and len(result.vif) == 4
+    # One VIF per input: tier's two dummies count once, as GVIF^(1/df).
+    assert [v.term for v in result.vif] == ["promo", "tenure_days", "tier"]
+    assert all(v.vif < 5 for v in result.vif)
     assert result.primary_term == "promo"
     headline = result.interpretation.executive.headline
-    assert "reverses: it goes with lower net_margin" in headline
+    assert "associated with lower net_margin once" in headline
+    assert headline.endswith("the reverse of the raw gap")
     assert len(result.residuals.fitted) == len(result.residuals.resid) == 500
     stats_ = result.interpretation.details.statistics
     assert stats_["hc3_p_value"] < 0.001 and 0 <= stats_["breusch_pagan_p"] <= 1
@@ -318,7 +321,7 @@ def test_heteroskedastic_data_use_robust_errors():
     )
     stats_ = result.interpretation.details.statistics
     assert stats_["classical_p_value"] < 0.001 < 0.05 < stats_["hc3_p_value"]
-    assert result.interpretation.executive.headline.startswith("No reliable x effect")
+    assert result.interpretation.executive.headline.startswith("No reliable x association")
     assert "HC3" in result.interpretation.details.notes
 
 
