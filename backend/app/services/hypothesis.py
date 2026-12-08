@@ -13,7 +13,18 @@ import pandas as pd
 from scipy import optimize, stats
 from statsmodels.stats.power import NormalIndPower
 
-from app.schemas import Assumption, Interpretation
+from app.schemas import (
+    Assumption,
+    ContinuousMethod,
+    DollarImpact,
+    EvidenceLevel,
+    Interpretation,
+    PowerAtTarget,
+    StudyDesign,
+    Verdict,
+    VerdictBasis,
+    VerdictUnit,
+)
 from app.services import SEED, InsufficientDataError, finite_values, to_float_array
 from app.services.interpret import (
     Unit,
@@ -879,4 +890,1359 @@ def compare_two_groups(
         n_dropped=int(n_dropped),
         bootstrap=Histogram([float(v) for v in edges], [int(v) for v in counts]),
         interpretation=interpretation,
+    )
+
+
+# --- Wave 5 Hypothesis Engine (API.md Wave 5 pins 1 and 6) ----------------------------------
+
+DEFAULT_THRESHOLDS: dict[str, float] = {
+    "converted": 0.5,  # percentage points
+    "gross_revenue": 5.0,  # USD
+}
+
+MIN_CLUSTERS_FOR_BOOT = 20
+MAX_INVALID_BOOT_SHARE = 0.01
+_CLUSTER_CHUNK_CELLS = 2_000_000
+
+
+@dataclass(frozen=True)
+class DollarImpactContext:
+    """Monthly volume and value-per-unit scaling for `dollar_impact` (API.md Wave 5 pin 6)."""
+
+    volume_per_month: float
+    value_per_unit: float = 1.0
+    is_rate_pp: bool = False
+
+
+@dataclass(frozen=True)
+class HypothesisAnalysis:
+    """Complete Wave 5 two-group hypothesis comparison for `POST /api/statlab/hypothesis`."""
+
+    result: dict[str, Any]
+    charts: dict[str, Any]
+    interpretation: Interpretation
+    design: StudyDesign
+    verdict: Verdict
+    power_at_target: PowerAtTarget | None
+    mde_text: str | None
+    dollar_impact: DollarImpact | None
+    clustered_by: str | None
+    continuous_method: ContinuousMethod | None
+
+
+def _minus(text: str) -> str:
+    """Replace ASCII hyphen-minus before digits or '$' with typographic minus (−, U+2212)."""
+    return text.replace("-$", "−$").replace("-", "−") if text.startswith("-") else text
+
+
+def _fmt_signed_pp(value: float, decimals: int = 2) -> str:
+    if value < 0:
+        return f"−{abs(value):.{decimals}f} pp"
+    return f"+{value:.{decimals}f} pp"
+
+
+def _fmt_signed_pct(value: float, decimals: int = 1) -> str:
+    if value < 0:
+        return f"−{abs(value):.{decimals}f}%"
+    return f"+{value:.{decimals}f}%"
+
+
+def _fmt_signed_metric(value: float, unit: Unit | None) -> str:
+    if value < 0:
+        return f"−{format_number(abs(value), unit)}"
+    return f"+{format_number(value, unit)}"
+
+
+def _fmt_threshold(threshold: float, unit: VerdictUnit) -> str:
+    if unit == "pp":
+        return f"{format_number(threshold)} pp"
+    if unit == "usd":
+        return format_number(threshold, "usd")
+    if unit == "ms":
+        return format_number(threshold, "ms")
+    if unit == "pct":
+        return f"{format_number(threshold)}%"
+    return format_number(threshold)
+
+
+def _factorize_pair_clusters(
+    cluster_a: Sequence[Any], cluster_b: Sequence[Any]
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """Integer cluster codes shared across groups; missing ids become singleton clusters."""
+    joined = pd.concat(
+        [pd.Series(cluster_a, dtype=object), pd.Series(cluster_b, dtype=object)],
+        ignore_index=True,
+    )
+    codes, _ = pd.factorize(joined, use_na_sentinel=True)
+    missing = codes < 0
+    start = int(codes.max()) + 1 if codes.size and not missing.all() else 0
+    codes = codes.copy()
+    codes[missing] = start + np.arange(int(missing.sum()))
+    na = len(cluster_a)
+    g_count = int(codes.max()) + 1 if codes.size else 0
+    return codes[:na], codes[na:], g_count
+
+
+def _cluster_bca_mean_difference(
+    a: np.ndarray,
+    b: np.ndarray,
+    cluster_a: Sequence[Any],
+    cluster_b: Sequence[Any],
+    *,
+    threshold: float | None,
+    n_boot: int,
+    alpha: float,
+    seed: int,
+) -> tuple[float, float, float, float, float | None, np.ndarray] | None:
+    """Union-cluster BCa bootstrap for mean(b) - mean(a).
+
+    Resamples clusters jointly across both groups so clusters appearing in both groups preserve
+    their cross-period covariance, and applies Efron (1987) BCa bias and cluster-jackknife
+    acceleration corrections with matched achieved-significance p-value and TOST p-value
+    (Efron & Tibshirani 1993, §15.4). Returns None when too few clusters or too many empty-group
+    replicates occur so the caller can fall back to the delta-method cluster SE.
+    """
+    codes_a, codes_b, g_count = _factorize_pair_clusters(cluster_a, cluster_b)
+    if g_count < MIN_CLUSTERS_FOR_BOOT:
+        return None
+    ya = np.bincount(codes_a, weights=a, minlength=g_count)
+    na = np.bincount(codes_a, minlength=g_count).astype(float)
+    yb = np.bincount(codes_b, weights=b, minlength=g_count)
+    nb = np.bincount(codes_b, minlength=g_count).astype(float)
+    tot_ya, tot_na = float(ya.sum()), float(na.sum())
+    tot_yb, tot_nb = float(yb.sum()), float(nb.sum())
+    if (tot_na - na <= 0).any() or (tot_nb - nb <= 0).any():
+        return None  # a single cluster holds an entire group: jackknife undefined
+
+    rng = np.random.default_rng(seed)
+    chunk = max(1, _CLUSTER_CHUNK_CELLS // g_count)
+    draws_list: list[np.ndarray] = []
+    valid_count = 0
+    for start in range(0, n_boot, chunk):
+        size = min(chunk, n_boot - start)
+        idx = rng.integers(0, g_count, (size, g_count))
+        sna = na[idx].sum(axis=1)
+        snb = nb[idx].sum(axis=1)
+        valid = (sna > 0) & (snb > 0)
+        valid_count += int(valid.sum())
+        if valid.any():
+            sa = ya[idx[valid]].sum(axis=1)
+            sb = yb[idx[valid]].sum(axis=1)
+            draws_list.append(sb / snb[valid] - sa / sna[valid])
+    if valid_count / n_boot < 1.0 - MAX_INVALID_BOOT_SHARE or valid_count < 100:
+        return None
+    boot = np.concatenate(draws_list)
+    theta = tot_yb / tot_nb - tot_ya / tot_na
+    jack = (tot_yb - yb) / (tot_nb - nb) - (tot_ya - ya) / (tot_na - na)
+    influence = jack.mean() - jack
+
+    b_size = boot.size
+    share = float((np.sum(boot < theta) + 0.5 * np.sum(boot == theta)) / b_size)
+    z0 = float(stats.norm.ppf(min(max(share, 0.5 / b_size), 1.0 - 0.5 / b_size)))
+    squares = float(np.sum(influence**2))
+    accel = float(np.sum(influence**3) / (6.0 * squares**1.5)) if squares > 0 else 0.0
+
+    def bca_level(z_val: float) -> float:
+        shifted = z0 + z_val
+        if 1.0 - accel * shifted <= 0:
+            return 1.0 if shifted > 0 else 0.0
+        return float(stats.norm.cdf(z0 + shifted / (1.0 - accel * shifted)))
+
+    def bca_tail(value: float) -> float:
+        below = float((np.sum(boot < value) + 0.5 * np.sum(boot == value)) / b_size)
+        q_val = min(max(below, 0.5 / b_size), 1.0 - 0.5 / b_size)
+        w = float(stats.norm.ppf(q_val)) - z0
+        if 1.0 + accel * w <= 0:
+            return 0.0 if w < 0 else 1.0
+        return float(stats.norm.cdf(w / (1.0 + accel * w) - z0))
+
+    z_crit = float(stats.norm.isf(alpha / 2))
+    ci_low, ci_high = (float(v) for v in np.quantile(boot, [bca_level(-z_crit), bca_level(z_crit)]))
+    floor = 1.0 / b_size
+    g0 = bca_tail(0.0)
+    p_value = max(floor, min(1.0, 2.0 * min(g0, 1.0 - g0)))
+    tost_p: float | None = None
+    if threshold is not None:
+        tost_p = max(floor, bca_tail(-threshold), 1.0 - bca_tail(threshold))
+    return float(theta), ci_low, ci_high, float(p_value), tost_p, boot
+
+
+def _cluster_rate_draws(
+    a: np.ndarray,
+    b: np.ndarray,
+    cluster_a: Sequence[Any],
+    cluster_b: Sequence[Any],
+    n_boot: int,
+    seed: int,
+) -> np.ndarray:
+    """Cluster-level bootstrap draws of 100 * (rate_b - rate_a) for histogram visualization."""
+    codes_a, codes_b, g_count = _factorize_pair_clusters(cluster_a, cluster_b)
+    draws_n = min(n_boot, 2000)
+    if g_count < 2:
+        return np.zeros(draws_n)
+    ya = np.bincount(codes_a, weights=a, minlength=g_count)
+    na = np.bincount(codes_a, minlength=g_count).astype(float)
+    yb = np.bincount(codes_b, weights=b, minlength=g_count)
+    nb = np.bincount(codes_b, minlength=g_count).astype(float)
+    rng = np.random.default_rng(seed)
+    chunk = max(1, _CLUSTER_CHUNK_CELLS // g_count)
+    parts: list[np.ndarray] = []
+    for start in range(0, draws_n, chunk):
+        size = min(chunk, draws_n - start)
+        idx = rng.integers(0, g_count, (size, g_count))
+        sna = na[idx].sum(axis=1)
+        snb = nb[idx].sum(axis=1)
+        valid = (sna > 0) & (snb > 0)
+        if valid.any():
+            sa = ya[idx[valid]].sum(axis=1)
+            sb = yb[idx[valid]].sum(axis=1)
+            parts.append(100.0 * (sb / snb[valid] - sa / sna[valid]))
+    return np.concatenate(parts) if parts else np.zeros(draws_n)
+
+
+def _rank_biserial_ci(
+    a: np.ndarray, b: np.ndarray, u_stat: float, alpha: float
+) -> tuple[float, float, float, float | None]:
+    """DeLong / Brunner-Munzel structural-components CI for rank-biserial r = 2*U/(na*nb) - 1.
+
+    Uses exact O((n_a + n_b) log n) placement counts via binary search, without requiring equal
+    shapes or variances (DeLong et al. 1988; Brunner & Munzel 2000).
+    Returns (r, ci_low, ci_high, se_r).
+    """
+    na, nb = a.size, b.size
+    theta = u_stat / (na * nb)
+    r = 2.0 * theta - 1.0
+    a_sorted = np.sort(a)
+    b_sorted = np.sort(b)
+    vb = (
+        0.5
+        * (np.searchsorted(a_sorted, b, side="left") + np.searchsorted(a_sorted, b, side="right"))
+        / na
+    )
+    va = (
+        nb
+        - 0.5
+        * (np.searchsorted(b_sorted, a, side="left") + np.searchsorted(b_sorted, a, side="right"))
+    ) / nb
+    var_a = float(va.var(ddof=1)) / na if na > 1 else 0.0
+    var_b = float(vb.var(ddof=1)) / nb if nb > 1 else 0.0
+    var_theta = var_a + var_b
+    if var_theta <= 0:
+        return float(r), float(r), float(r), 0.0
+    se_r = 2.0 * math.sqrt(var_theta)
+    denom = (var_a**2 / (na - 1) if var_a > 0 else 0.0) + (
+        var_b**2 / (nb - 1) if var_b > 0 else 0.0
+    )
+    df = var_theta**2 / denom if denom > 0 else float(na + nb - 2)
+    half = float(stats.t.isf(alpha / 2, max(df, 1.0))) * se_r
+    return float(r), max(-1.0, float(r - half)), min(1.0, float(r + half)), float(se_r)
+
+
+def _rank_mde_only(a: np.ndarray, b: np.ndarray, alpha: float) -> float | None:
+    """Rank-biserial MDE at 80% power by Noether's (1987) approximation (no observed power)."""
+    if alpha >= TARGET_POWER:
+        return None
+    combined = np.concatenate([a, b])
+    total = combined.size
+    counts = np.unique(combined, return_counts=True)[1].astype(float)
+    spread = total + 1 - float(np.sum(counts**3 - counts)) / (total * (total - 1))
+    if spread <= 1e-9:
+        return None
+    scale = math.sqrt(12 * a.size * b.size / spread)
+    needed = 2 * _detectable_shift(alpha) / scale
+    return float(needed) if needed <= 1.0 else None
+
+
+def _design_assumption(design: StudyDesign) -> Assumption:
+    if design == "before_after":
+        return assumption(
+            "Study design (not randomized)",
+            False,
+            "Before/after comparison across calendar periods: seasonality, month length, "
+            "traffic mix, or concurrent events may confound the difference.",
+        )
+    if design == "observational_groups":
+        return assumption(
+            "Study design (not randomized)",
+            False,
+            "Observational group comparison: groups were not randomly assigned, so differences "
+            "are descriptive and may reflect confounding or selection bias.",
+        )
+    return assumption(
+        "Study design (randomized)",
+        True,
+        "Groups come from a randomized assignment column.",
+    )
+
+
+def _design_prefix(design: StudyDesign) -> str:
+    if design == "before_after":
+        return "Before/after comparison across two calendar periods (not randomized)"
+    if design == "randomized":
+        return "Randomized comparison across two assignment arms"
+    return "Observational comparison across two groups (not randomized)"
+
+
+def _interpret_w5(
+    *,
+    test_name: str,
+    test_label: str,
+    names: tuple[str, str],
+    design: StudyDesign,
+    verdict_model: Verdict,
+    excludes_zero: bool,
+    groups: tuple[GroupSummary, GroupSummary],
+    diff: float,
+    relative_lift: float | None,
+    prob_superiority: float | None,
+    mde_text: str | None,
+    power_at_target: PowerAtTarget | None,
+    dollar_impact: DollarImpact | None,
+    statistics: dict[str, float | None],
+    assumptions: list[Assumption],
+    notes: str,
+    unit: Unit | None,
+) -> Interpretation:
+    a_name, b_name = (_group_words(name) for name in names)
+    ci_level_pct = f"{100 * verdict_model.ci_level:g}%"
+    small = min(g.n for g in groups) < SMALL_N
+    evidence_level: EvidenceLevel = "randomized" if design == "randomized" else "descriptive"
+
+    if test_name == "two_proportion_z":
+        rate_a = f"{groups[0].rate_pct:.2f}%"
+        rate_b = f"{groups[1].rate_pct:.2f}%"
+        rel_str = f" ({_fmt_signed_pct(relative_lift)})" if relative_lift is not None else ""
+        ci_str = (
+            f"[{_fmt_signed_pp(verdict_model.ci_low)}, {_fmt_signed_pp(verdict_model.ci_high)}]"
+            if verdict_model.ci_low is not None and verdict_model.ci_high is not None
+            else ""
+        )
+        summary_sentence = (
+            f"{b_name} moved from {rate_a} in {a_name} to {rate_b}: "
+            f"{_fmt_signed_pp(diff)}{rel_str} ({ci_level_pct} CI {ci_str}, "
+            f"{format_p(verdict_model.p_value)})."
+        )
+    elif test_name == "welch_t":
+        mean_a = format_number(groups[0].mean, unit)
+        mean_b = format_number(groups[1].mean, unit)
+        rel_str = f" ({_fmt_signed_pct(relative_lift)})" if relative_lift is not None else ""
+        ci_str = (
+            f"[{_fmt_signed_metric(verdict_model.ci_low, unit)}, "
+            f"{_fmt_signed_metric(verdict_model.ci_high, unit)}]"
+            if verdict_model.ci_low is not None and verdict_model.ci_high is not None
+            else ""
+        )
+        summary_sentence = (
+            f"Mean moved from {mean_a} in {a_name} to {mean_b} in {b_name}: "
+            f"{_fmt_signed_metric(diff, unit)}{rel_str} ({ci_level_pct} CI {ci_str}, "
+            f"{format_p(verdict_model.p_value)})."
+        )
+    elif test_name == "quantile_diff":
+        med_a = format_number(groups[0].median, unit)
+        med_b = format_number(groups[1].median, unit)
+        rel_str = f" ({_fmt_signed_pct(relative_lift)})" if relative_lift is not None else ""
+        ci_str = (
+            f"[{_fmt_signed_metric(verdict_model.ci_low, unit)}, "
+            f"{_fmt_signed_metric(verdict_model.ci_high, unit)}]"
+            if verdict_model.ci_low is not None and verdict_model.ci_high is not None
+            else ""
+        )
+        summary_sentence = (
+            f"Typical value (median) moved from {med_a} in {a_name} to {med_b} in {b_name}: "
+            f"{_fmt_signed_metric(diff, unit)}{rel_str} ({ci_level_pct} CI {ci_str}, "
+            f"{format_p(verdict_model.p_value)})."
+        )
+    else:  # mann_whitney_u
+        prob_pct = 100.0 * (prob_superiority if prob_superiority is not None else 0.5)
+        ci_str = (
+            f"[{_minus(f'{verdict_model.ci_low:+.3f}')}, {_minus(f'{verdict_model.ci_high:+.3f}')}]"
+            if verdict_model.ci_low is not None and verdict_model.ci_high is not None
+            else ""
+        )
+        summary_sentence = (
+            f"A randomly drawn value from {b_name} exceeds one from {a_name} "
+            f"{prob_pct:.1f}% of the time (ties count half; rank-biserial r = "
+            f"{_minus(f'{diff:+.3f}')}, {ci_level_pct} CI {ci_str}, "
+            f"{format_p(verdict_model.p_value)}). Mann-Whitney tests tendency to be larger, "
+            "not medians."
+        )
+
+    if (
+        dollar_impact is not None
+        and dollar_impact.ci_low is not None
+        and dollar_impact.ci_high is not None
+    ):
+        summary_sentence += (
+            f" Implied monthly impact at {b_name}'s volume: "
+            f"{_fmt_signed_metric(dollar_impact.per_month, 'usd')}/mo "
+            f"({ci_level_pct} CI {_fmt_signed_metric(dollar_impact.ci_low, 'usd')} to "
+            f"{_fmt_signed_metric(dollar_impact.ci_high, 'usd')})."
+        )
+
+    thresh_str = (
+        _fmt_threshold(verdict_model.threshold, verdict_model.unit)
+        if verdict_model.threshold is not None
+        else None
+    )
+
+    if verdict_model.state == "no_meaningful_change":
+        headline = f"No meaningful change between {a_name} and {b_name}"
+        if excludes_zero and thresh_str:
+            summary_sentence += (
+                f" The difference is statistically detectable, but its entire {ci_level_pct} "
+                f"interval stays inside the ±{thresh_str} action threshold "
+                f"(TOST {format_p(verdict_model.tost_p)})."
+            )
+        elif thresh_str:
+            summary_sentence += (
+                f" The entire {ci_level_pct} interval sits inside the ±{thresh_str} "
+                f"action threshold (TOST {format_p(verdict_model.tost_p)})."
+            )
+        action = (
+            "No action needed: the data rule out changes large enough to meet "
+            "your action threshold."
+        )
+    elif verdict_model.state == "clear_change":
+        if test_name == "mann_whitney_u":
+            direction_word = "larger" if diff > 0 else "smaller"
+            headline = f"{b_name} tends to be {direction_word} than {a_name}"
+        elif design == "randomized":
+            direction_word = "increased" if diff > 0 else "decreased"
+            headline = f"{b_name} {direction_word} relative to {a_name}"
+        else:
+            direction_word = "higher" if diff > 0 else "lower"
+            headline = f"{b_name} was clearly {direction_word} than {a_name}"
+        if design == "before_after":
+            action = (
+                "The shift exceeds sampling variation, but this is a before/after comparison "
+                "(not randomized): check seasonality, traffic mix, and concurrent events before "
+                "attributing a cause."
+            )
+        elif design == "observational_groups":
+            action = (
+                "The gap exceeds sampling variation, but these groups were not randomly assigned: "
+                "investigate confounders or run a controlled experiment before making a causal "
+                "claim."
+            )
+        else:
+            action = (
+                "The difference exceeds sampling variation under randomized assignment; "
+                "evaluate practical size before rollout."
+            )
+    else:  # inconclusive
+        headline = f"Inconclusive: {a_name} vs {b_name} cannot be separated from no change"
+        if thresh_str:
+            summary_sentence += (
+                f" The {ci_level_pct} interval spans both zero and changes beyond ±{thresh_str}, "
+                "so the data neither confirm a real move nor rule out a meaningful one."
+            )
+        else:
+            summary_sentence += (
+                f" The {ci_level_pct} interval spans zero, so the data cannot rule out no change."
+            )
+        parts: list[str] = ["Hold off on reacting to this gap alone."]
+        if mde_text:
+            parts.append(mde_text)
+        if power_at_target is not None and power_at_target.n_needed is not None and thresh_str:
+            parts.append(
+                f"Detecting a ±{thresh_str} move with 80% power would require about "
+                f"{power_at_target.n_needed:,} observations per group."
+            )
+        action = " ".join(parts)
+
+    if small:
+        action += (
+            f" At least one group has fewer than {SMALL_N} observations: interpret with caution."
+        )
+
+    interp = build_interpretation(
+        headline=headline[:1].upper() + headline[1:] if headline.startswith("the ") else headline,
+        takeaway=summary_sentence[:1].upper() + summary_sentence[1:]
+        if summary_sentence.startswith("the ")
+        else summary_sentence,
+        action=action,
+        test=test_label,
+        statistics=statistics,
+        assumptions=assumptions,
+        notes=notes,
+    )
+    return interp.model_copy(update={"evidence_level": evidence_level})
+
+
+def run_hypothesis_test(
+    a: Sequence[float],
+    b: Sequence[float],
+    *,
+    is_binary: bool | None = None,
+    names: tuple[str, str] = ("A", "B"),
+    alpha: float = 0.05,
+    threshold: float | None = None,
+    continuous_method: ContinuousMethod | None = None,
+    cluster_a: Sequence[Any] | None = None,
+    cluster_b: Sequence[Any] | None = None,
+    cluster_by: str | None = None,
+    design: StudyDesign = "observational_groups",
+    comparison_noun: str = "this comparison",
+    dollar_context: DollarImpactContext | None = None,
+    n_boot: int = N_BOOT,
+    seed: int = SEED,
+    unit: Unit | None = None,
+    verdict_unit: VerdictUnit | None = None,
+) -> HypothesisAnalysis:
+    """Wave 5 two-group hypothesis test (docs/stats-audit.md §4.1; API.md Wave 5 pins 1 and 6).
+
+    - No observed power anywhere; reports two-sided 80% MDE (`mde_text`) and `power_at_target`.
+    - No pretest-driven test switching: continuous metrics default to `welch_bca` (mean with BCa
+      bootstrap CI), with explicit `quantile` (median difference) and `mann_whitney` (stochastic
+      dominance) choices.
+    - Matched p-values and CIs: Newcombe hybrid score CI + inverted p (or cluster-robust
+      delta-method CI + t-test when clustered) for proportions; BCa / cluster-BCa CI + inverted p
+      for means; percentile bootstrap CI + inverted p for medians.
+    - Three-state verdict + TOST at `alpha / 2` per side when `threshold` is given.
+    """
+    from app.services import inference  # lazy import avoids circular import with wilson_bounds
+
+    _check_alpha(alpha)
+    if n_boot < 100:
+        raise ValueError("n_boot must be at least 100")
+    if threshold is not None and (not math.isfinite(threshold) or threshold <= 0):
+        raise ValueError("threshold must be finite and positive")
+
+    arr_a = to_float_array(a, names[0])
+    arr_b = to_float_array(b, names[1])
+    if cluster_a is not None and len(cluster_a) != arr_a.size:
+        raise ValueError("cluster_a must match the length of group A")
+    if cluster_b is not None and len(cluster_b) != arr_b.size:
+        raise ValueError("cluster_b must match the length of group B")
+
+    keep_a, keep_b = ~np.isnan(arr_a), ~np.isnan(arr_b)
+    values_a, values_b = arr_a[keep_a], arr_b[keep_b]
+    n_dropped = int((~keep_a).sum() + (~keep_b).sum())
+    if values_a.size < 2 or values_b.size < 2:
+        raise InsufficientDataError("each group needs at least two finite observations")
+
+    ca: np.ndarray | None = None
+    cb: np.ndarray | None = None
+    if cluster_by is not None and cluster_a is not None and cluster_b is not None:
+        ca = pd.Series(cluster_a, dtype=object).iloc[np.flatnonzero(keep_a)].to_numpy()
+        cb = pd.Series(cluster_b, dtype=object).iloc[np.flatnonzero(keep_b)].to_numpy()
+
+    binary = _is_binary(values_a, values_b) if is_binary is None else is_binary
+    if binary and not _is_binary(values_a, values_b):
+        raise ValueError("binary hypothesis test requires 0/1 observations")
+    if binary and continuous_method is not None:
+        raise ValueError("continuous_method is only valid for continuous metrics")
+    if binary and threshold is not None and threshold >= 100.0:
+        raise ValueError("threshold for a binary rate must be below 100 percentage points")
+
+    na, nb = int(values_a.size), int(values_b.size)
+    rng = np.random.default_rng(seed)
+    checks: list[Assumption] = [_design_assumption(design)]
+    extra_stats: dict[str, float | None] = {}
+    power_at_target: PowerAtTarget | None = None
+    mde_text: str | None = None
+    dollar_impact: DollarImpact | None = None
+    clustered_by_out: str | None = None
+    method_out: ContinuousMethod | None = None
+
+    if binary:
+        ka, kb = int(values_a.sum()), int(values_b.sum())
+        p_a, p_b = ka / na, kb / nb
+        cohens_h = 2.0 * math.asin(math.sqrt(p_b)) - 2.0 * math.asin(math.sqrt(p_a))
+        pooled = (ka + kb) / (na + nb)
+        expected_min = min(na, nb) * min(pooled, 1.0 - pooled)
+        tost_p: float | None = None
+        df_val: float | None = None
+        stat_z: float | None = None
+        reason_parts = [_design_prefix(design)]
+
+        if ca is not None and cb is not None and cluster_by is not None:
+            cr = inference.cluster_ratio_difference(
+                values_a, values_b, cluster_a=ca, cluster_b=cb, alpha=alpha
+            )
+            clustered_by_out = cluster_by
+            n_clusters = cr.n_clusters
+            max_deff = max(cr.a.design_effect or 1.0, cr.b.design_effect or 1.0)
+            extra_stats["n_clusters"] = float(n_clusters)
+            extra_stats["design_effect_a"] = cr.a.design_effect
+            extra_stats["design_effect_b"] = cr.b.design_effect
+            n_anon = int(pd.isna(ca).sum() + pd.isna(cb).sum())
+
+            if cr.se == 0.0:
+                prop = inference.proportion_difference(ka, na, kb, nb, alpha=alpha)
+                diff_pp = prop.diff_pp
+                ci_low, ci_high = prop.ci_low_pp, prop.ci_high_pp
+                p_value = prop.p_value
+                stat_z = prop.z
+                relative_lift = prop.relative_pct
+                if threshold is not None:
+                    tost_p = inference.tost_proportions(
+                        ka, na, kb, nb, threshold, alpha=alpha / 2, method="newcombe"
+                    ).p_value
+                groups = (
+                    _rate_group(names[0], values_a, alpha),
+                    _rate_group(names[1], values_b, alpha),
+                )
+                verdict_method = f"Newcombe score CI (constant outcomes; clustered by {cluster_by})"
+                test_label = (
+                    f"Cluster-robust two-proportion test (clustered by {cluster_by}; "
+                    "Newcombe fallback for identical outcomes)"
+                )
+            else:
+                diff_pp = 100.0 * cr.diff
+                se_pp = 100.0 * cr.se
+                ci_low, ci_high = 100.0 * cr.ci_low, 100.0 * cr.ci_high
+                p_value = cr.p_value
+                stat_z = cr.statistic
+                df_val = float(cr.df)
+                relative_lift = 100.0 * (p_b / p_a - 1.0) if p_a > 0 else None
+                if threshold is not None:
+                    tost_p = inference.tost_normal(
+                        diff_pp, se_pp, threshold, df=cr.df, alpha=alpha / 2
+                    ).p_value
+
+                def _clustered_rate_group(name: str, k: int, n: int, est: Any) -> GroupSummary:
+                    if est.se == 0.0:
+                        lo_w, hi_w = wilson_bounds(np.array(k), np.array(n), alpha)
+                        lo, hi = 100.0 * float(lo_w), 100.0 * float(hi_w)
+                    else:
+                        lo = max(0.0, 100.0 * est.ci_low)
+                        hi = min(100.0, 100.0 * est.ci_high)
+                    return GroupSummary(
+                        name=name, n=n, ci_low=lo, ci_high=hi, successes=k, rate_pct=100.0 * k / n
+                    )
+
+                groups = (
+                    _clustered_rate_group(names[0], ka, na, cr.a),
+                    _clustered_rate_group(names[1], kb, nb, cr.b),
+                )
+                verdict_method = f"Cluster-robust delta-method CI, clustered by {cluster_by}"
+                test_label = (
+                    f"Cluster-robust two-proportion test (delta method, clustered by {cluster_by})"
+                )
+
+            reason_parts.append(
+                f"using cluster-robust delta-method standard errors clustered by {cluster_by}."
+            )
+            anon_note = (
+                f" {n_anon:,} rows without a {cluster_by} are treated as singleton clusters."
+                if n_anon > 0
+                else ""
+            )
+            checks.append(
+                assumption(
+                    f"Clustering ({cluster_by})",
+                    n_clusters >= SMALL_N,
+                    f"Clustered by {cluster_by} ({n_clusters:,} clusters; max design effect "
+                    f"{max_deff:.2f}).{anon_note}"
+                    + (
+                        " Fewer than 30 clusters: t-intervals are approximate."
+                        if n_clusters < SMALL_N
+                        else ""
+                    ),
+                )
+            )
+            draws = _cluster_rate_draws(values_a, values_b, ca, cb, n_boot, seed)
+            notes = (
+                f"Confidence interval, p-value, and TOST use the same cluster-robust delta-method "
+                f"estimator clustered by {cluster_by} (t with df = {n_clusters - 1:,}), so p and "
+                "CI always agree. MDE and target power use two-sided Fleiss normal approximations "
+                "at the group sizes."
+            )
+        else:
+            prop = inference.proportion_difference(ka, na, kb, nb, alpha=alpha)
+            diff_pp = prop.diff_pp
+            ci_low, ci_high = prop.ci_low_pp, prop.ci_high_pp
+            p_value = prop.p_value
+            stat_z = prop.z
+            relative_lift = prop.relative_pct
+            extra_stats["score_p_value"] = prop.p_value_score
+            if threshold is not None:
+                tost_p = inference.tost_proportions(
+                    ka, na, kb, nb, threshold, alpha=alpha / 2, method="newcombe"
+                ).p_value
+            groups = (
+                _rate_group(names[0], values_a, alpha),
+                _rate_group(names[1], values_b, alpha),
+            )
+            verdict_method = "Newcombe hybrid score CI & matching test"
+            test_label = "Two-proportion score test with Newcombe hybrid score CI"
+            reason_parts.append(
+                "using the Newcombe hybrid score confidence interval and its matching test."
+            )
+            checks.append(
+                assumption(
+                    "Independent observations",
+                    True,
+                    "No cluster column selected; rows are treated as independent.",
+                )
+            )
+            draws = 100.0 * (
+                rng.binomial(nb, p_b, n_boot) / nb - rng.binomial(na, p_a, n_boot) / na
+            )
+            notes = (
+                "Confidence interval, p-value, and TOST invert the same Newcombe hybrid score "
+                "interval, so p and CI always agree. Group intervals use the Wilson score method. "
+                "The histogram illustrates binomial sampling spread around the observed difference."
+            )
+
+        checks.append(
+            assumption(
+                f"At least {SMALL_N} observations per group",
+                min(na, nb) >= SMALL_N,
+                f"Group sizes: n = {na:,} ({names[0]}) and n = {nb:,} ({names[1]}).",
+            )
+        )
+        checks.append(
+            assumption(
+                f"Expected cell counts ≥ {MIN_EXPECTED}",
+                expected_min >= MIN_EXPECTED,
+                f"Smallest expected cell is {expected_min:.1f}.",
+            )
+        )
+        if n_dropped:
+            checks.append(
+                assumption("Complete data", False, f"Dropped {n_dropped:,} missing values.")
+            )
+
+        reason = " ".join(reason_parts)
+        v_res = inference.verdict(
+            diff_pp,
+            ci_low,
+            ci_high,
+            threshold,
+            p_value=p_value,
+            tost_p=tost_p,
+            ci_level=1.0 - alpha,
+        )
+        verdict_model = Verdict(
+            state=v_res.state,
+            estimate=diff_pp,
+            ci_low=ci_low,
+            ci_high=ci_high,
+            ci_level=1.0 - alpha,
+            relative_pct=relative_lift,
+            unit="pp",
+            threshold=threshold,
+            p_value=p_value,
+            tost_p=tost_p,
+            method=verdict_method,
+            basis="rate",
+        )
+
+        # Two-sided MDE (80% power) and power at target threshold (NO observed power).
+        mde_pp: float | None = None
+        if 0.0 < p_a < 1.0 and alpha < TARGET_POWER:
+            mde_res = inference.proportion_mde(p_a, na, nb, alpha=alpha, power=TARGET_POWER)
+            mde_pp = mde_res.mde
+            mde_text = inference.mde_sentence(mde_res, comparison=comparison_noun)
+            if threshold is not None:
+                eff = (
+                    threshold
+                    if p_a + threshold / 100.0 < 1.0
+                    else (-threshold if p_a - threshold / 100.0 > 0.0 else None)
+                )
+                if eff is not None:
+                    pwr = inference.proportion_power(p_a, eff, na, nb, alpha=alpha)
+                    try:
+                        n_need: int | None = inference.sample_size(
+                            lambda n: inference.proportion_power(p_a, eff, n, n, alpha=alpha),
+                            power=TARGET_POWER,
+                        )
+                    except ValueError:
+                        n_need = None
+                    power_at_target = PowerAtTarget(
+                        target=threshold, unit="pp", power=pwr, n_needed=n_need
+                    )
+        elif p_a in (0.0, 1.0):
+            mde_text = (
+                f"At this volume {comparison_noun} cannot estimate an MDE from a "
+                f"{100 * p_a:g}% baseline."
+            )
+
+        if (
+            dollar_context is not None
+            and dollar_context.volume_per_month > 0
+            and dollar_context.value_per_unit > 0
+        ):
+            scale = dollar_context.volume_per_month * dollar_context.value_per_unit / 100.0
+            dollar_impact = DollarImpact(
+                per_month=diff_pp * scale, ci_low=ci_low * scale, ci_high=ci_high * scale
+            )
+
+        counts_hist, edges_hist = np.histogram(draws, bins=30)
+        group_dicts = [
+            {
+                "name": g.name,
+                "n": g.n,
+                "successes": g.successes,
+                "rate_pct": g.rate_pct,
+                "ci_low": g.ci_low,
+                "ci_high": g.ci_high,
+            }
+            for g in groups
+        ]
+        result_dict: dict[str, Any] = {
+            "test": "two_proportion_z",
+            "reason": reason,
+            "groups": group_dicts,
+            "diff_pp": diff_pp,
+            "relative_lift_pct": relative_lift,
+            "ci_low": ci_low,
+            "ci_high": ci_high,
+            "z": stat_z,
+            "p_value": p_value,
+            "alpha": alpha,
+            "significant": bool(p_value < alpha),
+            "cohens_h": cohens_h,
+            "mde_pp": mde_pp,
+        }
+        charts_dict: dict[str, Any] = {
+            "group_rates": group_dicts,
+            "bootstrap_diff_pp": {
+                "bin_edges": [float(v) for v in edges_hist],
+                "counts": [int(v) for v in counts_hist],
+            },
+        }
+        statistics: dict[str, float | None] = {
+            "z": stat_z,
+            "df": df_val,
+            "p_value": p_value,
+            "tost_p": tost_p,
+            "diff_pp": diff_pp,
+            "ci_low": ci_low,
+            "ci_high": ci_high,
+            "relative_lift_pct": relative_lift,
+            "cohens_h": cohens_h,
+            "mde_pp": mde_pp,
+            "power_at_target": power_at_target.power if power_at_target else None,
+            **extra_stats,
+        }
+        interpretation = _interpret_w5(
+            test_name="two_proportion_z",
+            test_label=test_label,
+            names=names,
+            design=design,
+            verdict_model=verdict_model,
+            excludes_zero=v_res.excludes_zero,
+            groups=groups,
+            diff=diff_pp,
+            relative_lift=relative_lift,
+            prob_superiority=None,
+            mde_text=mde_text,
+            power_at_target=power_at_target,
+            dollar_impact=dollar_impact,
+            statistics=statistics,
+            assumptions=checks,
+            notes=notes,
+            unit=unit,
+        )
+        return HypothesisAnalysis(
+            result=result_dict,
+            charts=charts_dict,
+            interpretation=interpretation,
+            design=design,
+            verdict=verdict_model,
+            power_at_target=power_at_target,
+            mde_text=mde_text,
+            dollar_impact=dollar_impact,
+            clustered_by=clustered_by_out,
+            continuous_method=None,
+        )
+
+    # --- Continuous metric (no pretest switching) ---
+    method_out = continuous_method or "welch_bca"
+    v_unit: VerdictUnit = verdict_unit or (
+        {"usd": "usd", "ms": "ms", "pct": "pp"}.get(unit or "", "units")  # type: ignore[arg-type]
+    )
+    mean_a, mean_b = float(values_a.mean()), float(values_b.mean())
+    med_a, med_b = float(np.median(values_a)), float(np.median(values_b))
+    sd_a, sd_b = float(values_a.std(ddof=1)), float(values_b.std(ddof=1))
+    both_constant = _is_constant(values_a) and _is_constant(values_b)
+    pooled_sd = math.sqrt(
+        ((na - 1) * values_a.var(ddof=1) + (nb - 1) * values_b.var(ddof=1)) / (na + nb - 2)
+    )
+    cohens_d = None if both_constant or pooled_sd == 0 else (mean_b - mean_a) / pooled_sd
+    skew_a, skew_b = _skew(values_a), _skew(values_b)
+    max_skew = max(abs(skew_a), abs(skew_b))
+
+    tost_p = None
+    df_val = None
+    stat_val: float | None = None
+    stat_key = "t"
+    prob_sup: float | None = None
+    mde_val: float | None = None
+    mde_units: Literal["metric", "rank_biserial"] = "metric"
+    effect_key = "cohens_d"
+    effect_val: float | None = cohens_d
+
+    if method_out == "welch_bca":
+        test_name = "welch_t"
+        estimand = "mean_difference"
+        basis: VerdictBasis = "mean"
+        diff = mean_b - mean_a
+        relative_lift = _relative_lift(mean_a, mean_b)
+
+        if not both_constant:
+            welch = stats.ttest_ind(values_b, values_a, equal_var=False)
+            stat_val = float(welch.statistic)
+            _, df_val = _welch_error(values_a, values_b)
+            extra_stats["welch_p_value"] = float(welch.pvalue)
+        else:
+            same = values_a[0] == values_b[0]
+            stat_val = 0.0 if same else None
+
+        if ca is not None and cb is not None and cluster_by is not None:
+            cr = inference.cluster_ratio_difference(
+                values_a, values_b, cluster_a=ca, cluster_b=cb, alpha=alpha
+            )
+            clustered_by_out = cluster_by
+            n_clusters = cr.n_clusters
+            max_deff = max(cr.a.design_effect or 1.0, cr.b.design_effect or 1.0)
+            extra_stats["n_clusters"] = float(n_clusters)
+            extra_stats["design_effect_a"] = cr.a.design_effect
+            extra_stats["design_effect_b"] = cr.b.design_effect
+            extra_stats["cluster_t"] = cr.statistic
+            df_val = float(cr.df)
+            stat_val = cr.statistic
+
+            if both_constant:
+                ci_low = ci_high = diff
+                p_value = 1.0 if diff == 0 else 0.0
+                if threshold is not None:
+                    tost_p = 0.0 if abs(diff) < threshold else 1.0
+                draws = np.full(n_boot, diff)
+                verdict_method = f"Constant groups (clustered by {cluster_by})"
+                test_label = f"Mean comparison (clustered by {cluster_by})"
+            else:
+                cbca = _cluster_bca_mean_difference(
+                    values_a,
+                    values_b,
+                    ca,
+                    cb,
+                    threshold=threshold,
+                    n_boot=n_boot,
+                    alpha=alpha,
+                    seed=seed,
+                )
+                if cbca is not None:
+                    diff, ci_low, ci_high, p_value, tost_p, draws = cbca
+                    verdict_method = f"Cluster-level BCa bootstrap CI, clustered by {cluster_by}"
+                    test_label = (
+                        f"Welch mean comparison with cluster-level BCa bootstrap CI "
+                        f"(clustered by {cluster_by})"
+                    )
+                else:
+                    diff, ci_low, ci_high, p_value = cr.diff, cr.ci_low, cr.ci_high, cr.p_value
+                    if threshold is not None and cr.se > 0:
+                        tost_p = inference.tost_normal(
+                            diff, cr.se, threshold, df=cr.df, alpha=alpha / 2
+                        ).p_value
+                    draws = rng.normal(diff, max(cr.se, 1e-12), n_boot)
+                    verdict_method = f"Cluster-robust delta-method CI, clustered by {cluster_by}"
+                    test_label = (
+                        f"Cluster-robust mean comparison (delta method, clustered by {cluster_by})"
+                    )
+            groups = (
+                _continuous_group(names[0], values_a, (cr.a.ci_low, cr.a.ci_high)),
+                _continuous_group(names[1], values_b, (cr.b.ci_low, cr.b.ci_high)),
+            )
+            checks.append(
+                assumption(
+                    f"Clustering ({cluster_by})",
+                    n_clusters >= SMALL_N,
+                    f"Clustered by {cluster_by} ({n_clusters:,} clusters; max design effect "
+                    f"{max_deff:.2f})."
+                    + (
+                        " Fewer than 30 clusters: cluster-robust intervals are approximate."
+                        if n_clusters < SMALL_N
+                        else ""
+                    ),
+                )
+            )
+            reason = (
+                f"{_design_prefix(design)} on group means using cluster-level BCa bootstrap "
+                f"(clustered by {cluster_by}; no pretest switching)."
+            )
+            notes = (
+                f"CI, p-value, and TOST invert the same cluster-level BCa bootstrap interval "
+                f"(clustered by {cluster_by}, {n_clusters:,} clusters), so p and CI agree. "
+                "MDE and target power use the Welch normal approximation."
+            )
+        else:
+            if both_constant:
+                ci_low = ci_high = diff
+                p_value = 1.0 if diff == 0 else 0.0
+                if threshold is not None:
+                    tost_p = 0.0 if abs(diff) < threshold else 1.0
+                draws = np.full(n_boot, diff)
+            else:
+                bca = inference.bca_mean_difference(
+                    values_a,
+                    values_b,
+                    threshold=threshold,
+                    n_boot=n_boot,
+                    alpha=alpha,
+                    seed=seed,
+                )
+                diff, ci_low, ci_high = bca.estimate, bca.ci_low, bca.ci_high
+                p_value = float(bca.p_value) if bca.p_value is not None else 1.0
+                tost_p = bca.tost_p
+                draws = _bootstrap_difference(
+                    values_a, values_b, np.mean, n_boot, np.random.default_rng(seed)
+                )
+
+            def _bca_group_ci(vals: np.ndarray) -> tuple[float, float]:
+                if vals.size >= 3 and not _is_constant(vals):
+                    bi = inference.bca_mean(vals, n_boot=min(n_boot, 2000), alpha=alpha, seed=seed)
+                    return bi.ci_low, bi.ci_high
+                return _mean_interval(vals, alpha)
+
+            groups = (
+                _continuous_group(names[0], values_a, _bca_group_ci(values_a)),
+                _continuous_group(names[1], values_b, _bca_group_ci(values_b)),
+            )
+            verdict_method = "BCa bootstrap CI & matched test on the mean"
+            test_label = "Welch mean comparison with BCa bootstrap CI"
+            checks.append(
+                assumption(
+                    "Independent observations",
+                    True,
+                    "No cluster column selected; rows are treated as independent.",
+                )
+            )
+            reason = (
+                f"{_design_prefix(design)} on group means using Welch / BCa bootstrap "
+                "(heavy-tail aware; no pretest switching)."
+            )
+            notes = (
+                "CI, p-value, and TOST invert the same seeded BCa bootstrap interval (Efron & "
+                "Tibshirani §15.4), so p and CI agree. Welch's parametric t-statistic and p-value "
+                "are shown alongside for reference. MDE and target power use Welch's approximation."
+            )
+
+        checks.append(
+            assumption(
+                f"At least {SMALL_N} observations per group",
+                min(na, nb) >= SMALL_N,
+                f"Group sizes: n = {na:,} ({names[0]}) and n = {nb:,} ({names[1]}).",
+            )
+        )
+        checks.append(
+            assumption(
+                "Tail shape & skewness",
+                max_skew <= SKEW_LIMIT,
+                f"Sample skewness is {skew_a:.2f} ({names[0]}) and {skew_b:.2f} ({names[1]}). "
+                + (
+                    "Heavy skew: BCa adjusts for skewness, and checking the Median (Quantile) "
+                    "method shows whether typical values moved the same way."
+                    if max_skew > SKEW_LIMIT
+                    else "Mild or moderate skew; BCa bootstrap is well-suited for the mean."
+                ),
+            )
+        )
+        checks.append(
+            assumption(
+                "Unequal spread",
+                True,
+                f"Group SDs are {format_number(sd_a, unit)} and {format_number(sd_b, unit)}; "
+                "Welch and BCa bootstrap do not require equal variances.",
+            )
+        )
+
+        # MDE and power at target for means (NO observed power).
+        if sd_a > 0 and sd_b > 0 and alpha < TARGET_POWER:
+            mde_res = inference.mean_mde(
+                sd_a,
+                na,
+                nb,
+                sd_b=sd_b,
+                baseline=mean_a if mean_a != 0 else None,
+                alpha=alpha,
+                power=TARGET_POWER,
+            )
+            mde_val = mde_res.mde
+            mde_text = inference.mde_sentence(mde_res, comparison=comparison_noun, unit=unit)
+            if threshold is not None:
+                pwr = inference.mean_power(threshold, sd_a, na, nb, sd_b=sd_b, alpha=alpha)
+                try:
+                    n_need = inference.sample_size(
+                        lambda n: inference.mean_power(
+                            threshold, sd_a, n, n, sd_b=sd_b, alpha=alpha
+                        ),
+                        power=TARGET_POWER,
+                    )
+                except ValueError:
+                    n_need = None
+                power_at_target = PowerAtTarget(
+                    target=threshold, unit=v_unit, power=pwr, n_needed=n_need
+                )
+
+        if dollar_context is not None and dollar_context.volume_per_month > 0:
+            vol = dollar_context.volume_per_month * dollar_context.value_per_unit
+            dollar_impact = DollarImpact(
+                per_month=diff * vol, ci_low=ci_low * vol, ci_high=ci_high * vol
+            )
+
+    elif method_out == "quantile":
+        test_name = "quantile_diff"
+        estimand = "median_difference"
+        basis = "median"
+        stat_key = "t"
+        stat_val = None
+        effect_key = "cohens_d"
+        effect_val = cohens_d
+        relative_lift = _relative_lift(med_a, med_b)
+
+        qd = inference.quantile_difference(
+            values_a,
+            values_b,
+            q=0.5,
+            threshold=threshold,
+            n_boot=n_boot,
+            alpha=alpha,
+            seed=seed,
+        )
+        diff, ci_low, ci_high = qd.estimate, qd.ci_low, qd.ci_high
+        p_value = float(qd.p_value) if qd.p_value is not None else 1.0
+        tost_p = qd.tost_p
+        draws = _bootstrap_difference(
+            values_a, values_b, np.median, n_boot, np.random.default_rng(seed)
+        )
+        groups = (
+            _continuous_group(names[0], values_a, _median_interval(values_a, alpha)),
+            _continuous_group(names[1], values_b, _median_interval(values_b, alpha)),
+        )
+        verdict_method = "Percentile bootstrap CI & matched test on the median"
+        test_label = "Quantile (median) difference with percentile bootstrap CI"
+        reason = (
+            f"{_design_prefix(design)} comparing typical values (medians) using a percentile "
+            "bootstrap interval (user-selected quantile method)."
+        )
+        if cluster_by is not None:
+            checks.append(
+                assumption(
+                    f"Independence (clustering on {cluster_by} not applied)",
+                    False,
+                    f"The median bootstrap treats rows as independent; repeat rows within "
+                    f"{cluster_by} are not clustered here.",
+                )
+            )
+        else:
+            checks.append(
+                assumption(
+                    "Independent observations",
+                    True,
+                    "No cluster column selected; rows are treated as independent.",
+                )
+            )
+        checks.append(
+            assumption(
+                f"At least {SMALL_N} observations per group",
+                min(na, nb) >= SMALL_N,
+                f"Group sizes: n = {na:,} ({names[0]}) and n = {nb:,} ({names[1]}).",
+            )
+        )
+        checks.append(
+            assumption(
+                "Estimand (typical value)",
+                True,
+                "Compares group medians (50th percentile), which are resistant to extreme outliers "
+                "but do not add up to total revenue.",
+            )
+        )
+        notes = (
+            "CI, p-value, and TOST invert the same percentile bootstrap distribution of the median "
+            "difference (floored at 1/n_boot). Group intervals use distribution-free order "
+            "statistics. Parametric MDE/power is omitted because median variance depends on the "
+            "unknown density at the median."
+        )
+
+    else:  # mann_whitney
+        test_name = "mann_whitney_u"
+        estimand = "stochastic_dominance"
+        basis = "rate"
+        v_unit = "units"
+        stat_key = "u"
+        effect_key = "rank_biserial"
+        mde_units = "rank_biserial"
+        # Thresholds are in metric units; Mann-Whitney operates on rank-biserial dominance.
+        threshold = None
+
+        if both_constant and values_a[0] == values_b[0]:
+            u_stat, p_value = na * nb / 2.0, 1.0
+        else:
+            u_stat, p_value = _rank_test(values_a, values_b, seed)
+        stat_val = u_stat
+        prob_sup = u_stat / (na * nb)
+        diff, ci_low, ci_high, se_r = _rank_biserial_ci(values_a, values_b, u_stat, alpha)
+        effect_val = diff
+        relative_lift = None
+        extra_stats["prob_superiority"] = prob_sup
+        extra_stats["cohens_d"] = cohens_d
+        groups = (
+            _continuous_group(names[0], values_a, _median_interval(values_a, alpha)),
+            _continuous_group(names[1], values_b, _median_interval(values_b, alpha)),
+        )
+        mde_val = _rank_mde_only(values_a, values_b, alpha)
+        if mde_val is not None:
+            mde_text = (
+                f"At this volume {comparison_noun} can reliably detect a rank-biserial tendency "
+                f"of {format_number(mde_val)} ({50 * (1 + mde_val):.0f}% vs 50% chance a "
+                f"{names[1]} value exceeds {names[0]})."
+            )
+        if se_r is not None and se_r > 0:
+            draws = np.clip(rng.normal(diff, se_r, min(n_boot, 2000)), -1.0, 1.0)
+        else:
+            draws = np.full(min(n_boot, 2000), diff)
+
+        verdict_method = "Mann-Whitney U test with DeLong / Brunner-Munzel CI on rank-biserial r"
+        test_label = "Mann-Whitney U rank test (stochastic dominance, two-sided)"
+        reason = (
+            f"{_design_prefix(design)} testing whether one group tends to have larger values than "
+            "the other (user-selected Mann-Whitney U; does not compare medians)."
+        )
+        if cluster_by is not None:
+            checks.append(
+                assumption(
+                    f"Independence (clustering on {cluster_by} not applied)",
+                    False,
+                    f"Mann-Whitney U assumes independent rows; repeat rows within {cluster_by} "
+                    "are not clustered here.",
+                )
+            )
+        else:
+            checks.append(
+                assumption(
+                    "Independent observations",
+                    True,
+                    "No cluster column selected; rows are treated as independent.",
+                )
+            )
+        checks.append(
+            assumption(
+                f"At least {SMALL_N} observations per group",
+                min(na, nb) >= SMALL_N,
+                f"Group sizes: n = {na:,} ({names[0]}) and n = {nb:,} ({names[1]}).",
+            )
+        )
+        checks.append(
+            assumption(
+                "Estimand (tends to be larger)",
+                True,
+                "Tests stochastic dominance P(B > A) + 0.5·P(B = A) ≠ 0.5, not equality of "
+                "medians or means. Metric-unit action thresholds and dollar impact do not apply.",
+            )
+        )
+        notes = (
+            "Mann-Whitney U tests whether a randomly drawn observation from Group B tends to "
+            "exceed one from Group A (rank-biserial r = 2·U/(n_A·n_B) − 1). The interval on r "
+            "uses DeLong / Brunner-Munzel structural components; MDE uses Noether's approximation."
+        )
+
+    if n_dropped:
+        checks.append(assumption("Complete data", False, f"Dropped {n_dropped:,} missing values."))
+
+    v_res = inference.verdict(
+        diff, ci_low, ci_high, threshold, p_value=p_value, tost_p=tost_p, ci_level=1.0 - alpha
+    )
+    verdict_model = Verdict(
+        state=v_res.state,
+        estimate=diff,
+        ci_low=ci_low,
+        ci_high=ci_high,
+        ci_level=1.0 - alpha,
+        relative_pct=relative_lift,
+        unit=v_unit,
+        threshold=threshold,
+        p_value=p_value,
+        tost_p=tost_p,
+        method=verdict_method,
+        basis=basis,
+    )
+
+    counts_hist, edges_hist = np.histogram(draws, bins=30)
+    group_dicts = [
+        {
+            "name": g.name,
+            "n": g.n,
+            "mean": g.mean,
+            "median": g.median,
+            "sd": g.sd,
+            "ci_low": g.ci_low,
+            "ci_high": g.ci_high,
+        }
+        for g in groups
+    ]
+    result_dict = {
+        "test": test_name,
+        "reason": reason,
+        "estimand": estimand,
+        "groups": group_dicts,
+        "diff": diff,
+        "relative_lift_pct": relative_lift,
+        "ci_low": ci_low,
+        "ci_high": ci_high,
+        stat_key: stat_val,
+        "df": df_val,
+        "p_value": p_value,
+        "alpha": alpha,
+        "significant": bool(p_value < alpha),
+        effect_key: effect_val,
+        "mde": mde_val,
+        "mde_units": mde_units,
+    }
+    if prob_sup is not None:
+        result_dict["prob_superiority"] = prob_sup
+    charts_dict = {
+        "group_summaries": group_dicts,
+        "bootstrap_diff": {
+            "bin_edges": [float(v) for v in edges_hist],
+            "counts": [int(v) for v in counts_hist],
+        },
+    }
+    statistics = {
+        stat_key: stat_val,
+        "df": df_val,
+        "p_value": p_value,
+        "tost_p": tost_p,
+        "diff": diff,
+        "ci_low": ci_low,
+        "ci_high": ci_high,
+        "relative_lift_pct": relative_lift,
+        effect_key: effect_val,
+        "mde": mde_val,
+        "power_at_target": power_at_target.power if power_at_target else None,
+        **extra_stats,
+    }
+    interpretation = _interpret_w5(
+        test_name=test_name,
+        test_label=test_label,
+        names=names,
+        design=design,
+        verdict_model=verdict_model,
+        excludes_zero=v_res.excludes_zero,
+        groups=groups,
+        diff=diff,
+        relative_lift=relative_lift,
+        prob_superiority=prob_sup,
+        mde_text=mde_text,
+        power_at_target=power_at_target,
+        dollar_impact=dollar_impact,
+        statistics=statistics,
+        assumptions=checks,
+        notes=notes,
+        unit=unit,
+    )
+    return HypothesisAnalysis(
+        result=result_dict,
+        charts=charts_dict,
+        interpretation=interpretation,
+        design=design,
+        verdict=verdict_model,
+        power_at_target=power_at_target,
+        mde_text=mde_text,
+        dollar_impact=dollar_impact,
+        clustered_by=clustered_by_out,
+        continuous_method=method_out,
     )
