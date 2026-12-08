@@ -96,10 +96,10 @@ test('?tour=1 walks the five blindspots and the summary', async ({ page }) => {
     await expectStep(page, 4, 'whale-skew');
     const card = chartCard(page, 'aov');
     const banner = card.locator('[data-lens-banner="aov-quarters"]');
-    await expect(card.getByRole('switch', { name: 'Exclude Top 1% Outliers' })).toBeChecked();
+    await expect(card.getByTestId('aov-segment-retail')).toHaveAttribute('aria-pressed', 'true');
     await expectHighlighted(page, banner, card);
-    await expect(banner).toContainText('32 top-1% orders excluded (incl. 6 wholesale)');
-    await expect(card).toContainText('Excl. top 1%: Mean −3.3%');
+    await expect(banner).toContainText('Retail orders only (wholesale separated)');
+    await expect(card).toContainText('Retail: Mean −5.5%');
     await expect(bar(page)).toContainText('mean order value moved +17.6%');
     await expect(bar(page)).toContainText('the median moved −4.0%');
     await expect(bar(page)).toContainText('6 wholesale orders');

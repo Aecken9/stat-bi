@@ -155,12 +155,9 @@ function campaignControls(): StepControl[] {
 }
 
 function aovControls(): StepControl[] {
-  const trim = document.querySelector<HTMLButtonElement>(
-    '[data-chart-card="aov"] [data-toggle="exclude-top-1pct"]',
-  );
   return [
     ...control(cardButton('aov', 'aov-view-quarters'), 'aria-pressed'),
-    ...control(trim, 'aria-checked'),
+    ...control(cardButton('aov', 'aov-segment-retail'), 'aria-pressed'),
   ];
 }
 
@@ -206,7 +203,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
   {
     id: 'whale-skew',
     title: 'Whale skew: a few orders move the average',
-    cue: 'Order value card: flip “Exclude Top 1% Outliers” to compare.',
+    cue: 'Order value card: switch between All, Retail, and Wholesale to compare.',
     view: 'dashboard',
     requiredLens: 'statistical',
     body: whaleSkewBody,

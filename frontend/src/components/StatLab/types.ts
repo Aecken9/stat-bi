@@ -19,6 +19,10 @@ export type TimeseriesRequest = components['schemas']['TimeseriesRequest'];
 export type TimeseriesResponse = components['schemas']['TimeseriesResponse'];
 export type DistributionRequest = components['schemas']['DistributionRequest'];
 export type DistributionResponse = components['schemas']['DistributionResponse'];
+export type Segment = NonNullable<DistributionRequest['segment']>;
+export type TailSensitivityPoint = components['schemas']['TailSensitivityPoint'];
+export type LorenzPoint = components['schemas']['LorenzPoint'];
+export type QqPoint = components['schemas']['QqPoint'];
 
 export interface ModuleErrorState {
   code: string;
