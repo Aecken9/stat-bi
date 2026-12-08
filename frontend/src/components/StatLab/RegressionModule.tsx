@@ -68,6 +68,23 @@ interface ModelOptions {
   excludeWholesale: boolean;
 }
 
+/**
+ * How many of the largest Cook's distances (sorted, largest first) stand apart from the rest:
+ * the rows above the widest ratio gap, when that gap is at least 3x. Zero when no gap is that wide.
+ */
+function dominantRowCount(distances: number[]): number {
+  let best = 0;
+  let bestRatio = 3;
+  for (let i = 0; i + 1 < distances.length; i += 1) {
+    const ratio = distances[i] / distances[i + 1];
+    if (Number.isFinite(ratio) && ratio >= bestRatio) {
+      best = i + 1;
+      bestRatio = ratio;
+    }
+  }
+  return best;
+}
+
 /** About three significant figures with a real minus sign (LANGUAGE.md §3). */
 function sig3(value: number): string {
   const magnitude = Math.abs(value);
@@ -451,7 +468,15 @@ export function RegressionModule({
       showlegend: false,
       margin: { l: 56, r: 16, t: 12, b: 56 },
       xaxis: { title: { text: 'Row (largest first)' }, type: 'category' },
-      yaxis: { title: { text: "Cook's distance" }, type: 'log' },
+      yaxis: {
+        title: { text: "Cook's distance" },
+        type: 'log',
+        // Log bars autorange to the bars alone; widen it so the 4/n line stays in view.
+        range: [
+          Math.log10(Math.min(influence.threshold, ...rows.map((r) => r.cooks_d))) - 0.3,
+          Math.log10(Math.max(influence.threshold, ...rows.map((r) => r.cooks_d))) + 0.2,
+        ],
+      },
       shapes: [
         {
           type: 'line',
@@ -461,18 +486,6 @@ export function RegressionModule({
           y0: influence.threshold,
           y1: influence.threshold,
           line: { color: theme.colors.textMuted, width: 1.25, dash: 'dash' },
-        },
-      ],
-      annotations: [
-        {
-          xref: 'paper',
-          x: 1,
-          y: Math.log10(influence.threshold),
-          yanchor: 'bottom',
-          xanchor: 'right',
-          text: `flag line 4/n = ${influence.threshold.toPrecision(2)}`,
-          showarrow: false,
-          font: { size: 10, color: theme.colors.textMuted },
         },
       ],
     };
@@ -1424,10 +1437,11 @@ export function RegressionModule({
                   const over = response.influence.top_rows.filter(
                     (r) => r.cooks_d > response.influence!.threshold,
                   ).length;
-                  const strong = response.influence.top_rows.filter((r) => r.cooks_d > 0.05).length;
+                  const strong = dominantRowCount(response.influence.top_rows.map((r) => r.cooks_d));
+                  const line = `Dashed line: the 4/n screening level (${response.influence.threshold.toPrecision(2)}); log scale.`;
                   return strong > 0
-                    ? `${strong} row${strong === 1 ? '' : 's'} pull the fit far more than the rest (log scale); compare the sensitivity rows before trusting the size.`
-                    : `${over} of the ${response.influence.top_rows.length} rows listed cross the 4/n screening line; none dominates the fit.`;
+                    ? `${strong} row${strong === 1 ? ' pulls' : 's pull'} the fit far more than the rest; compare the sensitivity rows before trusting the size. ${line}`
+                    : `${over} of the ${response.influence.top_rows.length} rows listed cross the 4/n screening line; none dominates the fit. ${line}`;
                 })()}
               </p>
               <div className="mt-2">
