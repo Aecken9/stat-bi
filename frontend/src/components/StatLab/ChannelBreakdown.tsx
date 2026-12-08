@@ -17,8 +17,9 @@ import {
   type ChannelLensOverlay,
 } from '../lens/types';
 import { EmptyPanel, ErrorPanel } from '../PanelMessage';
-import { ConceptButton, Term } from '../explain';
+import { ConceptButton, EvidenceBadge, Term } from '../explain';
 import { ChartFrame } from './ChartFrame';
+import { formatPercent, formatSignedMinus } from './format';
 import type { QuarterWindow } from './quarters';
 import type { Filters, SqlTraceEntry } from './types';
 
@@ -61,10 +62,11 @@ export function ChannelBreakdown({ filters, window, onInspectSql }: ChannelBreak
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-subtle px-5 py-3">
         <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
               Per-channel view · {first} vs {second}
             </h3>
+            <EvidenceBadge level="descriptive" />
             <ConceptButton id="rate_vs_mix" label="Explain rate vs. mix" />
           </div>
           <p className="mt-0.5 text-[11px] text-ink-muted">
@@ -101,16 +103,22 @@ export function ChannelBreakdown({ filters, window, onInspectSql }: ChannelBreak
   );
 }
 
-function verdict(data: ChannelChartData, overlay: ChannelLensOverlay): string | null {
+function simpsonDetail(
+  data: ChannelChartData,
+  overlay: ChannelLensOverlay,
+): { against: number; total: number; direction: 'rose' | 'fell'; overallDir: 'fell' | 'rose' } | null {
   const total = overlay.kitagawa?.total_change_pp;
   if (!overlay.simpson_detected || total === undefined) return null;
   const against = data.rows.filter((row) => {
     const change = row.q3.conversion_pct - row.q2.conversion_pct;
     return total < 0 ? change > 0 : change < 0;
   }).length;
-  return `Simpson's paradox: conversion ${total < 0 ? 'rose' : 'fell'} in ${against} of ${
-    data.rows.length
-  } channels while the overall rate ${total < 0 ? 'fell' : 'rose'}.`;
+  return {
+    against,
+    total: data.rows.length,
+    direction: total < 0 ? 'rose' : 'fell',
+    overallDir: total < 0 ? 'fell' : 'rose',
+  };
 }
 
 function Breakdown({
@@ -174,30 +182,38 @@ function Breakdown({
     };
   }, [rows, first, second]);
 
-  const sentence = overlay ? verdict(data, overlay) : null;
+  const simpson = overlay ? simpsonDetail(data, overlay) : null;
   const kitagawa = overlay?.kitagawa ?? null;
   const share = (value: number | null | undefined) =>
     value === null || value === undefined ? '—' : `${value.toFixed(1)}%`;
   const points = (value: number | null | undefined) =>
-    value === null || value === undefined ? '—' : formatSignedPp(value);
+    value === null || value === undefined ? '—' : formatSignedMinus(formatSignedPp(value));
+  const formatChangeCell = (prev: number, curr: number) => {
+    const diffPp = formatSignedMinus(formatSignedPp(curr - prev));
+    if (prev <= 0) return diffPp;
+    const relPct = ((curr - prev) / prev) * 100;
+    return `${diffPp} (${formatSignedMinus(formatPercent(relPct, 1, true))})`;
+  };
 
   return (
     <>
-      {sentence && (
+      {simpson && (
         <p
           role="status"
           className="rounded-md border border-critical/30 bg-critical-subtle/50 px-3 py-2 text-xs font-semibold text-critical"
         >
-          {sentence}
+          <Term id="simpsons_paradox">Simpson&apos;s paradox</Term>: conversion{' '}
+          {simpson.direction} in {simpson.against} of {simpson.total} channels while the
+          overall rate {simpson.overallDir}.
         </p>
       )}
       {kitagawa && (
         <p className="tabular-nums text-xs text-ink-secondary">
-          Overall change {formatSignedPp(kitagawa.total_change_pp)} ={' '}
+          Overall change {formatSignedMinus(formatSignedPp(kitagawa.total_change_pp))} ={' '}
           <Term id="kitagawa">rate effect</Term>{' '}
-          {formatSignedPp(kitagawa.rate_effect_pp)} (conversion within channels) +{' '}
+          {formatSignedMinus(formatSignedPp(kitagawa.rate_effect_pp))} (conversion within channels) +{' '}
           <Term id="kitagawa">mix effect</Term>{' '}
-          {formatSignedPp(kitagawa.mix_effect_pp)} (where the sessions came from).
+          {formatSignedMinus(formatSignedPp(kitagawa.mix_effect_pp))} (where the sessions came from).
         </p>
       )}
       <ChartFrame data={plot.data} layout={plot.layout} heightPx={260} />
@@ -228,7 +244,7 @@ function Breakdown({
                   {row.q3.conversion_pct.toFixed(2)}%
                 </td>
                 <td className="px-3 py-1.5 text-right text-ink">
-                  {formatSignedPp(row.q3.conversion_pct - row.q2.conversion_pct)}
+                  {formatChangeCell(row.q2.conversion_pct, row.q3.conversion_pct)}
                 </td>
                 <td className="px-3 py-1.5 text-right text-ink-secondary">
                   {row.lens

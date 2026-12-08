@@ -12,7 +12,7 @@ from statsmodels.stats.proportion import proportion_confint, proportions_ztest
 from app.main import MOCKS_DIR
 from app.schemas import HypothesisResponse
 from app.services import InsufficientDataError
-from app.services.hypothesis import bh_fdr, compare_two_groups, wilson_ci
+from app.services.hypothesis import bh_fdr, compare_two_groups, run_hypothesis_test, wilson_ci
 
 
 def binary(successes: int, trials: int) -> np.ndarray:
@@ -122,13 +122,29 @@ def test_two_proportion_z_on_the_phantom_crisis_numbers():
 
 def test_api_shapes_match_the_fixture():
     mock = json.loads((MOCKS_DIR / "statlab-hypothesis.json").read_text(encoding="utf-8"))
-    result = compare_two_groups(binary(565, 4620), binary(517, 4480))
-    payload, charts = result.as_api_result(), result.as_api_charts()
-    assert set(payload) == set(mock["result"])
-    assert set(payload["groups"][0]) == set(mock["result"]["groups"][0])
-    assert set(charts) == set(mock["charts"])
+    analysis = run_hypothesis_test(
+        binary(565, 4620),
+        binary(517, 4480),
+        names=("2026-10", "2026-11"),
+        threshold=0.5,
+        design="before_after",
+    )
+    assert set(analysis.result) == set(mock["result"])
+    assert "power" not in analysis.result
+    assert set(analysis.result["groups"][0]) == set(mock["result"]["groups"][0])
+    assert set(analysis.charts) == set(mock["charts"])
     HypothesisResponse(
-        result=payload, interpretation=result.interpretation, charts=charts, sql=[]
+        result=analysis.result,
+        interpretation=analysis.interpretation,
+        charts=analysis.charts,
+        sql=[],
+        design=analysis.design,
+        verdict=analysis.verdict,
+        power_at_target=analysis.power_at_target,
+        mde_text=analysis.mde_text,
+        dollar_impact=analysis.dollar_impact,
+        clustered_by=analysis.clustered_by,
+        continuous_method=analysis.continuous_method,
     ).model_dump_json()
 
 

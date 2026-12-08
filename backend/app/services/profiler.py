@@ -298,6 +298,15 @@ def hypothesis_groups(profile: TableProfile) -> list[str]:
     return groups
 
 
+def cluster_columns(profile: TableProfile) -> list[str]:
+    """Candidate `cluster_by` columns for an upload: id-role and repeated id-named columns."""
+    return [
+        c.name
+        for c in profile.columns
+        if c.role == "id" or (is_id_name(c.name) and c.role != "date")
+    ]
+
+
 def statlab_options(
     dataset_id: str, profile: TableProfile, group_values: Mapping[str, Sequence[str]]
 ) -> StatLabOptionsResponse:
@@ -325,6 +334,7 @@ def statlab_options(
                     {"name": name, "grains": ["row"], "values": list(group_values[name])}
                     for name in hypothesis_groups(profile)
                 ],
+                "cluster_columns": cluster_columns(profile),
             },
             "regression": {
                 "outcomes": [

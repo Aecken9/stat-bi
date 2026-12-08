@@ -42,7 +42,12 @@ from app.services.distributions import (
     tail_sensitivity,
     trim_sensitivity,
 )
-from app.services.hypothesis import compare_two_groups, wilson_ci
+from app.services.hypothesis import (
+    DEFAULT_THRESHOLDS,
+    DollarImpactContext,
+    run_hypothesis_test,
+    wilson_ci,
+)
 from app.services.modeling import ShrinkageResult, eb_beta_binomial_shrink, naive_vs_adjusted
 from app.services.profiler import TableProfile
 from app.services.timeseries import analyze_timeseries
@@ -102,13 +107,124 @@ def _against_pooled(result: ShrinkageResult, alpha: float) -> dict[str, Any]:
     }
 
 
+NOVACART_CLUSTER_COL = "customer_id"
+NOVACART_DATE_GROUPS = frozenset({"month", "quarter"})
+
+
+def _query_novacart_hypothesis(
+    conn: Any,
+    filters: Filters,
+    *,
+    metric: str,
+    group_by: str,
+    groups: tuple[str, str] | None,
+) -> bi_queries.QueryResult:
+    """Governed NovaCart hypothesis frame with `group`, `value`, `cluster_id`, and `month`."""
+    grain = bi_queries.HYPOTHESIS_METRICS[metric]
+    group_expr = bi_queries._GROUP_BY_SQL[group_by]
+    metric_expr = bi_queries._HYPOTHESIS_METRIC_SQL[metric]
+    extra_conds: list[str] = []
+    extra_params: list[Any] = []
+    if grain == "order":
+        extra_conds.append("order_id IS NOT NULL")
+    extra_conds.append(f"({group_expr}) IS NOT NULL")
+    if groups is not None:
+        extra_conds.append(f"({group_expr}) IN (?, ?)")
+        extra_params.extend([str(groups[0]), str(groups[1])])
+    where_sql, params = bi_queries.build_filter_clause(
+        filters, extra_conditions=extra_conds, extra_params=extra_params
+    )
+    order_col = "order_id" if grain == "order" else "session_id"
+    sql = f"""
+SELECT
+    {group_expr} AS "group",
+    {metric_expr} AS value,
+    customer_id AS cluster_id,
+    strftime(month, '%Y-%m') AS month
+FROM vw_sessions
+{where_sql}
+ORDER BY {order_col}
+"""
+    return bi_queries._run_query(conn, f"Hypothesis cohort: {metric} by {group_by}", sql, params)
+
+
+def _query_novacart_aov(conn: Any, filters: Filters) -> bi_queries.QueryResult:
+    """All-order AOV under the active filters, for binary conversion `dollar_impact`."""
+    where_sql, params = bi_queries.build_filter_clause(
+        filters, extra_conditions=["order_id IS NOT NULL"]
+    )
+    sql = f"""
+SELECT AVG(CAST(gross_revenue AS DOUBLE)) AS aov
+FROM vw_sessions
+{where_sql}
+"""
+    return bi_queries._run_query(conn, "All-order AOV for monthly dollar impact", sql, params)
+
+
+def _query_upload_hypothesis(
+    conn: Any,
+    profile: TableProfile,
+    filters: Filters,
+    *,
+    metric: profiler.ColumnProfile,
+    group: profiler.ColumnProfile,
+    part: profiler.DatePart | None,
+    groups: tuple[str, str] | None,
+    cluster_col: profiler.ColumnProfile | None,
+) -> bi_queries.QueryResult:
+    """Upload hypothesis frame with optional `cluster_id` column."""
+    if cluster_col is None:
+        return upload_queries.get_hypothesis_frame(
+            conn,
+            profile,
+            filters,
+            metric=metric,
+            group=group,
+            part=part,
+            groups=groups,
+        )
+    expression = upload_queries._group_sql(group, part)
+    value = upload_queries.number_sql(metric)
+    where, params = upload_queries._where(
+        profile, filters, [f"{expression} IS NOT NULL", f"{value} IS NOT NULL"]
+    )
+    if groups is not None:
+        placeholders = ", ".join("?" for _ in groups)
+        where += f" AND {expression} IN ({placeholders})"
+        params += list(groups)
+    cluster_expr = upload_queries.text_sql(cluster_col)
+    sql = (
+        f'SELECT {expression} AS "group", {value} AS value, {cluster_expr} AS cluster_id '
+        f"FROM {upload_queries._table(profile.table)}{where}"
+    )
+    return upload_queries._run(
+        conn, f"{metric.name} by {group.name} (clustered by {cluster_col.name})", sql, params
+    )
+
+
 def _novacart_samples(queries: Queries, body: HypothesisRequest) -> pd.DataFrame:
+    if body.metric not in bi_queries.HYPOTHESIS_METRICS:
+        raise ValueError(
+            f"Unsupported hypothesis metric {body.metric!r}; "
+            f"allowed: {', '.join(bi_queries.HYPOTHESIS_METRICS)}"
+        )
+    if body.group_by not in bi_queries.HYPOTHESIS_GROUP_BY:
+        raise ValueError(
+            f"Unsupported hypothesis group_by {body.group_by!r}; "
+            f"allowed: {', '.join(bi_queries.HYPOTHESIS_GROUP_BY)}"
+        )
     if body.group_by == "promo" and bi_queries.HYPOTHESIS_METRICS.get(body.metric) == "session":
         raise ValueError("group_by 'promo' is only valid for per-order metrics")
     if body.groups is None and body.metric != BINARY_METRIC:
         raise ValueError("omitting groups requires the binary metric 'converted'")
+    if body.metric == BINARY_METRIC and body.continuous_method is not None:
+        raise ValueError("continuous_method is only valid for continuous metrics")
+    if body.metric == BINARY_METRIC and body.threshold is not None and body.threshold >= 100:
+        raise ValueError("threshold for a binary rate must be below 100 percentage points")
+    if body.cluster_by is not None and body.cluster_by != NOVACART_CLUSTER_COL:
+        raise ValueError(f"on NovaCart, cluster_by must be {NOVACART_CLUSTER_COL!r} or omitted")
     return queries.run(
-        bi_queries.get_hypothesis_frame,
+        _query_novacart_hypothesis,
         body.filters,
         metric=body.metric,
         group_by=body.group_by,
@@ -118,20 +234,35 @@ def _novacart_samples(queries: Queries, body: HypothesisRequest) -> pd.DataFrame
 
 def _upload_samples(
     queries: Queries, profile: TableProfile, body: HypothesisRequest
-) -> pd.DataFrame:
+) -> tuple[pd.DataFrame, profiler.ColumnProfile, profiler.DatePart | None]:
     metric = profiler.numeric_metric(profile, body.metric)
     group, part = profiler.group_spec(profile, body.group_by)
     if body.groups is None and not metric.binary:
         raise ValueError(f"omitting groups requires a 0/1 metric; {metric.name!r} is not one")
-    return queries.run(
-        upload_queries.get_hypothesis_frame,
+    if metric.binary and body.continuous_method is not None:
+        raise ValueError("continuous_method is only valid for continuous metrics")
+    if metric.binary and body.threshold is not None and body.threshold >= 100:
+        raise ValueError("threshold for a binary rate must be below 100 percentage points")
+    cluster_col: profiler.ColumnProfile | None = None
+    if body.cluster_by is not None:
+        allowed = profiler.cluster_columns(profile)
+        if body.cluster_by not in allowed:
+            raise ValueError(
+                f"unknown cluster_by column {body.cluster_by!r}; "
+                f"allowed: {', '.join(allowed) or 'none'}"
+            )
+        cluster_col = profile.column(body.cluster_by)
+    frame = queries.run(
+        _query_upload_hypothesis,
         profile,
         body.filters,
         metric=metric,
         group=group,
         part=part,
         groups=body.groups,
+        cluster_col=cluster_col,
     )
+    return frame, metric, part
 
 
 @router.post("/api/statlab/hypothesis", **_route_options(HypothesisResponse))
@@ -139,10 +270,19 @@ def statlab_hypothesis(body: HypothesisRequest, db: Db) -> Any:
     queries = open_lab(db, body)
     if body.groups is not None and body.groups[0] == body.groups[1]:
         raise ValueError("the two groups must differ")
-    if queries.upload is None:
+    is_upload = queries.upload is not None
+    if not is_upload:
         frame = _novacart_samples(queries, body)
+        is_binary = body.metric == BINARY_METRIC
+        date_part = body.group_by if body.group_by in NOVACART_DATE_GROUPS else None
+        cluster_by: str | None = NOVACART_CLUSTER_COL
     else:
-        frame = _upload_samples(queries, queries.upload, body)
+        frame, metric_col, date_part = _upload_samples(queries, queries.upload, body)
+        is_binary = metric_col.binary
+        cluster_by = body.cluster_by
+
+    design = "before_after" if date_part is not None else "observational_groups"
+
     if body.groups is None:
         if frame.empty:
             raise InsufficientDataError("no observations match these filters")
@@ -155,38 +295,102 @@ def statlab_hypothesis(body: HypothesisRequest, db: Db) -> Any:
         )
         result = _against_pooled(shrunk, body.alpha)
         charts = {"funnel": funnel_limits(shrunk.funnel)}
-        interpretation = shrunk.interpretation
-    else:
-        samples = [frame.loc[frame["group"] == name, "value"] for name in body.groups]
-        if min(len(s) for s in samples) < MIN_N:
-            sizes = " and ".join(
-                f"{name!r} has {len(s)}" for name, s in zip(body.groups, samples, strict=True)
-            )
-            raise InsufficientDataError(f"each group needs at least {MIN_N} observations; {sizes}")
-        draws = BOOTSTRAP_DRAWS
-        # An upload can be far larger than NovaCart; 0/1 data resample cheaply as counts.
-        if queries.upload is not None and not all(s.isin((0, 1)).all() for s in samples):
-            size = sum(len(s) for s in samples)
-            draws = min(draws, max(MIN_BOOTSTRAP_DRAWS, BOOTSTRAP_BUDGET // size))
-        comparison = compare_two_groups(
-            samples[0].to_numpy(),
-            samples[1].to_numpy(),
-            names=(body.groups[0], body.groups[1]),
-            alpha=body.alpha,
-            n_boot=draws,
-            unit=_unit(queries, body.metric),
+        interpretation = shrunk.interpretation.model_copy(update={"evidence_level": "descriptive"})
+        return {
+            "result": result,
+            "interpretation": interpretation,
+            "charts": charts,
+            "sql": queries.sql,
+            "design": design,
+            "verdict": None,
+            "power_at_target": None,
+            "mde_text": None,
+            "dollar_impact": None,
+            "clustered_by": None,
+            "continuous_method": None,
+        }
+
+    frames = [frame.loc[frame["group"] == name] for name in body.groups]
+    if min(len(f) for f in frames) < MIN_N:
+        sizes = " and ".join(
+            f"{name!r} has {len(f)}" for name, f in zip(body.groups, frames, strict=True)
         )
-        result, charts = comparison.as_api_result(), comparison.as_api_charts()
-        interpretation = comparison.interpretation
-        if draws < BOOTSTRAP_DRAWS:
-            interpretation = with_note(
-                interpretation, f"The bootstrap uses {draws:,} resamples because of the size."
+        raise InsufficientDataError(f"each group needs at least {MIN_N} observations; {sizes}")
+
+    draws = BOOTSTRAP_DRAWS
+    if is_upload and not is_binary:
+        size = sum(len(f) for f in frames)
+        draws = min(draws, max(MIN_BOOTSTRAP_DRAWS, BOOTSTRAP_BUDGET // size))
+
+    threshold = body.threshold
+    if threshold is None and not is_upload:
+        threshold = DEFAULT_THRESHOLDS.get(body.metric)
+
+    comparison_noun = (
+        "a monthly comparison"
+        if date_part == "month"
+        else "a quarterly comparison"
+        if date_part == "quarter"
+        else "this comparison"
+    )
+
+    dollar_context: DollarImpactContext | None = None
+    if not is_upload and body.metric in ("converted", "gross_revenue", "net_margin"):
+        months_b = max(1, int(frames[1]["month"].nunique())) if "month" in frames[1].columns else 1
+        vol_per_month = len(frames[1]) / months_b
+        if body.metric == "converted":
+            aov_df = queries.run(_query_novacart_aov, body.filters)
+            aov_val = aov_df["aov"].iloc[0] if not aov_df.empty else None
+            if aov_val is not None and pd.notna(aov_val) and float(aov_val) > 0:
+                dollar_context = DollarImpactContext(
+                    volume_per_month=vol_per_month,
+                    value_per_unit=float(aov_val),
+                    is_rate_pp=True,
+                )
+        else:
+            dollar_context = DollarImpactContext(
+                volume_per_month=vol_per_month,
+                value_per_unit=1.0,
+                is_rate_pp=False,
             )
+
+    cluster_a = frames[0]["cluster_id"].to_numpy() if cluster_by is not None else None
+    cluster_b = frames[1]["cluster_id"].to_numpy() if cluster_by is not None else None
+
+    analysis = run_hypothesis_test(
+        frames[0]["value"].to_numpy(),
+        frames[1]["value"].to_numpy(),
+        is_binary=is_binary,
+        names=(body.groups[0], body.groups[1]),
+        alpha=body.alpha,
+        threshold=threshold,
+        continuous_method=body.continuous_method,
+        cluster_a=cluster_a,
+        cluster_b=cluster_b,
+        cluster_by=cluster_by,
+        design=design,
+        comparison_noun=comparison_noun,
+        dollar_context=dollar_context,
+        n_boot=draws,
+        unit=_unit(queries, body.metric),
+    )
+    interpretation = analysis.interpretation
+    if draws < BOOTSTRAP_DRAWS:
+        interpretation = with_note(
+            interpretation, f"The bootstrap uses {draws:,} resamples because of the size."
+        )
     return {
-        "result": result,
+        "result": analysis.result,
         "interpretation": interpretation,
-        "charts": charts,
+        "charts": analysis.charts,
         "sql": queries.sql,
+        "design": analysis.design,
+        "verdict": analysis.verdict,
+        "power_at_target": analysis.power_at_target,
+        "mde_text": analysis.mde_text,
+        "dollar_impact": analysis.dollar_impact,
+        "clustered_by": analysis.clustered_by,
+        "continuous_method": analysis.continuous_method,
     }
 
 

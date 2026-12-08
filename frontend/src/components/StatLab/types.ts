@@ -11,6 +11,12 @@ export type StatLabModuleId = StatLabPreset['module'];
 
 export type HypothesisRequest = components['schemas']['HypothesisRequest'];
 export type HypothesisResponse = components['schemas']['HypothesisResponse'];
+export type Verdict = components['schemas']['Verdict'];
+export type PowerAtTarget = components['schemas']['PowerAtTarget'];
+export type DollarImpact = components['schemas']['DollarImpact'];
+export type StudyDesign = NonNullable<HypothesisResponse['design']>;
+export type ContinuousMethod = NonNullable<HypothesisResponse['continuous_method']>;
+export type EvidenceLevel = NonNullable<Interpretation['evidence_level']>;
 export type RegressionRequest = components['schemas']['RegressionRequest'];
 export type RegressionResponse = components['schemas']['RegressionResponse'];
 export type Coef = components['schemas']['Coef'];
@@ -84,7 +90,7 @@ export interface BinaryHypothesisResult {
   alpha: number;
   significant: boolean;
   cohens_h: number | null;
-  power: number | null;
+  power?: number | null;
   mde_pp: number | null;
 }
 
@@ -99,7 +105,7 @@ export interface ContinuousGroupSummary {
 }
 
 export interface ContinuousHypothesisResult {
-  test: 'welch_t' | 'mann_whitney_u';
+  test: 'welch_t' | 'quantile_diff' | 'mann_whitney_u';
   reason: string;
   estimand?: string | null;
   groups: ContinuousGroupSummary[];
@@ -115,7 +121,8 @@ export interface ContinuousHypothesisResult {
   significant: boolean;
   cohens_d?: number | null;
   rank_biserial?: number | null;
-  power: number | null;
+  prob_superiority?: number | null;
+  power?: number | null;
   mde: number | null;
   mde_units?: string | null;
 }
@@ -170,6 +177,7 @@ export function narrowHypothesisResult(
   if (
     test === 'two_proportion_z' ||
     test === 'welch_t' ||
+    test === 'quantile_diff' ||
     test === 'mann_whitney_u' ||
     test === 'bh_fdr_vs_pooled'
   ) {
