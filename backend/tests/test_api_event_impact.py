@@ -52,6 +52,13 @@ def test_flagship_mobile_latency_step_matches_the_pinned_numbers(flagship):
     assert flagship["unit"] == "ms"
     assert flagship["interpretation"]["evidence_level"] == "quasi_experimental"
     assert flagship["dollar_impact"] is None  # no latency-to-revenue elasticity is invented
+    # Lag-1 r = -0.57: one-sided rule, passes with a conservative-SE note (API.md, 2026-12-09).
+    serial = assumptions(flagship)["No serial correlation across relative weeks"]
+    assert serial["passed"] is True
+    assert "-0.57" in serial["note"] and "conservative" in serial["note"]
+    assert flagship["interpretation"]["details"]["statistics"]["gap_lag1_autocorr"] == (
+        pytest.approx(-0.5703, abs=1e-4)
+    )
 
 
 def test_flagship_group_means_and_event_study(flagship):

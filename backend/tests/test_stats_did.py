@@ -271,21 +271,38 @@ def test_monthly_dollar_impact_scales_the_att_and_its_interval():
     assert did.monthly_dollar_impact(est, volume_per_day=0, value_per_unit=1, rate_pp=False) is None
 
 
-def test_serial_correlation_beyond_the_limit_fails_its_assumption():
+def _serial_cells(pattern: list[float]) -> pd.DataFrame:
     rel = list(range(-6, 6))
-    zigzag = [3.0 * (-1) ** w for w in rel]  # residuals alternate sign: r1 near -1
-    cells = pd.DataFrame(
+    return pd.DataFrame(
         {
             "rel_period": rel,
             "period_start": [EVENT + dt.timedelta(7 * w) for w in rel],
-            "treated_value": [z + 10 * (w >= 0) for z, w in zip(zigzag, rel, strict=True)],
+            "treated_value": [z + 10 * (w >= 0) for z, w in zip(pattern, rel, strict=True)],
             "control_value": [0.0] * 12,
         }
     )
+
+
+def test_negative_serial_correlation_passes_with_a_conservative_note():
+    cells = _serial_cells([3.0 * (-1) ** w for w in range(-6, 6)])  # alternating: r1 near -1
     est = did.estimate_did(cells)
     assert est.lag1_autocorr is not None and est.lag1_autocorr < -0.4
-    payload = response(est, cells, 6, 6)
-    assert by_name(payload)["No serial correlation across relative weeks"]["passed"] is False
+    check = by_name(response(est, cells, 6, 6))["No serial correlation across relative weeks"]
+    assert check["passed"] is True and "conservative" in check["note"]
+
+
+def test_positive_serial_correlation_fails_its_assumption():
+    # Residuals drift smoothly, so neighbouring weeks share their sign: r1 well above +0.4.
+    cells = _serial_cells([5.0, 3.0, 1.0, -1.0, -3.0, -5.0, -5.0, -3.0, -1.0, 1.0, 3.0, 5.0])
+    est = did.estimate_did(cells)
+    assert est.lag1_autocorr is not None and est.lag1_autocorr > 0.4
+    check = by_name(response(est, cells, 6, 6))["No serial correlation across relative weeks"]
+    assert check["passed"] is False and "too narrow" in check["note"]
+
+
+def test_serial_check_fires_rarely_under_the_null(null_sim):
+    # Independent weekly gaps: the one-sided rule should almost never fail.
+    assert float((null_sim["r1"] > 0.4).mean()) < 0.05
 
 
 # --- Simulation under the pinned null DGP ----------------------------------------------------
@@ -316,7 +333,8 @@ def _simulate(step: float, rng: np.random.Generator) -> dict[str, np.ndarray]:
     means = y.mean(axis=3)  # (REPS, g, 2)
     starts = [EVENT + dt.timedelta(7 * int(w)) for w in rel]
     out = {
-        k: np.empty(REPS) for k in ("att", "se", "p", "low", "high", "pt_p", "naive_se", "naive_p")
+        k: np.empty(REPS)
+        for k in ("att", "se", "p", "low", "high", "pt_p", "r1", "naive_se", "naive_p")
     }
     for r in range(REPS):
         cells = pd.DataFrame(
@@ -331,6 +349,7 @@ def _simulate(step: float, rng: np.random.Generator) -> dict[str, np.ndarray]:
         out["att"][r], out["se"][r], out["p"][r] = est.att, est.se, est.p_value
         out["low"][r], out["high"][r] = est.ci_low, est.ci_high
         out["pt_p"][r] = est.pre_trend.p_value
+        out["r1"][r] = np.nan if est.lag1_autocorr is None else est.lag1_autocorr
     # Naive OLS on rows: the 2x2 cell means, residual variance pooled over 4 cells.
     cell = np.stack(
         [y[:, ~post, a, :].reshape(REPS, -1) for a in (0, 1)]

@@ -360,8 +360,8 @@
         },
         {
           "name": "No serial correlation across relative weeks",
-          "passed": false,
-          "note": "Lag-1 autocorrelation of weekly gap residuals is -0.57 (beyond ±0.40; negative lag-1 correlation makes the weekly gap SE conservative)."
+          "passed": true,
+          "note": "Lag-1 autocorrelation of weekly gap residuals is -0.57 (below -0.40: negative week-to-week correlation makes the weekly gap SE conservative, so the interval errs on the wide side)."
         },
         {
           "name": "No concurrent control shock",

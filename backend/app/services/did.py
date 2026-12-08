@@ -476,20 +476,21 @@ def _assumptions(
     if r1 is None:
         serial_ok, serial_note = True, "Too few weeks to estimate lag-1 autocorrelation."
     else:
-        serial_ok = abs(r1) <= SERIAL_CORRELATION_LIMIT
+        # One-sided (API.md Wave 6 pin 3, 2026-12-09): only positive correlation shrinks the SE.
+        serial_ok = r1 <= SERIAL_CORRELATION_LIMIT
         serial_note = f"Lag-1 autocorrelation of weekly gap residuals is {r1:+.2f}"
-        if serial_ok:
-            serial_note += f" (within ±{SERIAL_CORRELATION_LIMIT:.2f})."
-        elif r1 < 0:
+        if not serial_ok:
             serial_note += (
-                f" (beyond ±{SERIAL_CORRELATION_LIMIT:.2f}; negative lag-1 correlation makes "
-                "the weekly gap SE conservative)."
+                f" (above +{SERIAL_CORRELATION_LIMIT:.2f}: positive week-to-week correlation "
+                "makes the weekly gap SE too small, so the interval may be too narrow)."
+            )
+        elif r1 < -SERIAL_CORRELATION_LIMIT:
+            serial_note += (
+                f" (below -{SERIAL_CORRELATION_LIMIT:.2f}: negative week-to-week correlation "
+                "makes the weekly gap SE conservative, so the interval errs on the wide side)."
             )
         else:
-            serial_note += (
-                f" (beyond ±{SERIAL_CORRELATION_LIMIT:.2f}; positive lag-1 correlation means "
-                "the interval may be too narrow)."
-            )
+            serial_note += f" (at most +{SERIAL_CORRELATION_LIMIT:.2f})."
     shift_p = est.control_shift_p
     control_moved = shift_p is not None and shift_p < est.alpha
     if control_moved and spec.threshold is not None:
