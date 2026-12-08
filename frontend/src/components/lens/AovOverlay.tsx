@@ -4,7 +4,7 @@ import {
   type QuarterComputedSummary,
 } from '../../charts/lensBuilders';
 import { formatSigFigs } from '../StatLab/format';
-import { ConceptButton, EvidenceBadge, Term, type EvidenceLevel } from '../explain';
+import { ConceptButton, Term } from '../explain';
 import {
   formatPValue,
   formatSignedUsd,
@@ -33,7 +33,6 @@ export function AovLensBanner({
   onSegmentChange,
   summaries,
   baselineMeans,
-  evidenceLevel,
 }: {
   data: AovChartData;
   overlay: AovLensOverlay | null;
@@ -42,7 +41,6 @@ export function AovLensBanner({
   onSegmentChange: (next: AovSegment) => void;
   summaries: QuarterComputedSummary[];
   baselineMeans?: Record<string, number>;
-  evidenceLevel?: EvidenceLevel | null;
 }) {
   if (!overlay) return null;
 
@@ -77,7 +75,6 @@ export function AovLensBanner({
             <ConceptButton id="driver_vs_confounder" label="Explain driver vs. confounder" />
           </span>
           <div className="flex items-center gap-2">
-            <EvidenceBadge level="adjusted_association" />
             <span className="tabular-nums font-mono text-[10px] text-ink-secondary">
               {formatPValue(adjusted.p_value)}
             </span>
@@ -178,7 +175,6 @@ export function AovLensBanner({
               {matchedWholesale} wholesale {matchedWholesale === 1 ? 'order' : 'orders'} included
             </span>
           ) : null}
-          <EvidenceBadge level={evidenceLevel ?? 'descriptive'} />
         </div>
       </div>
 

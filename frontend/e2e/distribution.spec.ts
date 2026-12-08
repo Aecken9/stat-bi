@@ -18,7 +18,11 @@ test('Order value card replaces Exclude top 1% with All / Retail / Wholesale seg
   await expect(banner).toContainText(
     'The mean is what adds up to revenue; the median is the typical order.',
   );
-  await expect(banner.locator('[data-evidence-level="descriptive"]')).toBeVisible();
+  // Comparison window and evidence badge appear once (in ChartCardShell, not duplicated in the banner).
+  await expect(card.locator('[data-comparison-window="aov"]')).toBeVisible();
+  await expect(card.locator('[data-evidence-level="descriptive"]')).toHaveCount(1);
+  await expect(card.locator('[data-evidence-level="descriptive"]')).toBeVisible();
+  await expect(banner.locator('[data-evidence-level]')).toHaveCount(0);
   await expect(card).toContainText('Mean +17.6% · Median −4.0%');
 
   // Switch to Retail: separates wholesale, flips mean delta negative, sets aside whale callout.

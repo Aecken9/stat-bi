@@ -60,7 +60,7 @@ export const GLOSSARY = {
       'The smallest real change your current traffic volume can reliably spot without mistaking it for noise.',
     why: 'If a change you care about is smaller than this threshold, a non-significant test does not prove nothing happened—you simply lack enough volume.',
     example:
-      'At ~4,500 sessions per month, NovaCart can reliably detect a conversion shift of 1.91 pp (about 15% relative) or larger, not a 0.71 pp wobble.',
+      'At ~4,500 sessions per month (accounting for repeat customers), NovaCart can reliably detect a conversion shift of 2.08 pp (16.0% relative) or larger, not a 0.71 pp wobble.',
     technical: 'Minimum Detectable Effect (80% power, α = 0.05)',
   },
   power: {
@@ -442,6 +442,126 @@ export const GLOSSARY = {
     example:
       'Checking residuals against fitted values in the promo model shows whether spread grows with order size or a few huge orders dominate.',
     technical: 'Model residuals (observed − fitted)',
+  },
+  lorenz_curve: {
+    id: 'lorenz_curve',
+    label: 'Lorenz curve',
+    plain:
+      'A cumulative curve showing what share of total revenue or volume is held by the smallest X% of orders or customers.',
+    why: 'The farther the curve bows below the 45° equality line, the more your totals depend on a thin slice of top accounts—warning you not to rely on a single average.',
+    example:
+      'On NovaCart gross revenue, the curve bows sharply at the top right: the top 0.1% of orders (8 orders) hold 6.02% of revenue, and the top 1% (77 orders) hold 10.3%.',
+    technical: 'Lorenz concentration curve',
+  },
+  gini_coefficient: {
+    id: 'gini_coefficient',
+    label: 'Gini coefficient',
+    plain:
+      'A 0-to-1 concentration score summarizing how unevenly total value is spread across orders or customers.',
+    why: '0 means every order is identical and 1 means a single order holds everything; higher values warn that a few big accounts carry disproportionate weight.',
+    example:
+      'NovaCart full-year gross revenue has a Gini coefficient of 0.445 across 7,634 orders, reflecting everyday retail spread plus 6 large wholesale orders.',
+    technical: 'Gini index of concentration',
+  },
+  medcouple: {
+    id: 'medcouple',
+    label: 'Skew-aware outlier fences (medcouple)',
+    plain:
+      'Outlier cutoffs that automatically widen the upper fence when data is naturally lopsided instead of assuming a symmetric bell curve.',
+    why: 'Classic symmetric 1.5×IQR fences over-flag hundreds of normal high-end orders on skewed money data; skew-aware fences keep flags focused on genuinely extreme rows.',
+    example:
+      'On NovaCart gross revenue (medcouple 0.31), the skew-aware fence flags 86 orders above $541 instead of 533 under the classic 1.5×IQR rule.',
+    technical: 'Medcouple (MC) skew-adjusted boxplot fence (Hubert & Vandervieren)',
+  },
+  lognormal_qq_plot: {
+    id: 'lognormal_qq_plot',
+    label: 'Log-normal Q-Q plot',
+    plain:
+      'A visual check comparing the logarithm of positive values against a bell curve so extreme orders stay on screen without clipping.',
+    why: 'Money metrics naturally multiply rather than add; checking them on a log scale reveals whether typical orders follow a smooth pattern while keeping rare whales visible.',
+    example:
+      'NovaCart’s log-normal Q-Q plot shows all 7,634 orders with 0 clipped points, whereas the linear normal Q-Q plot must clip the 6 wholesale orders above its y-axis.',
+    technical: 'Log-normal Quantile–Quantile (Q-Q) diagnostic plot',
+  },
+  top_tail_trimming: {
+    id: 'top_tail_trimming',
+    label: 'Top-tail trimming',
+    plain:
+      'Temporarily setting aside only the largest 0.1%–5% of values (never small orders) to test how heavily the upper tail pulls the mean.',
+    why: 'It is a robustness check, not an alternative revenue metric: if removing 0.1% of rows moves the average sharply, split that segment instead of reporting a trimmed revenue figure.',
+    example:
+      'Removing the top 0.1% (8 orders) of NovaCart gross revenue drops the mean from $131.78 to $123.98 while the median stays at $92.18, confirming the 6 wholesale orders steer the mean.',
+    technical: 'One-sided upper-tail trimming sensitivity check',
+  },
+  level_shift: {
+    id: 'level_shift',
+    label: 'Level shift',
+    plain:
+      'A sustained step up or down in a metric’s baseline starting on a specific date, measured after holding weekly rhythm and gradual trend steady.',
+    why: 'Estimating and removing the step before smoothing stops a sharp release break from smearing backward into earlier weeks and puts a confidence interval on the jump.',
+    example:
+      'NovaCart mobile checkout latency stepped up by +169 ms (95% CI [+164 ms, +173 ms]) on 2026-08-12 after controlling for day-of-week and trend.',
+    technical: 'Step-intervention level shift (OLS with Newey–West HAC standard errors)',
+  },
+  rolling_origin_backtest: {
+    id: 'rolling_origin_backtest',
+    label: 'Rolling-origin backtest',
+    plain:
+      'Testing a forecast on past history by repeatedly pretending it is an earlier date, forecasting ahead, and counting how often actuals land inside the bands.',
+    why: 'If a "95%" prediction band only catches 70% of real future days in backtests, the live forecast range is too narrow and should be read cautiously.',
+    example:
+      'Across 6 rolling 30-day origins on NovaCart mobile latency, the 80% prediction band covered 71.7% of held-out days and the 95% band covered 90.6%.',
+    technical: 'Out-of-sample rolling-origin empirical prediction-interval coverage',
+  },
+  residual_spread: {
+    id: 'residual_spread',
+    label: 'Residual spread',
+    plain:
+      'How widely day-to-day leftovers bounce around the trend and weekly pattern, and whether that noisiness grew or shrank after a shift.',
+    why: 'Even if the average looks calm, rising spread means customer experience became more erratic and forecast intervals need to widen.',
+    example:
+      'NovaCart mobile latency residuals stayed stable after the August step (SD ratio 1.10×, p = 0.71), showing a clean upward shift without extra day-to-day jitter.',
+    technical: 'Residual dispersion / variance-change check (Brown–Forsythe block bootstrap)',
+  },
+  p75_p95: {
+    id: 'p75_p95',
+    label: 'Tail percentiles (p75 / p95)',
+    plain:
+      'The value that 75% (p75) or 95% (p95) of observations fall below, showing what slower or heavier-tail experiences look like.',
+    why: 'Averages can mask painful slowdowns for the slowest 5% of shoppers; tracking p75 and p95 checks whether a regression hit typical visits, tail visits, or both.',
+    example:
+      'After 2026-08-12, NovaCart mobile checkout latency stepped up by ~+169 ms across the mean, p75, and p95 (with p95 forecasting near 1,062 ms), showing a broad slowdown rather than isolated spikes.',
+    technical: '75th and 95th empirical percentiles',
+  },
+  sign_test: {
+    id: 'sign_test',
+    label: 'Sign test',
+    plain:
+      'A count of how many groups moved in the same direction, asking how often pure coin-flip luck would produce a streak that one-sided.',
+    why: 'Even when no single channel clears sampling noise on its own, seeing every channel move together flags a broad pattern unlikely by chance.',
+    example:
+      'All 6 NovaCart channels rose from Q2 to Q3; the two-sided sign test gives p = 0.031 (a 3.1% chance of 6-for-6 in one direction by luck alone).',
+    technical: 'Exact two-sided binomial sign test',
+  },
+  cmh_test: {
+    id: 'cmh_test',
+    label: 'Stratified rate test (CMH)',
+    plain:
+      'A test that combines conversion changes inside every channel into one overall check while holding channel traffic mix fixed.',
+    why: 'Unlike the sign test (which only counts up vs. down), this test weighs how large each channel’s change and traffic volume are—removing Simpson’s mix distortion.',
+    example:
+      'Across NovaCart’s 6 channels from Q2 to Q3, the stratified CMH test gives p = 0.127 (common odds ratio 1.06): rates nudged up across channels, but the combined size is not yet clear of noise.',
+    technical: 'Cochran–Mantel–Haenszel (CMH) stratified 2×2 test',
+  },
+  credible_interval: {
+    id: 'credible_interval',
+    label: 'Credible interval',
+    plain:
+      'The plausible range for a group’s true underlying rate or value after blending its own data with the typical performance of its peer group.',
+    why: 'When comparing campaigns with uneven traffic, low-volume campaigns naturally get wider ranges so a lucky small sample is not mistaken for a proven winner.',
+    example:
+      'In NovaCart’s within-channel campaign model, Alumni Pilot (18 sessions, 22.2% raw) carries a wide 95% credible interval and rank range 2–13, showing it cannot be separated from peers.',
+    technical: '95% empirical-Bayes / hierarchical posterior credible interval',
   },
 } as const satisfies Record<string, Omit<GlossaryEntry, 'id'> & { id: string }>;
 

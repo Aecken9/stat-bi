@@ -18,7 +18,7 @@ import {
 import { CardVerdictPill, CardWindow } from './lens/CardFields';
 import { EmptyPanel, ErrorPanel } from './PanelMessage';
 import { RevenueBridgeCard } from './RevenueBridgeCard';
-import { Term } from './explain';
+import { Term, type EvidenceLevel } from './explain';
 import type { Notice } from '../state/coverage';
 import { countActiveFilters, useDashboardStore } from '../state/lens';
 import { theme } from '../theme';
@@ -488,6 +488,8 @@ interface CardShellProps {
   setAsideNote?: string | null;
   /** What the card's verdict judges, for its detail text (e.g. "Blended conversion"). */
   verdictSubject?: string;
+  /** Optional evidence-level override when a sub-view uses a different method (e.g. Promo OLS). */
+  evidenceLevelOverride?: EvidenceLevel | null;
   children: ReactNode;
 }
 
@@ -516,6 +518,7 @@ function ChartCardShell({
   isEmpty,
   setAsideNote,
   verdictSubject,
+  evidenceLevelOverride,
   children,
 }: CardShellProps) {
   const resetFilters = useDashboardStore((s) => s.resetFilters);
@@ -570,7 +573,7 @@ function ChartCardShell({
             <CardWindow
               chartId={chartId}
               window={response?.comparison_window}
-              evidenceLevel={response?.evidence_level}
+              evidenceLevel={evidenceLevelOverride ?? response?.evidence_level}
               isStatistical={isStatistical}
             />
           )}
@@ -1104,12 +1107,14 @@ export function DashboardGrid({
               ) : effectiveCampaignMode === 'revenue' ? (
                 <>
                   Sorted by <Term id="eb_shrinkage">small-sample adjusted</Term> revenue per
-                  session (95% credible interval) with rank ranges; hollow dots are raw
+                  session (<Term id="credible_interval">95% credible interval</Term>) with rank
+                  ranges; hollow dots are raw
                 </>
               ) : campaignsPlot.hasAdjusted ? (
                 <>
                   Sorted by <Term id="eb_shrinkage">small-sample adjusted rate</Term>{' '}
-                  (95% credible interval) with rank ranges; hollow dots are raw rates
+                  (<Term id="credible_interval">95% credible interval</Term>) with rank ranges;
+                  hollow dots are raw rates
                 </>
               ) : (
                 <>
@@ -1200,11 +1205,11 @@ export function DashboardGrid({
               : onRetry
           }
           title="Order Value & Promo"
-          subtitle={
-            activeAovSlot.data?.comparison_window &&
-            !aovPlot.subtitle.includes(activeAovSlot.data.comparison_window)
-              ? `${aovPlot.subtitle} · ${activeAovSlot.data.comparison_window}`
-              : aovPlot.subtitle
+          subtitle={aovPlot.subtitle}
+          evidenceLevelOverride={
+            isStatistical && aovView === 'promo' && aovLensActive
+              ? 'adjusted_association'
+              : undefined
           }
           summaryNote={aovPlot.summaryNote}
           headerControls={
@@ -1249,7 +1254,6 @@ export function DashboardGrid({
               onSegmentChange={setAovSegment}
               summaries={aovQuarterSummaries}
               baselineMeans={aovBaselineMeans}
-              evidenceLevel={activeAovSlot.data?.evidence_level}
             />
           }
           hasLensOverlay={aovOverlay !== null}
