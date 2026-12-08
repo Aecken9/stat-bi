@@ -401,20 +401,54 @@
   ],
   "interpretation": {
     "executive": {
-      "headline": "A lasting mobile latency regression began in August",
-      "takeaway": "Mobile checkout latency rose 170 ms (21%) around 2026-08-12, a shift that weekly seasonality hides on a raw chart.",
-      "action": "Review mobile checkout releases shipped in early August."
+      "headline": "A level shift began around 2026-08-12",
+      "takeaway": "Mobile checkout latency rose 170 ms (21%) around 2026-08-12 (p < 0.001, 999 resamples), a shift that weekly seasonality hides on a raw chart.",
+      "action": "Inspect checkout deployments, third-party scripts, backend API changes, or infrastructure rollouts around 2026-08-12. Check whether the shift is isolated to one device or region before rolling back."
     },
     "details": {
-      "test": "STL (period 7, seasonal window 35, non-robust) with CUSUM changepoint detection",
-      "statistics": {"shift_ms": 170.45, "shift_pct": 20.76, "p_value": 0.001, "resid_sd": 30.0476},
+      "test": "STL (period 7, seasonal window 7, non-robust); CUSUM changepoint detection with moving-block bootstrap p-values; Exponential smoothing ETS(A,N,A) forecast with 80% and 95% prediction intervals",
+      "statistics": {"shift_ms": 170.45, "shift_pct": 20.76, "p_value": 0.001, "resid_sd": 30.0476, "level_shift": 171.17, "level_shift_ci_low": 168.06, "level_shift_ci_high": 174.28, "block_length": 1, "variance_ratio": 1.1042, "variance_p_value": 0.7, "backtest_coverage_80": 0.7167, "backtest_coverage_95": 0.9056, "backtest_windows": 6},
       "assumptions": [
         {"name": "Stable weekly seasonality", "passed": true, "note": "One seven-day pattern fits the whole year."},
-        {"name": "Single level shift", "passed": true, "note": "No second CUSUM peak of comparable size."}
+        {"name": "Enough bootstrap blocks", "passed": true, "note": "365.0 moving blocks of length 1 across 365 periods (minimum 8)."},
+        {"name": "Constant residual spread", "passed": true, "note": "No sustained shift in residual spread detected (SD ratio 1.10, p = 0.70)."}
       ],
-      "notes": "The p-value comes from 999 seeded permutations of the deseasonalized series."
-    }
+      "notes": "999 seeded moving-block bootstrap resamples (block length 1). Explicit level-shift intervention (+171 ms, 95% CI [168 ms, 174 ms]) was removed before STL so the trend does not smear backward."
+    },
+    "evidence_level": "descriptive"
   },
+  "statistic": "mean",
+  "level_shift": {
+    "date": "2026-08-12",
+    "size": 171.17,
+    "ci_low": 168.06,
+    "ci_high": 174.28,
+    "removed_from_stl": true
+  },
+  "cusum_p": {
+    "value": 0.001,
+    "resamples": 999,
+    "floor_hit": true,
+    "block_length": 1
+  },
+  "variance_change": {
+    "detected": false,
+    "date": null,
+    "ratio": 1.1042,
+    "p_value": 0.7
+  },
+  "backtest": {
+    "coverage_80": 0.7167,
+    "coverage_95": 0.9056,
+    "windows": 6,
+    "horizon": 30
+  },
+  "forecast_fit_from": "2026-08-12",
+  "forecast_caveats": [
+    "12 months of data: no annual or holiday seasonality is modelled.",
+    "Forecast extends into the Black Friday / December holiday window, which is not modelled without multi-year history; expect wider actual swings.",
+    "Fitted on the post-break segment from 2026-08-12 only (111 periods), assuming the new regime continues."
+  ],
   "sql": [
     {
       "label": "Daily mobile checkout latency",

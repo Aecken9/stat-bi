@@ -1,36 +1,10 @@
 {
-  "interpretation": {
-    "evidence_level": "descriptive"
-  },
-  "statistic": "mean",
+  "statistic": "p95",
   "level_shift": {
     "date": "2026-08-12",
-    "size": 170.45,
-    "ci_low": 158.15,
-    "ci_high": 182.75,
+    "size": 172.46,
+    "ci_low": 168.49,
+    "ci_high": 176.43,
     "removed_from_stl": true
-  },
-  "cusum_p": {
-    "value": 0.001,
-    "resamples": 999,
-    "floor_hit": true,
-    "block_length": 14
-  },
-  "variance_change": {
-    "detected": false,
-    "date": null,
-    "ratio": 1.04,
-    "p_value": 0.62
-  },
-  "backtest": {
-    "coverage_80": 0.78,
-    "coverage_95": 0.94,
-    "windows": 8,
-    "horizon": 30
-  },
-  "forecast_fit_from": "2026-08-12",
-  "forecast_caveats": [
-    "12 months of data: no annual or holiday seasonality is modelled.",
-    "Fitted on the data after the 2026-08-12 level shift only."
-  ]
+  }
 }

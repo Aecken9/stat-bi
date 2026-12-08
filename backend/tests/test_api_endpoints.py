@@ -408,6 +408,62 @@ def test_weekly_series_sum_days_and_re_derive_ratios(api_client, novacart):
     assert first["observed"] == pytest.approx(latency)
 
 
+@pytest.mark.parametrize(("statistic", "col", "q"), [
+    ("p75", "p75_checkout_latency_ms", 0.75),
+    ("p95", "p95_checkout_latency_ms", 0.95),
+])
+def test_latency_percentiles_match_view_and_weekly_quantiles(
+    api_client, novacart, statistic, col, q
+):
+    body = {"filters": MOBILE, "metric": "checkout_latency_ms", "freq": "D", "statistic": statistic}
+    response = post(api_client, "/api/statlab/timeseries", body)
+    assert response["statistic"] == statistic
+    assert any("vw_mobile_latency_daily" in entry["sql"] for entry in response["sql"])
+    expected_day = novacart.execute(
+        f"SELECT {col} FROM vw_mobile_latency_daily "
+        "WHERE device = 'mobile' AND date = DATE '2026-08-12'"
+    ).fetchone()[0]
+    aug12 = next(pt for pt in response["stl"] if pt["date"] == "2026-08-12")
+    assert aug12["observed"] == pytest.approx(expected_day)
+    assert response["level_shift"]["date"] == "2026-08-12"
+    assert response["level_shift"]["removed_from_stl"] is True
+    assert response["cusum_p"]["floor_hit"] is True
+    assert response["forecast_fit_from"] == "2026-08-12"
+    assert response["backtest"]["windows"] >= 1
+    assert response["interpretation"]["evidence_level"] == "descriptive"
+    assert "pricing" not in response["interpretation"]["executive"]["action"].lower()
+
+    # Weekly percentile computes true weekly quantile over complete Mon-Sun weeks.
+    filters = {"dataset": "novacart", "devices": ["mobile"], "date_from": "2026-03-01"}
+    weekly = post(
+        api_client,
+        "/api/statlab/timeseries",
+        {"filters": filters, "metric": "checkout_latency_ms", "freq": "W", "statistic": statistic},
+    )
+    expected_week = novacart.execute(
+        f"SELECT QUANTILE_CONT(CAST(checkout_latency_ms AS DOUBLE), {q}) FROM vw_sessions "
+        "WHERE device = 'mobile' AND date BETWEEN DATE '2026-03-02' AND DATE '2026-03-08'"
+    ).fetchone()[0]
+    assert weekly["stl"][0]["date"] == "2026-03-02"
+    assert weekly["stl"][0]["observed"] == pytest.approx(expected_week)
+
+
+def test_latency_percentiles_are_ordered_and_rejected_on_other_metrics(api_client):
+    means = post(api_client, "/api/statlab/timeseries", TIMESERIES | {"statistic": "mean"})
+    p75s = post(api_client, "/api/statlab/timeseries", TIMESERIES | {"statistic": "p75"})
+    p95s = post(api_client, "/api/statlab/timeseries", TIMESERIES | {"statistic": "p95"})
+    mean_aug = next(p["observed"] for p in means["stl"] if p["date"] == "2026-08-12")
+    p75_aug = next(p["observed"] for p in p75s["stl"] if p["date"] == "2026-08-12")
+    p95_aug = next(p["observed"] for p in p95s["stl"] if p["date"] == "2026-08-12")
+    assert mean_aug < p75_aug < p95_aug
+
+    bad = api_client.post(
+        "/api/statlab/timeseries",
+        json={"filters": NOVACART, "metric": "revenue", "freq": "D", "statistic": "p95"},
+    )
+    assert_error(bad, 400, "bad_filter")
+
+
 # --- Errors ---------------------------------------------------------------------------------
 
 
