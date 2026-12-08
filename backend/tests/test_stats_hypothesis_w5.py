@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from scipy import stats
 
-from app.services import InsufficientDataError, inference
+from app.services import SEED, InsufficientDataError, inference
 from app.services.hypothesis import (
     DollarImpactContext,
     run_hypothesis_test,
@@ -300,3 +300,109 @@ def test_edge_cases_constant_groups_nans_and_invalid_inputs():
         run_hypothesis_test(binary(10, 40), binary(12, 40), threshold=100.0)
     with pytest.raises(ValueError, match="positive"):
         run_hypothesis_test([1.0, 2.0, 3.0], [2.0, 3.0, 4.0], threshold=-1.0)
+
+
+def test_shared_clusters_and_anonymous_singletons_do_not_collapse():
+    rng = np.random.default_rng(SEED + 71)
+    # 50 customers appear in BOTH periods plus 25 None rows per group -> 100 unique clusters.
+    shared_ids = [f"cust_{i}" for i in range(50)]
+    base = rng.normal(0.0, 1.0, 50)
+    a_shared = (rng.normal(base, 0.25) > 0).astype(float)
+    b_shared = (rng.normal(base + 0.1, 0.25) > 0).astype(float)
+    a_anon = rng.binomial(1, 0.4, 25).astype(float)
+    b_anon = rng.binomial(1, 0.4, 25).astype(float)
+    va = np.concatenate([a_shared, a_anon])
+    vb = np.concatenate([b_shared, b_anon])
+    ca = np.array(shared_ids + [None] * 25, dtype=object)
+    cb = np.array(shared_ids + [None] * 25, dtype=object)
+
+    out = run_hypothesis_test(
+        va,
+        vb,
+        is_binary=True,
+        cluster_a=ca,
+        cluster_b=cb,
+        cluster_by="customer_id",
+        n_boot=500,
+    )
+    assert out.interpretation.details.statistics["n_clusters"] == 100.0
+    assert "50 rows without a customer_id are treated as singleton clusters" in (
+        " ".join(a.note for a in out.interpretation.details.assumptions)
+    )
+
+
+def test_mann_whitney_p_and_ci_agree_under_unequal_variances_and_complete_separation():
+    # 1. Unequal variances (Behrens-Fisher): p < alpha <=> 0 not in CI across 40 seeds.
+    for seed_offset in range(40):
+        rng = np.random.default_rng(SEED + 500 + seed_offset)
+        a = rng.normal(0.0, 1.0, 50)
+        b = rng.normal(0.45, 5.0, 50)
+        out = run_hypothesis_test(
+            a, b, is_binary=False, continuous_method="mann_whitney", n_boot=200, seed=SEED
+        )
+        p = out.result["p_value"]
+        lo, hi = out.result["ci_low"], out.result["ci_high"]
+        excludes_zero = lo > 0 or hi < 0
+        assert (p < 0.05) == excludes_zero
+        assert "bootstrap_diff" not in out.charts
+
+    # 2. Complete separation: small n=2 vs 2 (p=0.333) stays inconclusive; n=30 vs 30 is clear
+    #    without falsely claiming zero-width [1.0, 1.0].
+    small_sep = run_hypothesis_test(
+        [1.0, 2.0], [10.0, 11.0], is_binary=False, continuous_method="mann_whitney", n_boot=200
+    )
+    assert small_sep.result["p_value"] == pytest.approx(1.0 / 3.0, abs=1e-6)
+    assert small_sep.verdict.state == "inconclusive"
+    assert small_sep.result["ci_low"] < 0.0 < small_sep.result["ci_high"]
+
+    large_sep = run_hypothesis_test(
+        np.arange(30, dtype=float),
+        np.arange(100, 130, dtype=float),
+        is_binary=False,
+        continuous_method="mann_whitney",
+        n_boot=200,
+    )
+    assert large_sep.verdict.state == "clear_change"
+    assert 0.0 < large_sep.result["ci_low"] < 1.0
+
+
+def test_small_cluster_welch_fallback_prose_and_zero_se_tost():
+    # Fewer than 20 clusters -> delta-method fallback; prose must NOT claim BCa bootstrap.
+    rng = np.random.default_rng(SEED + 99)
+    ca = np.repeat([f"a_{i}" for i in range(6)], 5)
+    cb = np.repeat([f"b_{i}" for i in range(6)], 5)
+    va = rng.normal(100.0, 10.0, 30)
+    vb = rng.normal(105.0, 10.0, 30)
+    out = run_hypothesis_test(
+        va,
+        vb,
+        is_binary=False,
+        continuous_method="welch_bca",
+        cluster_a=ca,
+        cluster_b=cb,
+        cluster_by="customer_id",
+        threshold=20.0,
+        n_boot=400,
+    )
+    assert "delta-method" in out.result["reason"].lower()
+    assert "delta-method" in out.interpretation.details.notes.lower()
+    assert "bootstrap_diff" not in out.charts
+
+    # Identical cluster means (non-constant rows, exact cr.se == 0) with G < 20 -> tost_p populated.
+    va_eq = np.tile([1.0, 3.0], 6)
+    vb_eq = np.tile([2.0, 4.0], 6)
+    ca_eq = np.repeat([f"a_{i}" for i in range(6)], 2)
+    cb_eq = np.repeat([f"b_{i}" for i in range(6)], 2)
+    out_eq = run_hypothesis_test(
+        va_eq,
+        vb_eq,
+        is_binary=False,
+        continuous_method="welch_bca",
+        cluster_a=ca_eq,
+        cluster_b=cb_eq,
+        cluster_by="customer_id",
+        threshold=5.0,
+        n_boot=400,
+    )
+    assert out_eq.verdict.state == "no_meaningful_change"
+    assert out_eq.verdict.tost_p == 0.0

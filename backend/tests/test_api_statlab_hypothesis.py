@@ -84,7 +84,7 @@ def test_novacart_continuous_methods_without_pretest_switching(api_client):
     assert welch["dollar_impact"] is not None
     # Q3 spans 3 months -> monthly orders = 1964 / 3.
     assert welch["dollar_impact"]["per_month"] == pytest.approx(
-        welch["result"]["diff"] * (1964 / 3), abs=5.0
+        welch["result"]["diff"] * (1964 / 3), abs=1e-4
     )
 
     # 2. Explicit quantile (median difference -$3.70, no dollar_impact).
@@ -221,3 +221,45 @@ def test_upload_options_cluster_columns_and_clustered_hypothesis(csv_api):
         status=400,
     )
     assert bad["error"]["code"] == "bad_filter"
+
+
+def test_upload_date_part_sets_before_after(csv_api):
+    rng = np.random.default_rng(SEED + 3)
+    rows = []
+    for m_idx, month in enumerate(["2026-01", "2026-02"]):
+        for day in range(1, 21):
+            for _ in range(3):
+                val = int(rng.random() < (0.30 if m_idx == 0 else 0.35))
+                rows.append(f"{month}-{day:02d},{val}")
+    dataset = csv_api.upload("event_date,converted\n" + "\n".join(rows) + "\n", "dates.csv")[
+        "dataset_id"
+    ]
+    res = post_hyp(
+        csv_api.client,
+        {
+            "filters": {"dataset": dataset},
+            "metric": "converted",
+            "group_by": "event_date:month",
+            "groups": ["2026-01", "2026-02"],
+        },
+    )
+    assert res["design"] == "before_after"
+    assert res["interpretation"]["evidence_level"] == "descriptive"
+    assert "two independent groups" not in res["result"]["reason"].lower()
+
+
+def test_novacart_net_margin_dollar_impact(api_client):
+    margin = post_hyp(
+        api_client,
+        {
+            "filters": NOVACART,
+            "metric": "net_margin",
+            "group_by": "quarter",
+            "groups": ["2026-Q2", "2026-Q3"],
+        },
+    )
+    assert margin["design"] == "before_after"
+    assert margin["dollar_impact"] is not None
+    assert margin["dollar_impact"]["per_month"] == pytest.approx(
+        margin["result"]["diff"] * (1964 / 3), abs=1e-4
+    )

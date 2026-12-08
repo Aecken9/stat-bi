@@ -17,6 +17,7 @@ import {
   formatInterval,
   formatMetricValue,
   formatNum,
+  formatPStatement,
   formatPValue,
   formatPercent,
   formatPower,
@@ -436,18 +437,15 @@ function BinaryResultView({
             Test Statistic &amp; <Term id="p_value">p-Value</Term>
           </div>
           <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
-            p = {formatPValue(result.p_value)}
+            {formatPStatement('p', result.p_value)}
           </div>
           <div className="mt-1 tabular-nums text-xs text-ink-secondary">
             {statLabel} = {formatSignedMinus(formatNum(result.z, 3))}
-            {isClustered && isFiniteNumber(result.df)
-              ? ` · df = ${formatInt(result.df)}`
-              : ''}
           </div>
           <div className="mt-0.5 tabular-nums text-[11px] text-ink-muted">
             {isFiniteNumber(verdict?.tost_p) && isFiniteNumber(verdict?.threshold) ? (
               <>
-                <Term id="tost">TOST</Term> p = {formatPValue(verdict.tost_p)} (±
+                <Term id="tost">TOST</Term> {formatPStatement('p', verdict.tost_p)} (±
                 {formatVerdictUnit(verdict.threshold, verdict.unit)})
               </>
             ) : (
@@ -543,7 +541,11 @@ function BinaryResultView({
         <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
             Group Rates with {ciLevel}{' '}
-            <Term id="wilson_interval">Wilson CIs</Term>
+            {isClustered ? (
+              <Term id="confidence_interval">Cluster-Robust CIs</Term>
+            ) : (
+              <Term id="wilson_interval">Wilson CIs</Term>
+            )}
           </h4>
           <div className="mt-2">
             <ChartFrame
@@ -593,7 +595,12 @@ function BinaryResultView({
               <th className="px-4 py-2.5 text-right">Successes</th>
               <th className="px-4 py-2.5 text-right">Rate</th>
               <th className="px-4 py-2.5 text-right">
-                {ciLevel} <Term id="wilson_interval">Wilson CI</Term>
+                {ciLevel}{' '}
+                {isClustered ? (
+                  <Term id="confidence_interval">Cluster CI</Term>
+                ) : (
+                  <Term id="wilson_interval">Wilson CI</Term>
+                )}
               </th>
             </tr>
           </thead>
@@ -810,11 +817,13 @@ function ContinuousResultView({
             Test Statistic &amp; <Term id="p_value">p-Value</Term>
           </div>
           <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
-            p = {formatPValue(result.p_value)}
+            {formatPStatement('p', result.p_value)}
           </div>
           <div className="mt-1 tabular-nums text-xs text-ink-secondary">
             {isRankTest
-              ? `U = ${formatInt(result.u)}`
+              ? `U = ${formatInt(result.u)}${
+                  isFiniteNumber(result.df) ? ` · df = ${result.df.toFixed(1)}` : ''
+                }`
               : isMedianTest
                 ? 'Bootstrap median difference'
                 : `t = ${formatSignedMinus(formatNum(result.t, 3))}${
@@ -824,7 +833,7 @@ function ContinuousResultView({
           <div className="mt-0.5 tabular-nums text-[11px] text-ink-muted">
             {isFiniteNumber(verdict?.tost_p) && isFiniteNumber(verdict?.threshold) ? (
               <>
-                <Term id="tost">TOST</Term> p = {formatPValue(verdict.tost_p)} (±
+                <Term id="tost">TOST</Term> {formatPStatement('p', verdict.tost_p)} (±
                 {formatVerdictUnit(verdict.threshold, verdict.unit)})
               </>
             ) : (
@@ -952,26 +961,28 @@ function ContinuousResultView({
         <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
             {isRankTest
-              ? 'Rank-Biserial Bootstrap Distribution'
+              ? 'Rank-Ordering Summary'
               : isMedianTest
                 ? 'Bootstrap Median Difference Distribution'
                 : isClustered
                   ? 'Cluster BCa Bootstrap Distribution'
                   : 'BCa Bootstrap Difference Distribution'}
           </h4>
-          <BootstrapLegend
-            observed={
-              isRankTest
-                ? isFiniteNumber(result.rank_biserial)
-                  ? formatSignedMinus(formatNum(result.rank_biserial, 3, true))
-                  : null
-                : isFiniteNumber(result.diff)
-                  ? formatSignedMinus(formatMetricValue(result.diff, unit, true))
-                  : null
-            }
-            hasInterval={isFiniteNumber(result.ci_low) && isFiniteNumber(result.ci_high)}
-            ciLevel={ciLevel}
-          />
+          {bootstrapPlot && (
+            <BootstrapLegend
+              observed={
+                isRankTest
+                  ? isFiniteNumber(result.rank_biserial)
+                    ? formatSignedMinus(formatNum(result.rank_biserial, 3, true))
+                    : null
+                  : isFiniteNumber(result.diff)
+                    ? formatSignedMinus(formatMetricValue(result.diff, unit, true))
+                    : null
+              }
+              hasInterval={isFiniteNumber(result.ci_low) && isFiniteNumber(result.ci_high)}
+              ciLevel={ciLevel}
+            />
+          )}
           <div className="mt-2">
             {bootstrapPlot ? (
               <ChartFrame
@@ -980,10 +991,10 @@ function ContinuousResultView({
                 heightPx={250}
               />
             ) : (
-              <div className="flex h-[250px] items-center justify-center text-xs text-ink-muted">
+              <div className="flex h-[250px] items-center justify-center px-4 text-center text-xs text-ink-muted">
                 {isRankTest
-                  ? 'Rank-ordering test reports rank-biserial r and P(B > A) rather than a mean/median bootstrap histogram.'
-                  : 'Bootstrap histogram unavailable for this response.'}
+                  ? 'Rank-ordering test uses the Brunner–Munzel / DeLong analytical estimator for rank-biserial r and P(B > A) rather than bootstrap resampling.'
+                  : 'Analytical interval used for this comparison; bootstrap histogram not applicable.'}
               </div>
             )}
           </div>
@@ -1010,17 +1021,17 @@ function ContinuousResultView({
                   {formatInt(g.n)}
                 </td>
                 <td className="px-4 py-2.5 text-right tabular-nums text-ink">
-                  {formatMetricValue(g.mean, unit)}
+                  {formatSignedMinus(formatMetricValue(g.mean, unit))}
                 </td>
                 <td className="px-4 py-2.5 text-right tabular-nums font-semibold text-ink">
-                  {formatMetricValue(g.median, unit)}
+                  {formatSignedMinus(formatMetricValue(g.median, unit))}
                 </td>
                 <td className="px-4 py-2.5 text-right tabular-nums text-ink-secondary">
                   {formatMetricValue(g.sd, unit)}
                 </td>
                 <td className="px-4 py-2.5 text-right tabular-nums text-ink-secondary">
                   {formatInterval(g.ci_low, g.ci_high, (v) =>
-                    formatMetricValue(v, unit),
+                    formatSignedMinus(formatMetricValue(v, unit)),
                   )}
                 </td>
               </tr>
@@ -1727,10 +1738,6 @@ export function HypothesisModule({
                     >
                       {formIsBeforeAfter ? 'Period A (Earlier)' : 'Group A'}
                     </label>
-                    <ConceptButton
-                      id="before_after_vs_ab"
-                      label="Explain before/after vs A/B test"
-                    />
                   </div>
                   <select
                     id="hypothesis-group-a"
@@ -1834,7 +1841,13 @@ export function HypothesisModule({
                     step="any"
                     disabled={thresholdDisabled}
                     value={thresholdDisabled ? '' : thresholdInput}
-                    placeholder={thresholdDisabled ? 'N/A (rank)' : 'Optional'}
+                    placeholder={
+                      thresholdDisabled
+                        ? 'N/A (rank)'
+                        : defaultHypothesisThreshold(dataset, metric)
+                          ? `Default (${defaultHypothesisThreshold(dataset, metric)})`
+                          : 'Optional'
+                    }
                     onChange={(e) => setThresholdInput(e.target.value)}
                     className="w-full rounded-md border border-border bg-surface-subtle py-2 pl-3 pr-11 text-xs font-medium tabular-nums text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
                   />
@@ -1923,7 +1936,9 @@ export function HypothesisModule({
             data-testid="hypothesis-same-group-warning"
             className="mt-2.5 text-xs font-medium text-critical"
           >
-            Group A and Group B must be different to run a two-group comparison.
+            {formIsBeforeAfter
+              ? 'Period A and Period B must be different to run a two-period comparison.'
+              : 'Group A and Group B must be different to run a two-group comparison.'}
           </p>
         )}
 

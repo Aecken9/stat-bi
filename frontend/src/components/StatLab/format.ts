@@ -124,6 +124,14 @@ export function formatSignedMinus(text: string): string {
   return text.replace(/^-/, '−');
 }
 
+export function formatPStatement(
+  prefix: string,
+  value: number | null | undefined,
+): string {
+  const formatted = formatPValue(value);
+  return formatted.startsWith('<') ? `${prefix} ${formatted}` : `${prefix} = ${formatted}`;
+}
+
 export function formatInterval(
   low: number | null | undefined,
   high: number | null | undefined,
@@ -156,6 +164,7 @@ const STAT_LABELS: Record<string, string> = {
   tost_p: 'TOST equivalence p',
   score_p_value: 'Score p-value',
   welch_p_value: 'Welch t p-value',
+  mann_whitney_p: 'Mann–Whitney U p',
   cluster_t: 'Cluster-robust t',
   n_clusters: 'Clusters (G)',
   design_effect_a: 'Design effect (A)',
