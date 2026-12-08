@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Data, Layout } from 'plotly.js';
+import { isUsingMocks, post } from '../api/client';
+import { describeError } from '../api/errors';
 import type { components } from '../api/types';
 import { PlotlyChart } from '../charts/PlotlyChart';
 import {
@@ -9,6 +11,7 @@ import {
   buildTrendLensChart,
   computeAovQuarterSummaries,
   monthTicks,
+  type AovSegment,
   type CampaignLensMode,
 } from '../charts/lensBuilders';
 import { EmptyPanel, ErrorPanel } from './PanelMessage';
@@ -37,6 +40,7 @@ import {
   type TrendChartData,
 } from './lens';
 
+type ChartRequest = components['schemas']['ChartRequest'];
 type ChartResponse = components['schemas']['ChartResponse'];
 // The grid's four cards. The revenue bridge (API.md Wave 5 pin 3) gets its card from L-KPI.
 export type ChartId = Exclude<ChartResponse['chart_id'], 'revenue_bridge'>;
@@ -669,27 +673,106 @@ export function DashboardGrid({
   renderLensOverlay,
 }: DashboardGridProps) {
   const lens = useDashboardStore((s) => s.lens);
+  const dashboardFilters = useDashboardStore((s) => s.returnFilters ?? s.filters);
   const isStatistical = lens === 'statistical';
 
   const [showAllCampaigns, setShowAllCampaigns] = useState(false);
   const [campaignLensMode, setCampaignLensMode] =
     useState<CampaignLensMode>('shrinkage');
   const [aovView, setAovView] = useState<'quarters' | 'promo'>('quarters');
-  const [excludeTop1Pct, setExcludeTop1Pct] = useState(false);
+  const [aovSegment, setAovSegment] = useState<AovSegment>('all');
+  const [aovSegmentRetry, setAovSegmentRetry] = useState(0);
+  const [aovSegmentSlot, setAovSegmentSlot] = useState<{
+    key: string;
+    data: ChartResponse | null;
+    loading: boolean;
+    error: string | null;
+  } | null>(null);
 
   // Reset lens-specific view state whenever returning to Traditional BI so no stale
   // overlays or toggles carry over across lens flips.
   useEffect(() => {
     if (!isStatistical) {
       setCampaignLensMode('shrinkage');
-      setExcludeTop1Pct(false);
+      setAovSegment('all');
     }
   }, [isStatistical]);
+
+  const aovSegmentKey = useMemo(
+    () =>
+      isStatistical && aovSegment !== 'all'
+        ? JSON.stringify({
+            filters: dashboardFilters,
+            lens,
+            segment: aovSegment,
+            retry: aovSegmentRetry,
+          })
+        : null,
+    [isStatistical, aovSegment, dashboardFilters, lens, aovSegmentRetry],
+  );
+
+  // Fetch segment-filtered Order value chart from the API so SQL Inspector and
+  // distributions reflect the selected segment (Retail / Wholesale).
+  useEffect(() => {
+    if (!aovSegmentKey || isUsingMocks()) {
+      setAovSegmentSlot(null);
+      return;
+    }
+    const controller = new AbortController();
+    setAovSegmentSlot((prev) => ({
+      key: aovSegmentKey,
+      data: prev?.data ?? null,
+      loading: true,
+      error: null,
+    }));
+
+    post<ChartResponse, ChartRequest>(
+      '/api/dashboard/chart/aov',
+      { filters: dashboardFilters, lens, options: { segment: aovSegment } },
+      { signal: controller.signal },
+    )
+      .then((res) => {
+        setAovSegmentSlot({
+          key: aovSegmentKey,
+          data: res,
+          loading: false,
+          error: null,
+        });
+      })
+      .catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setAovSegmentSlot({
+          key: aovSegmentKey,
+          data: null,
+          loading: false,
+          error: describeError(err),
+        });
+      });
+
+    return () => controller.abort();
+  }, [aovSegmentKey, dashboardFilters, lens, aovSegment]);
 
   const trendSlot = charts.trend;
   const channelSlot = charts.channel;
   const campaignsSlot = charts.campaigns;
   const aovSlot = charts.aov;
+  const activeAovSlot: ChartSlotState = useMemo(() => {
+    if (!aovSegmentKey || isUsingMocks()) return aovSlot;
+    if (aovSegmentSlot && aovSegmentSlot.key === aovSegmentKey) {
+      return {
+        data: aovSegmentSlot.data ?? aovSlot.data,
+        loading: aovSegmentSlot.loading,
+        error: aovSegmentSlot.error,
+        notice: aovSlot.notice,
+      };
+    }
+    return {
+      data: aovSlot.data,
+      loading: true,
+      error: null,
+      notice: aovSlot.notice,
+    };
+  }, [aovSegmentKey, aovSegmentSlot, aovSlot]);
 
   const blindspotsByTarget = useMemo(
     () => ({
@@ -737,18 +820,32 @@ export function DashboardGrid({
   );
 
   const aovData = useMemo(
-    () => parseAovData(aovSlot.data?.data),
-    [aovSlot.data?.data],
+    () => parseAovData(activeAovSlot.data?.data),
+    [activeAovSlot.data?.data],
   );
   const aovOverlay = useMemo(
-    () => (isStatistical ? parseAovOverlay(aovSlot.data?.lens_overlay) : null),
-    [isStatistical, aovSlot.data?.lens_overlay],
+    () =>
+      isStatistical ? parseAovOverlay(activeAovSlot.data?.lens_overlay) : null,
+    [isStatistical, activeAovSlot.data?.lens_overlay],
   );
+  const aovBaselineMeans = useMemo(() => {
+    const baseData = parseAovData(aovSlot.data?.data);
+    const map: Record<string, number> = {};
+    for (const q of baseData.quarters) {
+      map[q.period] = q.mean_order_value;
+    }
+    return map;
+  }, [aovSlot.data?.data]);
 
   // Single memoized sort/summary pass for AOV distributions shared by plot & banner
   const aovQuarterSummaries = useMemo(
-    () => computeAovQuarterSummaries(aovOverlay, excludeTop1Pct),
-    [aovOverlay, excludeTop1Pct],
+    () =>
+      computeAovQuarterSummaries(
+        aovOverlay,
+        aovSegment,
+        activeAovSlot.data?.lens_overlay,
+      ),
+    [aovOverlay, aovSegment, activeAovSlot.data?.lens_overlay],
   );
 
   // 1. Trend plot (memoized)
@@ -812,11 +909,11 @@ export function DashboardGrid({
             aovData,
             aovOverlay,
             aovView,
-            excludeTop1Pct,
+            aovSegment,
             aovQuarterSummaries,
           )
         : null,
-    [isStatistical, aovData, aovOverlay, aovView, excludeTop1Pct, aovQuarterSummaries],
+    [isStatistical, aovData, aovOverlay, aovView, aovSegment, aovQuarterSummaries],
   );
   const aovLensActive = Boolean(
     aovLensCandidate &&
@@ -826,10 +923,11 @@ export function DashboardGrid({
   const aovPlot =
     aovLensActive && aovLensCandidate ? aovLensCandidate : aovTraditionalPlot;
 
-  // With the largest orders excluded, the card no longer shows the surge the
+  // With retail separated from wholesale, the card no longer shows the surge the
   // wholesale callout describes.
-  const outliersExcluded = aovLensActive && aovView === 'quarters' && excludeTop1Pct;
-  const aovCallouts = outliersExcluded
+  const wholesaleSeparated =
+    aovLensActive && aovView === 'quarters' && aovSegment === 'retail';
+  const aovCallouts = wholesaleSeparated
     ? blindspotsByTarget.aov.filter((b) => b.kind !== 'whale_skew')
     : blindspotsByTarget.aov;
   const calloutSetAside = aovCallouts.length < blindspotsByTarget.aov.length;
@@ -1050,10 +1148,22 @@ export function DashboardGrid({
         {/* 4. Order Value & Promo */}
         <ChartCardShell
           chartId="aov"
-          isEmpty={aovData.quarters.length === 0}
-          onRetry={onRetry}
+          isEmpty={aovSegment === 'all' && aovData.quarters.length === 0}
+          onRetry={
+            aovSegment !== 'all'
+              ? () => {
+                  setAovSegmentRetry((n) => n + 1);
+                  if (aovSlot.error) onRetry?.();
+                }
+              : onRetry
+          }
           title="Order Value & Promo"
-          subtitle={aovPlot.subtitle}
+          subtitle={
+            activeAovSlot.data?.comparison_window &&
+            !aovPlot.subtitle.includes(activeAovSlot.data.comparison_window)
+              ? `${aovPlot.subtitle} · ${activeAovSlot.data.comparison_window}`
+              : aovPlot.subtitle
+          }
           summaryNote={aovPlot.summaryNote}
           headerControls={
             <div
@@ -1093,16 +1203,20 @@ export function DashboardGrid({
               data={aovData}
               overlay={aovOverlay}
               view={aovView}
-              excludeTop1Pct={excludeTop1Pct}
-              onToggleExcludeTop1Pct={() => setExcludeTop1Pct((prev) => !prev)}
+              segment={aovSegment}
+              onSegmentChange={setAovSegment}
               summaries={aovQuarterSummaries}
+              baselineMeans={aovBaselineMeans}
+              evidenceLevel={activeAovSlot.data?.evidence_level}
             />
           }
           hasLensOverlay={aovOverlay !== null}
-          slot={aovSlot}
+          slot={activeAovSlot}
           blindspots={aovCallouts}
           setAsideNote={
-            calloutSetAside ? 'Wholesale callout set aside: top 1% excluded' : null
+            calloutSetAside
+              ? 'Wholesale callout set aside: viewing retail orders only'
+              : null
           }
           isStatistical={isStatistical}
           chartHeightPx={aovHeightPx}
@@ -1111,12 +1225,33 @@ export function DashboardGrid({
           renderBlindspotSlot={renderBlindspotSlot}
           renderLensOverlay={renderLensOverlay}
         >
-          <PlotlyChart
-            key={aovLensActive ? `aov-stat-${aovView}` : `aov-trad-${aovView}`}
-            data={aovPlot.traces}
-            layout={aovPlot.layout}
-            heightPx={aovHeightPx}
-          />
+          {isStatistical &&
+          aovView === 'quarters' &&
+          aovSegment !== 'all' &&
+          aovQuarterSummaries.length === 0 ? (
+            <div
+              style={{ height: `${aovHeightPx}px` }}
+              className="flex flex-col items-center justify-center rounded-md border border-dashed border-border bg-surface-subtle/60 px-4 text-center text-xs text-ink-muted"
+            >
+              <p className="font-medium text-ink-secondary">
+                No {aovSegment} orders match the current filters
+              </p>
+              <p className="mt-1">
+                Switch segment above to compare All or Retail orders.
+              </p>
+            </div>
+          ) : (
+            <PlotlyChart
+              key={
+                aovLensActive
+                  ? `aov-stat-${aovView}-${aovSegment}`
+                  : `aov-trad-${aovView}`
+              }
+              data={aovPlot.traces}
+              layout={aovPlot.layout}
+              heightPx={aovHeightPx}
+            />
+          )}
         </ChartCardShell>
       </div>
     </section>

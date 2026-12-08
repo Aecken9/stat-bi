@@ -33,11 +33,13 @@ from app.schemas import (
 from app.services import InsufficientDataError, bi_queries, profiler, upload_queries
 from app.services.blindspots import MIN_N
 from app.services.distributions import (
+    concentration_payload,
     describe,
+    fence_outliers,
     histogram_payload,
-    iqr_outliers,
     kde_payload,
     qq_payload,
+    tail_sensitivity,
     trim_sensitivity,
 )
 from app.services.hypothesis import (
@@ -472,19 +474,131 @@ def statlab_regression(body: RegressionRequest, db: Db) -> Any:
 
 # --- Time series ----------------------------------------------------------------------------
 
+LATENCY_VIEW_COLUMNS: dict[str, str] = {
+    "mean": "avg_checkout_latency_ms",
+    "p75": "p75_checkout_latency_ms",
+    "p95": "p95_checkout_latency_ms",
+}
+LATENCY_QUANTILES: dict[str, float] = {"p75": 0.75, "p95": 0.95}
+
+
+def _latency_percentile_daily(
+    conn: Any, filters: Filters, statistic: str
+) -> bi_queries.QueryResult:
+    """Daily p75 or p95 checkout latency from `vw_mobile_latency_daily` (or `vw_sessions`)."""
+    col = LATENCY_VIEW_COLUMNS[statistic]
+    quantile = LATENCY_QUANTILES[statistic]
+    single_device_only = (
+        not filters.channels
+        and not filters.regions
+        and not filters.tiers
+        and bool(filters.devices)
+        and len(filters.devices) == 1
+    )
+    if single_device_only:
+        conds: list[str] = ["device = ?"]
+        params: list[Any] = [filters.devices[0]]
+        if filters.date_from is not None:
+            conds.append("date >= CAST(? AS DATE)")
+            params.append(filters.date_from.isoformat())
+        if filters.date_to is not None:
+            conds.append("date <= CAST(? AS DATE)")
+            params.append(filters.date_to.isoformat())
+        where_sql = f"WHERE {' AND '.join(conds)}"
+        sql = f"""
+SELECT
+    date,
+    {col} AS value
+FROM vw_mobile_latency_daily
+{where_sql}
+ORDER BY date
+""".strip()
+        label = f"Daily checkout_latency_ms ({statistic})"
+    else:
+        where_sql, params = bi_queries.build_filter_clause(filters)
+        sql = f"""
+SELECT
+    date,
+    QUANTILE_CONT(CAST(checkout_latency_ms AS DOUBLE), {quantile}) AS value
+FROM vw_sessions
+{where_sql}
+GROUP BY date
+ORDER BY date
+""".strip()
+        label = f"Daily checkout_latency_ms ({statistic}, filtered)"
+    frame = conn.execute(sql, params).df()
+    return bi_queries.QueryResult(
+        frame=frame,
+        trace=[{"label": label, "sql": sql, "params": params}],
+    )
+
+
+def _latency_percentile_weekly(
+    conn: Any,
+    filters: Filters,
+    statistic: str,
+    first_monday: dt.date,
+    last_sunday: dt.date,
+) -> bi_queries.QueryResult:
+    """True weekly p75 or p95 checkout latency across all sessions in each Mon-Sun week."""
+    quantile = LATENCY_QUANTILES[statistic]
+    where_sql, params = bi_queries.build_filter_clause(
+        filters,
+        extra_conditions=["date >= CAST(? AS DATE)", "date <= CAST(? AS DATE)"],
+        extra_params=[first_monday.isoformat(), last_sunday.isoformat()],
+    )
+    sql = f"""
+SELECT
+    CAST(date_trunc('week', date) AS DATE) AS date,
+    QUANTILE_CONT(CAST(checkout_latency_ms AS DOUBLE), {quantile}) AS value
+FROM vw_sessions
+{where_sql}
+GROUP BY CAST(date_trunc('week', date) AS DATE)
+ORDER BY date
+""".strip()
+    frame = conn.execute(sql, params).df()
+    return bi_queries.QueryResult(
+        frame=frame,
+        trace=[
+            {
+                "label": f"Weekly checkout_latency_ms ({statistic})",
+                "sql": sql,
+                "params": params,
+            }
+        ],
+    )
+
 
 def _weekly(
-    queries: Queries, filters: Filters, metric: str, start: dt.date, end: dt.date
+    queries: Queries,
+    filters: Filters,
+    metric: str,
+    start: dt.date,
+    end: dt.date,
+    statistic: str | None = None,
 ) -> pd.Series:
     """Daily rows summed into whole Monday-to-Sunday weeks; ratios are re-derived from sums."""
+    days = profiler.whole_weeks(start, end)
+    if metric == LATENCY_METRIC and statistic in LATENCY_QUANTILES:
+        frame = queries.run(
+            _latency_percentile_weekly,
+            filters,
+            statistic,
+            days[0].date(),
+            days[-1].date(),
+        )
+        if frame.empty:
+            raise InsufficientDataError(NO_SESSIONS)
+        weeks = pd.date_range(days[0], days[-1], freq="7D")
+        return pd.Series(
+            frame["value"].to_numpy(dtype=float), index=pd.DatetimeIndex(frame["date"])
+        ).reindex(weeks)
 
     def daily(name: str) -> pd.Series:
         frame = queries.run(bi_queries.get_daily_series, filters, metric=name)
         if frame.empty:
             raise InsufficientDataError(NO_SESSIONS)
         return daily_series(frame, start, end, 0.0)
-
-    days = profiler.whole_weeks(start, end)
 
     def total(series: pd.Series) -> pd.Series:
         return series.reindex(days).resample("7D", origin="start").sum()
@@ -498,14 +612,23 @@ def _weekly(
     return scale * total(parts) / totals.where(totals > 0)
 
 
-def series_for(queries: Queries, filters: Filters, metric: str, freq: str) -> pd.Series:
+def series_for(
+    queries: Queries,
+    filters: Filters,
+    metric: str,
+    freq: str,
+    statistic: str | None = None,
+) -> pd.Series:
     """One value per day or complete week over the filtered range, true zeros filled in."""
     if metric not in bi_queries.TIMESERIES_METRICS:
         raise ValueError(f"unknown time-series metric {metric!r}")
     start, end = date_range(queries, filters)
     if freq == "W":
-        return _weekly(queries, filters, metric, start, end)
-    frame = queries.run(bi_queries.get_daily_series, filters, metric=metric)
+        return _weekly(queries, filters, metric, start, end, statistic=statistic)
+    if metric == LATENCY_METRIC and statistic in LATENCY_QUANTILES:
+        frame = queries.run(_latency_percentile_daily, filters, statistic)
+    else:
+        frame = queries.run(bi_queries.get_daily_series, filters, metric=metric)
     if frame.empty:
         raise InsufficientDataError(NO_SESSIONS)
     return daily_series(frame, start, end, 0.0 if metric in ADDITIVE_METRICS else None)
@@ -533,13 +656,24 @@ def upload_series(
 @router.post("/api/statlab/timeseries", **_route_options(TimeseriesResponse))
 def statlab_timeseries(body: TimeseriesRequest, db: Db) -> Any:
     queries = open_lab(db, body)
+    if body.statistic is not None and (queries.upload is not None or body.metric != LATENCY_METRIC):
+        raise ValueError("statistic is only supported for checkout_latency_ms")
+    statistic = (
+        body.statistic or "mean"
+        if queries.upload is None and body.metric == LATENCY_METRIC
+        else None
+    )
     if queries.upload is None:
-        series = series_for(queries, body.filters, body.metric, body.freq)
+        series = series_for(queries, body.filters, body.metric, body.freq, statistic=statistic)
     else:
         series = upload_series(queries, queries.upload, body.filters, body.metric, body.freq)
     with MODEL_LOCK:
         analysis = analyze_timeseries(
-            series, body.freq, body.horizon, unit=_unit(queries, body.metric)
+            series,
+            body.freq,
+            body.horizon,
+            unit=_unit(queries, body.metric),
+            metric=body.metric if queries.upload is None else None,
         )
     interpretation = analysis.interpretation
     if queries.upload is not None:
@@ -552,23 +686,88 @@ def statlab_timeseries(body: TimeseriesRequest, db: Db) -> Any:
         interpretation = with_statistics(
             interpretation, shift_ms=interpretation.details.statistics.get("shift")
         )
+        if statistic in LATENCY_QUANTILES:
+            pct_label = "75th" if statistic == "p75" else "95th"
+            interpretation = with_note(
+                interpretation,
+                f"Each period summarizes the {pct_label} percentile ({statistic}) "
+                "checkout latency.",
+            )
     return {
         "stl": analysis.stl,
         "changepoints": analysis.changepoints,
         "forecast": analysis.forecast,
         "interpretation": interpretation,
         "sql": queries.sql,
+        "statistic": statistic,
+        "level_shift": analysis.level_shift,
+        "cusum_p": analysis.cusum_p,
+        "variance_change": analysis.variance_change,
+        "backtest": analysis.backtest,
+        "forecast_fit_from": analysis.forecast_fit_from,
+        "forecast_caveats": analysis.forecast_caveats,
     }
 
 
 # --- Distribution ---------------------------------------------------------------------------
 
 
+def _distribution_segment_frame(
+    conn: Any, filters: Filters, *, metric: str, segment: str
+) -> bi_queries.QueryResult:
+    """Distribution `(id, value)` rows for a NovaCart segment (`retail` or `wholesale`)."""
+    if metric not in bi_queries.DISTRIBUTION_METRICS:
+        raise ValueError(
+            f"Unsupported distribution metric {metric!r}; "
+            f"allowed: {', '.join(bi_queries.DISTRIBUTION_METRICS)}"
+        )
+    grain = bi_queries.DISTRIBUTION_METRICS[metric]
+    col_sql = bi_queries._DISTRIBUTION_COL_SQL[metric]
+    id_col = "order_id" if grain == "order" else "session_id"
+    extra_conds = (
+        ["order_id IS NOT NULL", "is_wholesale = ?"]
+        if grain == "order"
+        else ["is_wholesale = ?"]
+    )
+    where_sql, params = bi_queries.build_filter_clause(
+        filters,
+        extra_conditions=extra_conds,
+        extra_params=[segment == "wholesale"],
+    )
+    sql = (
+        f"SELECT\n"
+        f"    {id_col} AS id,\n"
+        f"    {col_sql} AS value\n"
+        f"FROM vw_sessions\n"
+        f"{where_sql}\n"
+        f"ORDER BY {id_col}"
+    )
+    frame = conn.execute(sql, params).df()
+    return bi_queries.QueryResult(
+        frame=frame,
+        trace=[
+            {
+                "label": f"Distribution values: {metric} ({segment})",
+                "sql": sql,
+                "params": params,
+            }
+        ],
+    )
+
+
 @router.post("/api/statlab/distribution", **_route_options(DistributionResponse))
 def statlab_distribution(body: DistributionRequest, db: Db) -> Any:
     queries = open_lab(db, body)
+    segment = body.segment or "all"
+    if queries.upload is not None and segment != "all":
+        raise ValueError("segment filtering is only supported on the NovaCart dataset")
     if queries.upload is None:
-        frame = queries.run(bi_queries.get_distribution_frame, body.filters, metric=body.metric)
+        if segment == "all":
+            frame = queries.run(bi_queries.get_distribution_frame, body.filters, metric=body.metric)
+        else:
+            frame = queries.run(
+                _distribution_segment_frame, body.filters, metric=body.metric, segment=segment
+            )
     else:
         column = profiler.numeric_metric(queries.upload, body.metric)
         frame = queries.run(
@@ -582,12 +781,52 @@ def statlab_distribution(body: DistributionRequest, db: Db) -> Any:
         ids = profiler.safe_ids(frame["id"])
     values = frame["value"].to_numpy(dtype=float)
     unit = _unit(queries, body.metric)
+    qq_kind = body.qq or ("lognormal" if unit == "usd" and bool((values > 0).all()) else "normal")
     description = describe(values, body.trim_pct, unit=unit)
     histogram = histogram_payload(values, unit=unit)
-    kde, qq = kde_payload(values), qq_payload(values)
-    outliers = iqr_outliers(values, ids, unit=unit)
+    kde = kde_payload(values)
+    qq = qq_payload(values, kind=qq_kind)
+    outliers = fence_outliers(values, ids, unit=unit)
+    tail = tail_sensitivity(values, unit=unit)
+    conc = concentration_payload(values)
     listed = outliers.outliers
-    interpretation = with_statistics(description.interpretation, iqr_fence=outliers.upper_fence)
+    stats_extra: dict[str, float | None] = {
+        "iqr_fence": outliers.iqr_upper_fence,
+        "upper_fence": outliers.upper_fence,
+        "medcouple": outliers.medcouple,
+        "n_outliers": len(outliers.outliers),
+        "n_medcouple_outliers": outliers.n_medcouple,
+        "n_iqr_outliers": outliers.n_iqr,
+        "n_log_iqr_outliers": outliers.n_log_iqr,
+        "n_clipped_qq": len(qq.clipped_points),
+    }
+    if conc is not None:
+        stats_extra.update(
+            {
+                "top_0_1_pct_share": conc.concentration.top_0_1_pct_share,
+                "top_1_pct_share": conc.concentration.top_1_pct_share,
+                "top_0_1_pct_rows": conc.top_0_1_pct_rows,
+                "top_1_pct_rows": conc.top_1_pct_rows,
+                "gini": conc.gini,
+            }
+        )
+    interpretation = with_statistics(description.interpretation, **stats_extra)
+    fence_note = (
+        f"Fences ({outliers.method}): {outliers.n_medcouple:,} flagged by medcouple vs. "
+        f"{outliers.n_iqr:,} by classic 1.5xIQR"
+        + (
+            f" ({outliers.n_log_iqr:,} by log-IQR)."
+            if outliers.n_log_iqr is not None
+            else "."
+        )
+    )
+    interpretation = with_note(interpretation, fence_note)
+    if qq.clipped_points:
+        interpretation = with_note(
+            interpretation,
+            f"Q-Q plot ({qq.kind}): {len(qq.clipped_points):,} extreme point(s) lie outside "
+            "the drawn linear range and are annotated separately.",
+        )
     if queries.upload is not None and len(listed) > MAX_OUTLIERS:
         interpretation = with_note(
             interpretation, f"Of {len(listed):,} outliers the {MAX_OUTLIERS:,} largest are listed."
@@ -602,4 +841,11 @@ def statlab_distribution(body: DistributionRequest, db: Db) -> Any:
         "sensitivity": trim_sensitivity(values, unit=unit).points,
         "interpretation": interpretation,
         "sql": queries.sql,
+        "segment": segment,
+        "qq_kind": qq.kind,
+        "fence_method": outliers.method,
+        "clipped_points": qq.clipped_points,
+        "concentration": conc.concentration if conc is not None else None,
+        "lorenz": conc.lorenz if conc is not None else None,
+        "tail_sensitivity": tail.points,
     }

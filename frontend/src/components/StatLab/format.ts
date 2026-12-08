@@ -15,6 +15,22 @@ export function formatNum(
   return `${sign}${value.toFixed(decimals)}`;
 }
 
+/** Format a number to `sigFigs` significant figures (default 3) using a real minus sign. */
+export function formatSigFigs(
+  value: number | null | undefined,
+  sigFigs = 3,
+  signed = false,
+): string {
+  if (!isFiniteNumber(value)) return 'n/a';
+  if (value === 0) return '0';
+  const sign = value < 0 ? '−' : signed ? '+' : '';
+  const formatted = new Intl.NumberFormat('en-US', {
+    minimumSignificantDigits: sigFigs,
+    maximumSignificantDigits: sigFigs,
+  }).format(Math.abs(value));
+  return `${sign}${formatted}`;
+}
+
 export function formatInt(value: number | null | undefined): string {
   if (!isFiniteNumber(value)) return 'n/a';
   return new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(
@@ -206,6 +222,15 @@ const STAT_LABELS: Record<string, string> = {
   shift_ms: 'Level shift (ms)',
   shift_pct: 'Level shift (%)',
   shift_p_value: 'Shift p-value',
+  level_shift: 'Level shift (intervention)',
+  level_shift_ci_low: 'Level shift 95% CI low',
+  level_shift_ci_high: 'Level shift 95% CI high',
+  block_length: 'Bootstrap block length',
+  variance_ratio: 'Residual SD ratio',
+  variance_p_value: 'Spread-change p-value',
+  backtest_coverage_80: 'Backtest 80% coverage',
+  backtest_coverage_95: 'Backtest 95% coverage',
+  backtest_windows: 'Backtest origins',
   mean_forecast: 'Mean forecast',
   aicc: 'AICc',
   horizon: 'Forecast horizon',
@@ -216,7 +241,22 @@ const STAT_LABELS: Record<string, string> = {
   skew: 'Skewness (γ₁)',
   kurtosis: 'Excess kurtosis',
   sd: 'Standard deviation',
-  iqr_fence: 'Upper IQR fence',
+  iqr_fence: 'Classic 1.5×IQR upper fence',
+  upper_fence: 'Active upper fence',
+  medcouple: 'Medcouple (MC)',
+  n_outliers: 'Flagged observations',
+  n_medcouple_outliers: 'Medcouple-flagged',
+  n_iqr_outliers: 'Classic 1.5×IQR flagged',
+  n_log_iqr_outliers: 'Log-IQR flagged',
+  n_clipped_qq: 'Clipped Q-Q points',
+  top_0_1_pct_share: 'Top 0.1% share (%)',
+  top_1_pct_share: 'Top 1% share (%)',
+  top_0_1_pct_rows: 'Top 0.1% rows',
+  top_1_pct_rows: 'Top 1% rows',
+  gini: 'Gini coefficient',
+  tail_dominated: 'Driven by a few orders',
+  skew_body: 'Skewness excl. top 0.5%',
+  kurtosis_body: 'Kurtosis excl. top 0.5%',
 };
 
 export function formatStatKey(key: string): string {
@@ -237,11 +277,19 @@ export function formatStatValue(key: string, value: number | null | undefined): 
   if (key.includes('p_value') || key.includes('q_value') || key.endsWith('_p')) {
     return formatPValue(value);
   }
-  if (key === 'power' || key === 'power_at_target' || key === 'prob_superiority') {
+  if (
+    key === 'power' ||
+    key === 'power_at_target' ||
+    key === 'prob_superiority' ||
+    key === 'backtest_coverage_80' ||
+    key === 'backtest_coverage_95'
+  ) {
     return formatPower(value);
   }
   if (key === 'r2' || key === 'auc') return value.toFixed(4);
-  if (key === 'n' || key.startsWith('n_')) return formatInt(value);
+  if (key === 'n' || key.startsWith('n_') || key === 'block_length' || key === 'backtest_windows') {
+    return formatInt(value);
+  }
   if (Math.abs(value) >= 1000) return value.toLocaleString('en-US', { maximumFractionDigits: 2 });
   if (Math.abs(value) > 0 && Math.abs(value) < 0.001) return value.toExponential(2);
   return String(Number(value.toFixed(4)));

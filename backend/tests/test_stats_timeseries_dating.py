@@ -147,8 +147,10 @@ def test_the_headline_names_the_final_date():
 
 
 def test_a_weak_step_is_not_moved_onto_a_distant_feature(monkeypatch):
-    # A +40 step at day 100 in autocorrelated noise. The best two-mean split of the whole series
-    # is at day 182, 82 days from the tested split.
+    # A +40 step at day 100 in AR(1) rho=0.6 noise. The best two-mean split of the whole series
+    # is at day 182, 82 days from the tested split. Under the moving-block bootstrap at alpha=0.01
+    # the AR(1) noise rejects this weak shift honestly; at alpha=0.05 it is accepted and re-dated
+    # within DATING_REACH of the tested split, not pulled to day 182.
     rng = np.random.default_rng(1098)
     noise = rng.normal(0, 30, 200)
     for i in range(1, 200):
@@ -156,9 +158,13 @@ def test_a_weak_step_is_not_moved_onto_a_distant_feature(monkeypatch):
     values = 820 + np.resize(WEEK, 200) + noise
     values[100:] += 40
     series = pd.Series(values, index=pd.date_range(START, periods=200))
-    assert least_squares_split(stl_decompose(series).deseasonalized.to_numpy()) == 182
-    (before,) = cusum_only(monkeypatch, series)
-    (after,) = analyze_timeseries(series, "D", 1).changepoints
+    stl = stl_decompose(series)
+    assert least_squares_split(stl.deseasonalized.to_numpy()) == 182
+    assert analyze_timeseries(series, "D", 1).changepoints == []
+    with monkeypatch.context() as patch:
+        patch.setattr(timeseries, "_redate", lambda v, splits, *args: list(splits))
+        (before,) = cusum_changepoints(stl.resid, level=stl.deseasonalized, alpha=0.05).changepoints
+    (after,) = cusum_changepoints(stl.resid, level=stl.deseasonalized, alpha=0.05).changepoints
     assert abs((after.date - before.date).days) <= 28
     assert abs((after.date - START).days - 100) <= 3
 
@@ -217,10 +223,14 @@ def test_novacart_session_drop_stays_in_october(novacart):
         "SELECT date, COUNT(*) AS value FROM vw_sessions GROUP BY date ORDER BY date"
     ).df()
     series = pd.Series(frame["value"].to_numpy(dtype=float), index=pd.DatetimeIndex(frame["date"]))
-    (change,) = analyze_timeseries(series, "D", 1).changepoints
+    analysis = analyze_timeseries(series, "D", 1)
+    (change,) = analysis.changepoints
     assert change.date == date(2026, 10, 1)
     assert change.magnitude == pytest.approx(-14.44, abs=0.01)
-    assert change.p_value == pytest.approx(0.007)
+    assert analysis.cusum_p is not None
+    assert analysis.cusum_p.floor_hit is True
+    assert analysis.cusum_p.value == pytest.approx(0.001)
+    assert change.p_value == analysis.cusum_p.value
 
 
 def test_novacart_step_is_not_claimed_five_days_after_it(novacart):

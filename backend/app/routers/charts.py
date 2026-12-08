@@ -202,22 +202,182 @@ def funnel_limits(funnel: Any) -> dict[str, Any]:
 
 def _distribution(label: str, orders: pd.DataFrame) -> dict[str, Any]:
     values = orders.loc[orders["period"] == label, "gross_revenue"].to_numpy(dtype=float)
+    desc = describe(values)
     return {
         "period": label,
-        "skew": describe(values).summary.skew,
+        "skew": desc.summary.skew,
+        "tail_dominated": desc.tail_dominated,
         "mean_excl_top1pct": mean_excluding_top(values),
         "values": values.tolist(),
     }
+
+
+def _aov_quarters_segment(
+    conn: Any, filters: Filters, *, periods: list[str], segment: str
+) -> bi_queries.QueryResult:
+    placeholders = ", ".join("?" for _ in periods)
+    where_sql, params = bi_queries.build_filter_clause(
+        filters,
+        extra_conditions=[
+            "order_id IS NOT NULL",
+            f"quarter IN ({placeholders})",
+            "is_wholesale = ?",
+        ],
+        extra_params=[*periods, segment == "wholesale"],
+    )
+    sql = (
+        "SELECT\n"
+        "    quarter AS period,\n"
+        "    CAST(COUNT(order_id) AS BIGINT) AS orders,\n"
+        "    COALESCE(SUM(CAST(gross_revenue AS DOUBLE)), 0.0) AS revenue,\n"
+        "    AVG(CAST(gross_revenue AS DOUBLE)) AS mean_order_value,\n"
+        "    MEDIAN(CAST(gross_revenue AS DOUBLE)) AS median_order_value\n"
+        "FROM vw_sessions\n"
+        f"{where_sql}\n"
+        "GROUP BY quarter\n"
+        "ORDER BY quarter"
+    )
+    return bi_queries.QueryResult(
+        frame=conn.execute(sql, params).df(),
+        trace=[{"label": f"Quarterly AOV summary ({segment})", "sql": sql, "params": params}],
+    )
+
+
+def _order_values_segment(
+    conn: Any, filters: Filters, *, periods: list[str], segment: str
+) -> bi_queries.QueryResult:
+    placeholders = ", ".join("?" for _ in periods)
+    where_sql, params = bi_queries.build_filter_clause(
+        filters,
+        extra_conditions=[
+            "order_id IS NOT NULL",
+            f"quarter IN ({placeholders})",
+            "is_wholesale = ?",
+        ],
+        extra_params=[*periods, segment == "wholesale"],
+    )
+    sql = (
+        "SELECT\n"
+        "    order_id,\n"
+        "    quarter AS period,\n"
+        "    strftime(month, '%Y-%m') AS month,\n"
+        "    date,\n"
+        "    CAST(gross_revenue AS DOUBLE) AS gross_revenue,\n"
+        "    CAST(net_margin AS DOUBLE) AS net_margin,\n"
+        "    is_wholesale,\n"
+        "    promo_code,\n"
+        "    COALESCE(promo_code = 'SAVE20', FALSE) AS promo\n"
+        "FROM vw_sessions\n"
+        f"{where_sql}\n"
+        "ORDER BY quarter, order_id"
+    )
+    return bi_queries.QueryResult(
+        frame=conn.execute(sql, params).df(),
+        trace=[{"label": f"Order values by quarter ({segment})", "sql": sql, "params": params}],
+    )
+
+
+def _promo_summary_segment(conn: Any, filters: Filters, *, segment: str) -> bi_queries.QueryResult:
+    where_sql, params = bi_queries.build_filter_clause(
+        filters,
+        extra_conditions=["order_id IS NOT NULL", "is_wholesale = ?"],
+        extra_params=[segment == "wholesale"],
+    )
+    sql = (
+        "WITH filtered_orders AS (\n"
+        "    SELECT\n"
+        "        order_id,\n"
+        "        customer_id,\n"
+        "        CAST(gross_revenue AS DOUBLE) AS gross_revenue,\n"
+        "        CAST(net_margin AS DOUBLE) AS net_margin,\n"
+        "        COALESCE(promo_code = 'SAVE20', FALSE) AS is_promo\n"
+        "    FROM vw_sessions\n"
+        f"    {where_sql}\n"
+        "),\n"
+        "customer_ltv AS (\n"
+        "    SELECT customer_id, BOOL_OR(is_promo) AS used_promo, SUM(gross_revenue) AS ltv\n"
+        "    FROM filtered_orders\n"
+        "    GROUP BY customer_id\n"
+        "),\n"
+        "customer_agg AS (\n"
+        "    SELECT CASE WHEN used_promo THEN 'SAVE20' ELSE 'No promo' END AS grp,\n"
+        "           CAST(COUNT(*) AS BIGINT) AS customers, AVG(ltv) AS mean_ltv\n"
+        "    FROM customer_ltv\n"
+        "    GROUP BY used_promo\n"
+        "),\n"
+        "order_agg AS (\n"
+        "    SELECT CASE WHEN is_promo THEN 'SAVE20' ELSE 'No promo' END AS grp,\n"
+        "           CAST(COUNT(*) AS BIGINT) AS orders, AVG(net_margin) AS mean_net_margin\n"
+        "    FROM filtered_orders\n"
+        "    GROUP BY is_promo\n"
+        ")\n"
+        "SELECT\n"
+        "    COALESCE(c.grp, o.grp) AS \"group\",\n"
+        "    COALESCE(c.customers, 0) AS customers,\n"
+        "    COALESCE(o.orders, 0) AS orders,\n"
+        "    COALESCE(c.mean_ltv, 0.0) AS mean_ltv,\n"
+        "    COALESCE(o.mean_net_margin, 0.0) AS mean_net_margin\n"
+        "FROM customer_agg AS c\n"
+        "FULL OUTER JOIN order_agg AS o ON o.grp = c.grp\n"
+        "ORDER BY CASE WHEN COALESCE(c.grp, o.grp) = 'SAVE20' THEN 0 ELSE 1 END"
+    )
+    return bi_queries.QueryResult(
+        frame=conn.execute(sql, params).df(),
+        trace=[
+            {
+                "label": f"Promo vs non-promo LTV and margin ({segment})",
+                "sql": sql,
+                "params": params,
+            }
+        ],
+    )
+
+
+def _promo_regression_segment(
+    conn: Any, filters: Filters, *, segment: str
+) -> bi_queries.QueryResult:
+    where_sql, params = bi_queries.build_filter_clause(
+        filters,
+        extra_conditions=["order_id IS NOT NULL", "is_wholesale = ?"],
+        extra_params=[segment == "wholesale"],
+    )
+    cols = ", ".join(
+        bi_queries._REGRESSION_COL_SQL[name]
+        for name in ("net_margin", "promo", "tenure_days", "tier")
+    )
+    sql = f"SELECT {cols}\nFROM vw_sessions\n{where_sql}\nORDER BY order_id"
+    return bi_queries.QueryResult(
+        frame=conn.execute(sql, params).df(),
+        trace=[
+            {
+                "label": f"Regression frame: net_margin ({segment})",
+                "sql": sql,
+                "params": params,
+            }
+        ],
+    )
 
 
 def aov(
     queries: Queries, filters: Filters, lens: Lens, options: ChartOptions | None = None
 ) -> Chart:
     labels = [q.label for q in _quarters(queries, filters)]
-    summary = queries.run(bi_queries.get_aov_quarters, filters, periods=labels)
-    if len(summary) < len(labels):
-        raise InsufficientDataError(f"no orders match in both {labels[0]} and {labels[1]}")
-    promo = queries.run(bi_queries.get_promo_summary, filters)
+    segment = options.segment if options and options.segment is not None else "all"
+    if segment == "all":
+        summary = queries.run(bi_queries.get_aov_quarters, filters, periods=labels)
+        if len(summary) < len(labels):
+            raise InsufficientDataError(f"no orders match in both {labels[0]} and {labels[1]}")
+        promo = queries.run(bi_queries.get_promo_summary, filters)
+    else:
+        summary = queries.run(_aov_quarters_segment, filters, periods=labels, segment=segment)
+        if summary.empty:
+            raise InsufficientDataError(
+                f"no {segment} orders match in {labels[0]} or {labels[1]}"
+            )
+        promo = queries.run(_promo_summary_segment, filters, segment=segment)
+    card: Card = {"evidence_level": "descriptive"}
+    if len(summary) >= 2:
+        card["comparison_window"] = f"{labels[1]} vs {labels[0]}"
     data = {
         "quarters": [
             {
@@ -241,29 +401,49 @@ def aov(
         ],
     }
     if lens == "traditional" or summary["orders"].min() < MIN_LENS_ORDERS:
-        return data, None
-    orders = queries.run(bi_queries.get_order_values, filters, periods=labels)
-    wholesale = orders[(orders["period"] == labels[1]) & orders["is_wholesale"].astype(bool)]
-    frame = queries.run(
-        bi_queries.get_regression_frame,
-        filters,
-        outcome="net_margin",
-        predictors=["promo"],
-        controls=["tenure_days", "tier"],
-        family="ols",
-    )
+        return data, None, card
+    if segment == "all":
+        orders = queries.run(bi_queries.get_order_values, filters, periods=labels)
+        frame = queries.run(
+            bi_queries.get_regression_frame,
+            filters,
+            outcome="net_margin",
+            predictors=["promo"],
+            controls=["tenure_days", "tier"],
+            family="ols",
+        )
+    else:
+        orders = queries.run(_order_values_segment, filters, periods=labels, segment=segment)
+        frame = queries.run(_promo_regression_segment, filters, segment=segment)
+    active_labels = [str(r.period) for r in summary.itertuples()]
+    wholesale = orders[orders["is_wholesale"].astype(bool)]
+    wholesale_by_period = {
+        label: np.sort(
+            orders.loc[
+                (orders["period"] == label) & orders["is_wholesale"].astype(bool),
+                "gross_revenue",
+            ].to_numpy(dtype=float)
+        )[::-1].tolist()
+        for label in active_labels
+    }
     try:
         models = promo_models(frame)
     except InsufficientDataError:  # no promo comparison in this cohort
-        return data, None
+        if segment == "all":
+            return data, None, card
+        promo_adjusted = None
+    else:
+        promo_adjusted = next(c for c in models.adjusted if c.term == "promo").model_dump()
     overlay = {
-        "distributions": [_distribution(label, orders) for label in labels],
+        "segment": segment,
+        "distributions": [_distribution(label, orders) for label in active_labels],
         "wholesale_values": np.sort(wholesale["gross_revenue"].to_numpy(dtype=float))[
             ::-1
         ].tolist(),
-        "promo_adjusted": next(c for c in models.adjusted if c.term == "promo").model_dump(),
+        "wholesale_by_period": wholesale_by_period,
+        "promo_adjusted": promo_adjusted,
     }
-    return data, overlay
+    return data, overlay, card
 
 
 CHARTS = {

@@ -181,8 +181,11 @@ const PRESET_PARAM_LABELS: Record<string, string> = {
   controls: 'Controls',
   family: 'Model',
   trim_pct: 'Trim',
+  segment: 'Segment',
+  qq: 'Q-Q scale',
   freq: 'Frequency',
   horizon: 'Forecast horizon',
+  statistic: 'Statistic',
 };
 
 const PRESET_VALUE_LABELS: Record<string, Record<string, string>> = {
@@ -193,6 +196,9 @@ const PRESET_VALUE_LABELS: Record<string, Record<string, string>> = {
     quantile: 'Median difference',
     mann_whitney: 'Mann–Whitney rank',
   },
+  statistic: { mean: 'mean', p75: '75th pct (p75)', p95: '95th pct (p95)' },
+  segment: { all: 'All orders', retail: 'Retail', wholesale: 'Wholesale' },
+  qq: { lognormal: 'Log-normal', normal: 'Normal' },
 };
 
 /** A preset's parameters in words; an upload's column names stay as they are. */

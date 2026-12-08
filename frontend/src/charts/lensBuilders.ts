@@ -1,6 +1,8 @@
 import type { Annotation, Data, Layout, LayoutAxis, Shape } from 'plotly.js';
+import type { components } from '../api/types';
 import { theme } from '../theme';
 import { hexToRgba } from './layout';
+import { formatSigFigs } from '../components/StatLab/format';
 import {
   arrayMax,
   arrayMin,
@@ -27,8 +29,7 @@ import {
 } from '../components/lens/types';
 
 export type CampaignLensMode = 'shrinkage' | 'funnel';
-
-const warnedTrimMismatches = new Set<string>();
+export type AovSegment = NonNullable<components['schemas']['ChartOptions']['segment']>;
 
 function formatOptionalInt(val: number | null): string {
   return val !== null ? Math.round(val).toLocaleString() : 'n/a';
@@ -1070,10 +1071,75 @@ export interface QuarterComputedSummary {
   period: string;
   fullSkew: number | null;
   activeSkew: number | null;
+  tailDominated: boolean;
   full: ComputedDistribution;
   active: ComputedDistribution;
   wholesale: number[];
   wholesaleActive: number[];
+}
+
+function isTailDominated(sorted: number[], skew: number | null): boolean {
+  const n = sorted.length;
+  if (n < 30 || skew === null || Math.abs(skew) <= 2) return false;
+  const drop = Math.max(1, Math.ceil(0.005 * n - 1e-9));
+  if (n - drop < 3) return false;
+  const body = skew >= 0 ? sorted.slice(0, n - drop) : sorted.slice(drop);
+  const bodySkew = computeSampleSkewness(body);
+  return bodySkew !== null && Math.abs(bodySkew) < 0.5 * Math.abs(skew);
+}
+
+interface AovOverlayExtras {
+  serverSegment: AovSegment | null;
+  tailDominatedByPeriod: Map<string, boolean>;
+  wholesaleByPeriod: Map<string, number[]> | null;
+}
+
+function extractAovOverlayExtras(rawOverlay: unknown): AovOverlayExtras {
+  const tailDominatedByPeriod = new Map<string, boolean>();
+  if (!rawOverlay || typeof rawOverlay !== 'object') {
+    return { serverSegment: null, tailDominatedByPeriod, wholesaleByPeriod: null };
+  }
+  const raw = rawOverlay as Record<string, unknown>;
+  const serverSegment: AovSegment | null =
+    raw.segment === 'all' || raw.segment === 'retail' || raw.segment === 'wholesale'
+      ? raw.segment
+      : null;
+
+  if (Array.isArray(raw.distributions)) {
+    for (const item of raw.distributions) {
+      if (
+        item &&
+        typeof item === 'object' &&
+        typeof (item as Record<string, unknown>).period === 'string' &&
+        typeof (item as Record<string, unknown>).tail_dominated === 'boolean'
+      ) {
+        tailDominatedByPeriod.set(
+          (item as Record<string, unknown>).period as string,
+          (item as Record<string, unknown>).tail_dominated as boolean,
+        );
+      }
+    }
+  }
+
+  let wholesaleByPeriod: Map<string, number[]> | null = null;
+  if (raw.wholesale_by_period && typeof raw.wholesale_by_period === 'object') {
+    const map = new Map<string, number[]>();
+    for (const [period, vals] of Object.entries(
+      raw.wholesale_by_period as Record<string, unknown>,
+    )) {
+      if (Array.isArray(vals)) {
+        map.set(
+          period,
+          vals.filter((v): v is number => typeof v === 'number' && Number.isFinite(v)),
+        );
+      }
+    }
+    if (map.size > 0) {
+      wholesaleByPeriod = map;
+    }
+  }
+
+  return { serverSegment, tailDominatedByPeriod, wholesaleByPeriod };
 }
 
 function matchWholesaleByQuarter(
@@ -1096,12 +1162,23 @@ function matchWholesaleByQuarter(
         break;
       }
     }
-    // Drop unmatched wholesale values rather than assigning them silently to the last quarter.
     if (matchedPeriod !== null) {
       byPeriod.get(matchedPeriod)?.push(wv);
     }
   }
   return byPeriod;
+}
+
+function subtractMatchedValues(sorted: number[], toRemove: number[]): number[] {
+  if (toRemove.length === 0) return sorted;
+  const remaining = [...sorted];
+  for (const target of toRemove) {
+    const idx = remaining.findIndex((v) => Math.abs(v - target) <= 0.02);
+    if (idx !== -1) {
+      remaining.splice(idx, 1);
+    }
+  }
+  return remaining;
 }
 
 function summarizeSortedValues(
@@ -1135,63 +1212,68 @@ function summarizeSortedValues(
 
 export function computeAovQuarterSummaries(
   overlay: AovLensOverlay | null,
-  excludeTop1Pct: boolean,
+  segment: AovSegment,
+  rawOverlay?: unknown,
 ): QuarterComputedSummary[] {
   if (!overlay || overlay.distributions.length === 0) return [];
-  const wholesaleMap = matchWholesaleByQuarter(
-    overlay.distributions,
-    overlay.wholesale_values,
-  );
+  const extras = extractAovOverlayExtras(rawOverlay);
+  const wholesaleMap =
+    extras.wholesaleByPeriod ??
+    matchWholesaleByQuarter(overlay.distributions, overlay.wholesale_values);
+  const alreadyFilteredByServer = extras.serverSegment === segment;
 
-  return overlay.distributions.map((dist) => {
-    // Sort once per quarter and derive both full and trimmed summaries from the sorted copy.
+  const out: QuarterComputedSummary[] = [];
+  for (const dist of overlay.distributions) {
     const sorted = [...dist.values].sort((a, b) => a - b);
     const p99 = quantileSorted(sorted, 0.99);
     const full = summarizeSortedValues(sorted, sorted.length, p99);
-
-    const trimmedValues =
-      sorted.length > 1 ? sorted.filter((v) => v <= p99) : sorted;
-    const trimmed =
-      trimmedValues.length > 0
-        ? summarizeSortedValues(trimmedValues, sorted.length, p99)
-        : full;
-
-    // Warn in dev if client-side trim disagrees with server-provided mean_excl_top1pct.
-    if (
-      import.meta.env.DEV &&
-      dist.mean_excl_top1pct !== null &&
-      Math.abs(trimmed.mean - dist.mean_excl_top1pct) > 0.01
-    ) {
-      const warnKey = `${dist.period}:${trimmed.mean.toFixed(3)}:${dist.mean_excl_top1pct.toFixed(3)}`;
-      if (!warnedTrimMismatches.has(warnKey)) {
-        warnedTrimMismatches.add(warnKey);
-        console.warn(
-          `[StatLens] AOV client top-1% trim for ${dist.period} (${trimmed.mean.toFixed(4)}) disagrees with mean_excl_top1pct (${dist.mean_excl_top1pct.toFixed(4)}).`,
-        );
-      }
-    }
-
-    const active = excludeTop1Pct ? trimmed : full;
-    const fullSkew = dist.skew ?? full.skew;
-    const activeSkew = excludeTop1Pct ? trimmed.skew : fullSkew;
-
     const wholesale = [...(wholesaleMap.get(dist.period) ?? [])].sort(
       (a, b) => a - b,
     );
-    const wholesaleActive = excludeTop1Pct
-      ? wholesale.filter((v) => v <= p99)
-      : wholesale;
 
-    return {
+    let active: ComputedDistribution;
+    let wholesaleActive: number[];
+    let activeSkew: number | null;
+    let tailDominated: boolean;
+
+    if (alreadyFilteredByServer || segment === 'all') {
+      active = full;
+      wholesaleActive = segment === 'retail' ? [] : wholesale;
+      activeSkew = dist.skew ?? full.skew;
+      const serverTail = extras.tailDominatedByPeriod.get(dist.period);
+      tailDominated =
+        serverTail !== undefined
+          ? serverTail
+          : isTailDominated(active.values, activeSkew);
+    } else if (segment === 'retail') {
+      const retailValues = subtractMatchedValues(sorted, wholesale);
+      active = summarizeSortedValues(retailValues, sorted.length, p99);
+      wholesaleActive = [];
+      activeSkew = active.skew;
+      tailDominated = isTailDominated(active.values, activeSkew);
+    } else {
+      // Client-side wholesale filter (used in mock mode when server isn't queried)
+      if (wholesale.length === 0) continue;
+      active = summarizeSortedValues(wholesale, sorted.length, p99);
+      wholesaleActive = wholesale;
+      activeSkew = active.skew;
+      tailDominated = isTailDominated(active.values, activeSkew);
+    }
+
+    const fullSkew = dist.skew ?? full.skew;
+
+    out.push({
       period: dist.period,
       fullSkew,
       activeSkew,
+      tailDominated,
       full,
       active,
       wholesale,
       wholesaleActive,
-    };
-  });
+    });
+  }
+  return out;
 }
 
 export function computeNaivePromoMarginDiff(data: AovChartData): {
@@ -1261,7 +1343,7 @@ export function buildAovLensChart(
   data: AovChartData,
   overlay: AovLensOverlay | null,
   view: 'quarters' | 'promo',
-  excludeTop1Pct: boolean,
+  segment: AovSegment,
   precomputedSummaries?: QuarterComputedSummary[],
 ): {
   traces: Data[];
@@ -1295,7 +1377,7 @@ export function buildAovLensChart(
       {
         type: 'bar',
         orientation: 'h',
-        name: 'Effect on Net Margin ($/order)',
+        name: 'Association with Net Margin ($/order)',
         y: categories,
         x: estimates,
         width: 0.44,
@@ -1328,11 +1410,11 @@ export function buildAovLensChart(
           [
             formatSignedUsd(adjusted.estimate),
             `95% CI [${formatSignedUsd(adjusted.ci_low)}, ${formatSignedUsd(adjusted.ci_high)}]`,
-            `${formatPValue(adjusted.p_value)} · adjusted OLS coefficient`,
+            `${formatPValue(adjusted.p_value)} · adjusted OLS association`,
           ],
         ],
         hovertemplate:
-          '<b>%{y}</b><br>Effect on Net Margin: %{customdata[0]} / order<br>%{customdata[1]}<br>%{customdata[2]}<extra></extra>',
+          '<b>%{y}</b><br>Net Margin difference: %{customdata[0]} / order<br>%{customdata[1]}<br>%{customdata[2]}<extra></extra>',
       },
     ];
 
@@ -1400,7 +1482,7 @@ export function buildAovLensChart(
           size: 10,
           color: theme.colors.textMuted,
         },
-        text: 'Zero effect ($0)',
+        text: 'No difference ($0)',
       },
     ];
 
@@ -1408,8 +1490,7 @@ export function buildAovLensChart(
       traces,
       layout: {
         xaxis: {
-          title: { text: 'Promo Effect on Net Margin ($ / order)' },
-          // `tickformat`, not `tickprefix`: a negative tick reads −$40, not $−40.
+          title: { text: 'Promo Association with Net Margin ($ / order)' },
           tickformat: '$,.0f',
           range: [Math.floor(minX - 18), Math.ceil(maxX + 10)],
           showgrid: true,
@@ -1426,14 +1507,14 @@ export function buildAovLensChart(
         annotations,
       },
       summaryNote: `Naive ${formatSignedUsd(naive.diff)} → Adjusted ${formatSignedUsd(adjusted.estimate)}`,
-      subtitle: 'Promo effect on net margin per order: raw difference vs. adjusted (OLS)',
+      subtitle: 'Promo association with net margin per order: raw difference vs. adjusted (OLS)',
       hasDistributionOverlay: false,
       hasPromoOverlay: true,
     };
   }
 
   const summaries =
-    precomputedSummaries ?? computeAovQuarterSummaries(overlay, excludeTop1Pct);
+    precomputedSummaries ?? computeAovQuarterSummaries(overlay, segment);
   if (summaries.length === 0) {
     return {
       traces: [],
@@ -1446,54 +1527,86 @@ export function buildAovLensChart(
   }
 
   const traces: Data[] = [];
-  const hasVisibleWholesale = summaries.some(
-    (s) => s.wholesaleActive.length > 0,
-  );
-  const useLogScale = !excludeTop1Pct && hasVisibleWholesale;
+  const hasVisibleWholesale =
+    segment !== 'retail' &&
+    summaries.some((s) => s.wholesaleActive.length > 0);
+  const useLogScale = segment === 'all' && hasVisibleWholesale;
 
-  for (const [idx, summary] of summaries.entries()) {
-    const color =
-      idx === 0 ? theme.colors.chartPalette[4] : theme.colors.chartPalette[0];
+  if (segment === 'wholesale') {
+    for (const [idx, summary] of summaries.entries()) {
+      const color =
+        idx === 0 ? theme.colors.chartPalette[0] : theme.colors.chartPalette[1];
+      traces.push({
+        type: 'box',
+        name: `${summary.period} wholesale`,
+        x: summary.active.values.map(() => summary.period),
+        y: summary.active.values,
+        boxpoints: 'all',
+        jitter: 0.25,
+        pointpos: 0,
+        marker: {
+          symbol: 'diamond',
+          size: 9,
+          color: theme.colors.critical,
+          line: { color: theme.colors.surface, width: 1.2 },
+        },
+        line: { color, width: 1.5 },
+        fillcolor: hexToRgba(color, 0.14),
+        hovertemplate: '<b>Wholesale order (%{x})</b><br>Order value: $%{y:,.2f}<extra></extra>',
+        showlegend: false,
+      });
+    }
+  } else {
+    for (const [idx, summary] of summaries.entries()) {
+      const color =
+        idx === 0 ? theme.colors.chartPalette[4] : theme.colors.chartPalette[0];
 
-    const violinValues = useLogScale
-      ? summary.active.values.filter((v) => v <= summary.full.p99 * 2.5)
-      : summary.active.values;
+      const violinValues = useLogScale
+        ? summary.active.values.filter((v) => v <= summary.full.p99 * 2.5)
+        : summary.active.values;
 
-    traces.push({
-      type: 'violin',
-      name: summary.period,
-      x: violinValues.map(() => summary.period),
-      y: violinValues,
-      spanmode: 'hard',
-      points: false,
-      box: {
-        visible: true,
-        fillcolor: theme.colors.surface,
-        line: { color: theme.colors.textPrimary, width: 1.25 },
-      },
-      meanline: {
-        visible: !useLogScale,
-        color: theme.colors.accent,
-        width: 2,
-      },
-      line: { color, width: 1.5 },
-      fillcolor: hexToRgba(color, 0.24),
-      hoveron: 'violins+kde',
-      showlegend: false,
-    });
+      traces.push({
+        type: 'violin',
+        name: summary.period,
+        x: violinValues.map(() => summary.period),
+        y: violinValues,
+        spanmode: 'hard',
+        points: false,
+        box: {
+          visible: true,
+          fillcolor: theme.colors.surface,
+          line: { color: theme.colors.textPrimary, width: 1.25 },
+        },
+        meanline: {
+          visible: !useLogScale,
+          color: theme.colors.accent,
+          width: 2,
+        },
+        line: { color, width: 1.5 },
+        fillcolor: hexToRgba(color, 0.24),
+        hoveron: 'violins+kde',
+        showlegend: false,
+      });
+    }
   }
+
+  const meanTraceName =
+    segment === 'retail'
+      ? 'Mean (retail orders)'
+      : segment === 'wholesale'
+        ? 'Mean (wholesale orders)'
+        : 'Mean (all orders)';
 
   traces.push({
     type: 'scatter',
     mode: 'markers',
-    name: excludeTop1Pct ? 'Mean (excl. top 1%)' : 'Mean (all orders)',
+    name: meanTraceName,
     x: summaries.map((s) => s.period),
     y: summaries.map((s) => s.active.mean),
     customdata: summaries.map((s) => [
       s.active.median,
-      s.full.mean,
       s.active.count,
-      s.activeSkew !== null ? s.activeSkew.toFixed(2) : 'n/a',
+      formatSigFigs(s.activeSkew, 3),
     ]),
     marker: {
       symbol: 'diamond',
@@ -1502,15 +1615,17 @@ export function buildAovLensChart(
       line: { color: theme.colors.surface, width: 1.4 },
     },
     hovertemplate:
-      '<b>%{x}</b><br>Mean: $%{y:,.2f} (All-orders mean: $%{customdata[1]:,.2f})<br>Median: $%{customdata[0]:,.2f}<br>n = %{customdata[2]:,} · Skew γ₁ = %{customdata[3]}<extra></extra>',
+      '<b>%{x}</b><br>Mean: $%{y:,.2f}<br>Median: $%{customdata[0]:,.2f}<br>n = %{customdata[1]:,} · Skew γ₁ = %{customdata[2]}<extra></extra>',
   });
 
   const wholesaleX: string[] = [];
   const wholesaleY: number[] = [];
-  for (const summary of summaries) {
-    for (const val of summary.wholesaleActive) {
-      wholesaleX.push(summary.period);
-      wholesaleY.push(val);
+  if (segment === 'all') {
+    for (const summary of summaries) {
+      for (const val of summary.wholesaleActive) {
+        wholesaleX.push(summary.period);
+        wholesaleY.push(val);
+      }
     }
   }
 
@@ -1518,7 +1633,7 @@ export function buildAovLensChart(
     traces.push({
       type: 'scatter',
       mode: 'markers',
-      name: `Wholesale orders (${wholesaleY.length})`,
+      name: `Wholesale segment (${wholesaleY.length})`,
       x: wholesaleX,
       y: wholesaleY,
       marker: {
@@ -1541,10 +1656,17 @@ export function buildAovLensChart(
         ((last.active.mean - first.active.mean) / first.active.mean) * 100;
       const medianDelta =
         ((last.active.median - first.active.median) / first.active.median) * 100;
-      summaryNote = excludeTop1Pct
-        ? `Excl. top 1%: Mean ${formatSignedPct(meanDelta)} · Median ${formatSignedPct(medianDelta)}`
-        : `Mean ${formatSignedPct(meanDelta)} · Median ${formatSignedPct(medianDelta)}`;
+      const prefix =
+        segment === 'retail'
+          ? 'Retail: '
+          : segment === 'wholesale'
+            ? 'Wholesale: '
+            : '';
+      summaryNote = `${prefix}Mean ${formatSignedPct(meanDelta)} · Median ${formatSignedPct(medianDelta)}`;
     }
+  } else if (summaries.length === 1) {
+    const only = summaries[0];
+    summaryNote = `${segment === 'wholesale' ? 'Wholesale' : 'Retail'} (${only.period}): ${only.active.count.toLocaleString()} orders · Mean $${Math.round(only.active.mean).toLocaleString()}`;
   }
 
   const annotations: Partial<Annotation>[] = [];
@@ -1579,22 +1701,22 @@ export function buildAovLensChart(
     });
   }
 
-  let maxRetail = 150;
+  let maxVisible = 150;
   let minPositive = Infinity;
   for (const s of summaries) {
     const sMax = arrayMax(s.active.values, 0);
-    if (sMax > maxRetail) maxRetail = sMax;
+    if (sMax > maxVisible) maxVisible = sMax;
     const sMin = arrayMin(s.active.values, Infinity);
     if (sMin > 0 && sMin < minPositive) minPositive = sMin;
   }
-  const maxAll = Math.max(maxRetail, arrayMax(wholesaleY, 0));
+  const maxAll = Math.max(maxVisible, arrayMax(wholesaleY, 0));
   const logTicks = buildLogUsdTicks(
     Number.isFinite(minPositive) ? minPositive : 20,
     maxAll,
   );
 
   const layout: Partial<Layout> = {
-    datarevision: excludeTop1Pct ? 'trim' : 'full',
+    datarevision: segment,
     yaxis: useLogScale
       ? {
           title: { text: 'Order Value ($, log scale)', standoff: 12 },
@@ -1609,30 +1731,40 @@ export function buildAovLensChart(
           title: { text: 'Order Value ($)' },
           type: 'linear',
           tickprefix: '$',
-          range: [0, Math.ceil(maxRetail * 1.1)],
+          range: [0, Math.ceil(maxVisible * 1.12)],
           showgrid: true,
           griddash: 'dot',
         },
-    // Each quarter's mean sits under its violin: floating labels collided in small cohorts.
     xaxis: {
       showgrid: false,
       tickmode: 'array',
       tickvals: summaries.map((q) => q.period),
-      ticktext: summaries.map((q) => `${q.period}<br><b>Mean $${q.active.mean.toFixed(2)}</b>`),
+      ticktext: summaries.map(
+        (q) =>
+          `${q.period}<br><b>Mean $${q.active.mean.toLocaleString('en-US', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })}</b>`,
+      ),
     },
     violinmode: 'overlay',
-    margin: { l: 58, r: 24, t: 30, b: 52, pad: 4 },
+    margin: { l: 64, r: 24, t: 30, b: 52, pad: 4 },
     showlegend: true,
     annotations,
   };
+
+  const subtitle =
+    segment === 'retail'
+      ? 'Retail order value distributions (wholesale segment separated)'
+      : segment === 'wholesale'
+        ? 'Wholesale segment order values (separated from retail)'
+        : 'Order value distributions with the wholesale segment marked separately';
 
   return {
     traces,
     layout,
     summaryNote,
-    subtitle: excludeTop1Pct
-      ? 'Order value distributions with the top 1% of orders excluded'
-      : 'Order value violin & box distributions with wholesale outliers marked',
+    subtitle,
     hasDistributionOverlay: true,
     hasPromoOverlay: false,
   };
