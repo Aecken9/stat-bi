@@ -103,8 +103,14 @@ export function CampaignsLensBanner({
 
       {mode === 'revenue' && available.adjusted && (
         <p data-testid="campaigns-revenue-note" className="text-ink-secondary">
-          Revenue per session is a raw figure, not adjusted for sample size: a campaign with few
-          sessions can top it by chance. Session counts sit beside each rank.
+          Ranked by small-sample adjusted revenue per session (adjusted conversion × order value
+          pulled toward the channel&apos;s), with its 95% credible interval; hollow dots are raw.
+          {hierarchy?.revenue_min_sessions != null && (
+            <>
+              {' '}
+              Campaigns under {hierarchy.revenue_min_sessions} sessions are not ranked.
+            </>
+          )}
         </p>
       )}
 

@@ -135,8 +135,16 @@ export interface CampaignLensRow {
   adjusted_rank: number | null;
   rank_low: number | null;
   rank_high: number | null;
+  /** Raw revenue per session (USD). */
   revenue_per_session: number | null;
+  /** Small-sample adjusted revenue per session (USD) with its 95% credible interval. */
+  revenue_per_session_adjusted: number | null;
+  revenue_per_session_cred_low: number | null;
+  revenue_per_session_cred_high: number | null;
+  /** Rank by the adjusted figure; null when the campaign has too few sessions to rank. */
   revenue_per_session_rank: number | null;
+  revenue_rank_low: number | null;
+  revenue_rank_high: number | null;
 }
 
 export interface CampaignHierarchyChannel {
@@ -155,6 +163,8 @@ export interface CampaignHierarchy {
   tau_at_zero: boolean;
   tau_ci_pp: [number, number] | null;
   channels: CampaignHierarchyChannel[];
+  /** Campaigns with fewer sessions get no revenue-per-session rank; null when not computed. */
+  revenue_min_sessions: number | null;
 }
 
 export interface CampaignFunnel {
@@ -522,7 +532,12 @@ export function parseCampaignsOverlay(
           rank_low: asFiniteNumber(item.rank_low),
           rank_high: asFiniteNumber(item.rank_high),
           revenue_per_session: asFiniteNumber(item.revenue_per_session),
+          revenue_per_session_adjusted: asFiniteNumber(item.revenue_per_session_adjusted),
+          revenue_per_session_cred_low: asFiniteNumber(item.revenue_per_session_cred_low),
+          revenue_per_session_cred_high: asFiniteNumber(item.revenue_per_session_cred_high),
           revenue_per_session_rank: asFiniteNumber(item.revenue_per_session_rank),
+          revenue_rank_low: asFiniteNumber(item.revenue_rank_low),
+          revenue_rank_high: asFiniteNumber(item.revenue_rank_high),
         });
       }
     }
@@ -601,6 +616,9 @@ function parseCampaignHierarchy(raw: unknown): CampaignHierarchy | null {
     tau_at_zero: raw.tau_at_zero === true,
     tau_ci_pp: asNumberPair(raw.tau_ci_pp),
     channels,
+    revenue_min_sessions: isRecord(raw.revenue_per_session)
+      ? asFiniteNumber(raw.revenue_per_session.min_sessions)
+      : null,
   };
 }
 

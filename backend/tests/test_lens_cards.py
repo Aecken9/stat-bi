@@ -212,7 +212,7 @@ def test_campaigns_keep_the_t3_numbers_and_add_the_adjusted_rate(campaigns):
     assert alumni["shrunk_pct"] == pytest.approx(14.221, abs=1e-3)
     assert alumni["adjusted_pct"] == pytest.approx(14.754, abs=1e-3)  # Referral's typical rate
     assert (alumni["rank_low"], alumni["rank_high"]) == (2, 13)
-    assert alumni["revenue_per_session_rank"] == 1
+    assert alumni["revenue_per_session"] == pytest.approx(491.90 / 18)  # raw: highest of all
     top = min(lens.values(), key=lambda r: r["adjusted_rank"])
     assert next(n for n, r in rows.items() if r["campaign_id"] == top["campaign_id"]) == (
         "Win-Back Series"
@@ -236,11 +236,119 @@ def test_tied_ranks_share_the_better_rank():
     assert b.tied_ranks([]) == []
 
 
-def test_revenue_ranks_share_ties():
-    frame = pd.DataFrame({"revenue": [10.0, 30.0, 30.0, 5.0], "sessions": [1, 2, 2, 1]})
-    per_session, ranks = b.revenue_ranks(frame)
-    assert per_session == [10.0, 15.0, 15.0, 5.0]
-    assert ranks == [3, 1, 1, 4]
+def test_revenue_per_session_does_not_crown_a_small_campaign(campaigns):
+    """D10: the second ranking keeps the small-sample discipline. Alumni Pilot has the highest
+    raw revenue per session (18 sessions) but is not ranked; its interval is shown."""
+    names = {r["campaign_id"]: r for r in campaigns["data"]["rows"]}
+    lens = {names[r["campaign_id"]]["campaign_name"]: r for r in campaigns["lens_overlay"]["rows"]}
+    model = campaigns["lens_overlay"]["hierarchy"]["revenue_per_session"]
+    assert model["min_sessions"] == 30
+    alumni = lens["Alumni Pilot"]
+    assert max(lens.values(), key=lambda r: r["revenue_per_session"]) is alumni
+    unranked = {"revenue_per_session_rank", "revenue_rank_low", "revenue_rank_high"}
+    assert not unranked & alumni.keys()  # absent: too few sessions to rank (pin 5)
+    low, high = alumni["revenue_per_session_cred_low"], alumni["revenue_per_session_cred_high"]
+    assert low < alumni["revenue_per_session_adjusted"] < alumni["revenue_per_session"]
+    assert alumni["revenue_per_session_adjusted"] < high
+    # Referral's adjusted conversion x Referral's AOV ($111.11); seeded draws for the interval.
+    assert alumni["revenue_per_session_adjusted"] == pytest.approx(16.39, abs=0.01)
+    assert (low, high) == pytest.approx((6.19, 28.12), abs=0.01)
+    assert model["aov_tau_usd"] == 0.0
+    assert model["order_sd_usd"] == pytest.approx(298.69, abs=0.01)  # all filtered orders
+    email = lens["Win-Back Series"]
+    assert email["revenue_per_session_adjusted"] == pytest.approx(24.11, abs=0.01)
+    assert (email["revenue_rank_low"], email["revenue_rank_high"]) == (1, 12)
+    first = [n for n, r in lens.items() if r.get("revenue_per_session_rank") == 1]
+    assert sorted(first) == [
+        "Cart Recovery", "VIP Early Access", "Weekly Newsletter", "Win-Back Series"
+    ]  # fmt: skip
+    for name, row in lens.items():
+        assert row["revenue_per_session_cred_low"] <= row["revenue_per_session_adjusted"]
+        assert row["revenue_per_session_adjusted"] <= row["revenue_per_session_cred_high"]
+        if names[row["campaign_id"]]["sessions"] >= 30:
+            assert row["revenue_rank_low"] <= row["revenue_per_session_rank"], name
+            assert row["revenue_per_session_rank"] <= row["revenue_rank_high"] <= 17, name
+        else:
+            assert "revenue_per_session_rank" not in row, name
+
+
+def test_revenue_per_session_rebuilds_the_hierarchy_posterior():
+    """With equal order values the AOV pools to the channel's, so the adjusted figure is the
+    hierarchy's adjusted rate times that AOV: the rebuilt posterior matches the toolkit's."""
+    frame = pd.DataFrame(
+        {
+            "campaign_id": range(1, 7),
+            "channel": ["A", "A", "A", "B", "B", "B"],
+            "sessions": [20, 400, 90, 300, 60, 500],
+            "orders": [9, 50, 12, 20, 9, 60],
+        }
+    )
+    frame["revenue"] = 100.0 * frame["orders"]
+    tree = b.campaign_hierarchy(frame)
+    result = b.revenue_per_session(frame, tree, order_sd=80.0)
+    assert result.aov_tau_usd == 0.0
+    for unit, adjusted in zip(tree.units, result.adjusted, strict=True):
+        assert adjusted == pytest.approx(unit.adjusted_pct, rel=1e-9)  # x $100 / 100
+    assert result.rank[0] is None  # 20 sessions: too few to rank
+    assert None not in result.rank[1:]
+    assert b.revenue_per_session(frame, tree, order_sd=80.0) == result  # seeded
+
+
+def test_revenue_per_session_keeps_a_large_campaigns_order_value():
+    """A real AOV spread (t > 0) shrinks a small campaign's AOV much more than a large one's.
+    t (DerSimonian-Laird) and the random-effects channel mean are recomputed here by hand."""
+    orders = np.array([200, 200, 200, 200, 6, 200], dtype=float)
+    aov = np.array([50.0, 150.0, 90.0, 110.0, 400.0, 100.0])
+    frame = pd.DataFrame(
+        {
+            "campaign_id": range(1, 7),
+            "channel": ["A"] * 6,
+            "sessions": [1000, 1000, 1000, 1000, 60, 1000],
+            "orders": orders.astype(int),
+            "revenue": orders * aov,
+        }
+    )
+    tree = b.campaign_hierarchy(frame)
+    result = b.revenue_per_session(frame, tree, order_sd=60.0)
+    v = 60.0**2 / orders
+    w = 1 / v
+    fixed = np.sum(w * aov) / w.sum()
+    q = np.sum(w * (aov - fixed) ** 2)
+    t2 = max(0.0, (q - 5) / (w.sum() - np.sum(w**2) / w.sum()))
+    assert result.aov_tau_usd == pytest.approx(np.sqrt(t2), rel=1e-9)
+    assert result.aov_tau_usd == pytest.approx(43.95, abs=0.01)
+    mean = np.sum(aov / (t2 + v)) / np.sum(1 / (t2 + v))
+    weight = t2 / (t2 + v)
+    rate = np.array([u.adjusted_pct / 100 for u in tree.units])
+    assert np.array(result.adjusted) / rate == pytest.approx(mean + weight * (aov - mean))
+    assert result.adjusted[4] / rate[4] < 400 - 50  # 6 orders: pulled toward the channel
+    with pytest.raises(InsufficientDataError):
+        b.revenue_per_session(frame, tree, order_sd=0.0)
+
+
+def test_revenue_per_session_without_orders_is_not_certain():
+    """A campaign without orders takes its channel's AOV; a channel without orders takes the
+    overall AOV with the spread of one order, never a zero-width interval."""
+    frame = pd.DataFrame(
+        {
+            "campaign_id": range(1, 8),
+            "channel": ["A", "A", "A", "B", "B", "B", "C"],
+            "sessions": [200, 300, 250, 40, 50, 45, 100],
+            "orders": [20, 0, 30, 0, 0, 0, 10],
+            "revenue": [2000.0, 0.0, 3000.0, 0.0, 0.0, 0.0, 2000.0],
+        }
+    )
+    tree = b.campaign_hierarchy(frame)
+    result = b.revenue_per_session(frame, tree, order_sd=50.0)
+    rate = [u.adjusted_pct / 100 for u in tree.units]
+    assert result.adjusted[1] / rate[1] == pytest.approx(100.0)  # channel A's AOV
+    for i in (3, 4, 5):  # channel B: the overall AOV, with a wide interval
+        assert result.adjusted[i] / rate[i] == pytest.approx(7000 / 60)
+        assert result.cred_high[i] - result.cred_low[i] > 1.0
+        assert result.cred_low[i] < result.adjusted[i] < result.cred_high[i]
+    none = frame.assign(orders=0, revenue=0.0)
+    with pytest.raises(InsufficientDataError):
+        b.revenue_per_session(none, b.campaign_hierarchy(none), order_sd=50.0)
 
 
 def test_the_hierarchy_needs_three_campaigns():

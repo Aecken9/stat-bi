@@ -1556,40 +1556,100 @@ function buildRevenueChart(
   merged: MergedCampaign[],
   showAll: boolean,
 ): { traces: Data[]; layout: Partial<Layout> } {
-  const ranked = merged
-    .filter((m) => m.lens?.revenue_per_session != null)
-    .sort((a, b) => b.lens!.revenue_per_session! - a.lens!.revenue_per_session!);
-  const visible = showAll ? ranked : ranked.slice(0, 10);
-  // Raw, not adjusted for sample size: the session count sits beside every rank.
-  const labels = visible.map(
-    ({ row, lens }) =>
-      `${row.campaign_name} (#${lens!.revenue_per_session_rank ?? '?'}, ${row.sessions.toLocaleString()} sessions)`,
-  );
+  // Ranked by the small-sample adjusted figure; campaigns too small to rank sink to the end,
+  // greyed, so the default view can never put a handful of sessions on top.
+  const withRevenue = merged.filter((m) => m.lens?.revenue_per_session != null);
+  const isRanked = (m: MergedCampaign) => m.lens?.revenue_per_session_rank != null;
+  const adjustedOf = (m: MergedCampaign) =>
+    m.lens?.revenue_per_session_adjusted ?? m.lens?.revenue_per_session ?? 0;
+  const ordered = [...withRevenue].sort((a, b) => {
+    if (isRanked(a) !== isRanked(b)) return isRanked(a) ? -1 : 1;
+    if (isRanked(a)) return a.lens!.revenue_per_session_rank! - b.lens!.revenue_per_session_rank!;
+    return adjustedOf(b) - adjustedOf(a);
+  });
+  const visible = showAll ? ordered : ordered.slice(0, 10);
+  const labels = visible.map((m) => {
+    const lens = m.lens!;
+    if (!isRanked(m)) return `${m.row.campaign_name} (too few sessions to rank)`;
+    return lens.revenue_rank_low != null && lens.revenue_rank_high != null
+      ? `${m.row.campaign_name} (${formatRankInterval(lens.revenue_rank_low, lens.revenue_rank_high)})`
+      : `${m.row.campaign_name} (#${lens.revenue_per_session_rank})`;
+  });
+  const usd = (v: number | null | undefined) => (v == null ? 'n/a' : `$${v.toFixed(2)}`);
+  const customdata = visible.map(({ row, lens }) => [
+    row.channel,
+    row.sessions.toLocaleString(),
+    usd(lens!.revenue_per_session),
+    `${usd(lens!.revenue_per_session_cred_low)}–${usd(lens!.revenue_per_session_cred_high)}`,
+    lens!.revenue_per_session_rank == null
+      ? 'too few sessions to rank'
+      : 'ranked by the adjusted figure',
+  ]);
+  const hasInterval = (m: MergedCampaign) =>
+    m.lens?.revenue_per_session_adjusted != null &&
+    m.lens.revenue_per_session_cred_low != null &&
+    m.lens.revenue_per_session_cred_high != null;
+  const spread = (m: MergedCampaign, side: 'high' | 'low') => {
+    if (!hasInterval(m)) return 0;
+    const lens = m.lens!;
+    return side === 'high'
+      ? Math.max(0, lens.revenue_per_session_cred_high! - lens.revenue_per_session_adjusted!)
+      : Math.max(0, lens.revenue_per_session_adjusted! - lens.revenue_per_session_cred_low!);
+  };
+
   const traces: Data[] = [
     {
-      type: 'bar',
-      orientation: 'h',
-      name: 'Revenue per session',
+      type: 'scatter',
+      mode: 'markers',
+      name: 'Raw revenue per session',
       y: labels,
       x: visible.map(({ lens }) => lens!.revenue_per_session!),
-      customdata: visible.map(({ row, lens }) => [
-        row.channel,
-        row.sessions.toLocaleString(),
-        formatOptionalUsd(row.revenue),
-        lens?.adjusted_rank != null && lens.rank_low != null && lens.rank_high != null
-          ? `${formatRankInterval(lens.rank_low, lens.rank_high)} by adjusted conversion`
-          : 'n/a',
-      ]),
-      marker: { color: hexToRgba(theme.colors.raw, 0.55), line: { color: theme.colors.raw, width: 1 } },
+      customdata,
+      marker: {
+        symbol: 'circle-open',
+        size: 8,
+        color: theme.colors.raw,
+        line: { width: 1.6, color: theme.colors.raw },
+      },
       hovertemplate:
-        '<b>%{y}</b> (%{customdata[0]})<br>$%{x:.2f} per session (%{customdata[2]} on %{customdata[1]} sessions; raw, not adjusted for sample size)<br>%{customdata[3]}<extra></extra>',
+        '<b>%{y}</b> (%{customdata[0]})<br>Raw %{customdata[2]} per session on %{customdata[1]} sessions<extra></extra>',
+    },
+    {
+      type: 'scatter',
+      mode: 'markers',
+      name: 'Small-sample adjusted (95% credible interval)',
+      y: labels,
+      x: visible.map((m) => (hasInterval(m) ? m.lens!.revenue_per_session_adjusted : null)),
+      customdata,
+      marker: {
+        symbol: 'diamond',
+        size: 9,
+        color: visible.map((m) => (isRanked(m) ? theme.colors.adjusted : theme.colors.neutral)),
+      },
+      error_x: {
+        type: 'data',
+        symmetric: false,
+        array: visible.map((m) => spread(m, 'high')),
+        arrayminus: visible.map((m) => spread(m, 'low')),
+        color: theme.colors.adjusted,
+        thickness: 1.5,
+        width: 3,
+      },
+      hovertemplate:
+        '<b>%{y}</b> (%{customdata[0]})<br>Small-sample adjusted $%{x:.2f} per session (95% credible interval %{customdata[3]})<br>%{customdata[4]}<extra></extra>',
     },
   ];
   const layout: Partial<Layout> = {
-    xaxis: { title: { text: 'Revenue per session (USD)' }, tickprefix: '$', showgrid: true, griddash: 'dot' },
+    xaxis: {
+      title: { text: 'Revenue per session (USD)' },
+      tickprefix: '$',
+      rangemode: 'tozero',
+      showgrid: true,
+      griddash: 'dot',
+    },
     yaxis: { autorange: 'reversed', showgrid: false, automargin: true },
     margin: { l: 236, r: 18, t: 30, b: 38, pad: 4 },
-    showlegend: false,
+    showlegend: true,
   };
   return { traces, layout };
 }

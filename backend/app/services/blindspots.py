@@ -20,8 +20,9 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from scipy import special
 
-from app.services import InsufficientDataError, finite_values
+from app.services import SEED, InsufficientDataError, finite_values
 from app.services.distributions import describe
 from app.services.hypothesis import compare_two_groups, wilson_ci
 from app.services.inference import (
@@ -323,12 +324,152 @@ def campaign_hierarchy(campaigns: pd.DataFrame) -> HierarchicalShrinkage:
     )
 
 
-def revenue_ranks(campaigns: pd.DataFrame) -> tuple[list[float], list[int]]:
-    """Revenue per session (USD) of each campaign in a `get_campaigns` frame and its rank, 1
-    for the highest; ties share the better rank."""
-    per_session = (campaigns["revenue"] / campaigns["sessions"]).to_numpy(dtype=float)
-    ranks = pd.Series(-per_session).rank(method="min").astype(int).tolist()
-    return per_session.tolist(), ranks
+REVENUE_DRAWS = 4000
+REVENUE_TIE_USD = 0.005  # adjusted revenue per session closer than half a cent shares a rank
+
+
+@dataclass(frozen=True)
+class RevenuePerSession:
+    """Revenue per session (USD) of each campaign, raw and small-sample adjusted (D10).
+
+    adjusted = adjusted conversion (the within-channel hierarchy) x AOV shrunk toward the
+    channel's AOV. `cred_*` is its credible interval and `rank*` its rank among the campaigns
+    with at least `min_sessions` sessions (None below that: too few sessions to rank).
+    """
+
+    raw: list[float]
+    adjusted: list[float]
+    cred_low: list[float]
+    cred_high: list[float]
+    rank: list[int | None]
+    rank_low: list[int | None]
+    rank_high: list[int | None]
+    aov_tau_usd: float
+    order_sd_usd: float
+    min_sessions: int
+    draws: int
+    method: str = (
+        "Adjusted conversion (campaigns within channels) x order value shrunk toward the "
+        "channel's (normal model, method of moments); interval and ranks from joint posterior draws"
+    )
+
+
+def revenue_per_session(
+    campaigns: pd.DataFrame,
+    tree: HierarchicalShrinkage,
+    order_sd: float,
+    *,
+    min_sessions: int = MIN_N,
+    n_draws: int = REVENUE_DRAWS,
+    seed: int = SEED,
+) -> RevenuePerSession:
+    """Small-sample adjusted revenue per session for a `get_campaigns` frame (rows in the order
+    of `tree.units`, as `campaign_hierarchy` returns them).
+
+    Conversion: the joint posterior of `tree` (logit scale; rebuilt from its tau and omega the
+    way `hierarchical_shrinkage` builds it). Order value: each campaign's mean order value
+    a_i ~ N(m_c + B_i (a_i - m_c), B_i s^2 / k_i) with B_i = t^2 / (t^2 + s^2 / k_i), where
+    s is `order_sd`, the SD of one order's value, and t^2 the between-campaign variance of AOV
+    within channels (DerSimonian-Laird around the order-weighted channel AOVs). The channel
+    mean m_c is the random-effects mean (weights 1 / (t^2 + s^2 / k_j)) with variance
+    1 / sum of those weights, shared by the channel's campaigns through (1 - B_i) m_c. A
+    channel without orders falls back to the overall AOV with the spread of one order.
+
+    The dashboard passes the SD over all filtered orders (it has no per-campaign order values):
+    on NovaCart $299 against about $120 within campaigns, so the order-value part of the
+    intervals is about 2.5 times too wide there. Point estimates and ranks do not move while
+    t = 0. Empirical Bayes: t and the conversion variances are plugged in.
+    """
+    if not np.isfinite(order_sd) or order_sd <= 0:
+        raise InsufficientDataError("revenue per session needs the spread of order values")
+    alpha = 1 - CI_LEVEL
+    sessions = campaigns["sessions"].to_numpy(dtype=float)
+    orders = campaigns["orders"].to_numpy(dtype=float)
+    revenue = campaigns["revenue"].to_numpy(dtype=float)
+    groups = np.asarray([str(c) for c in campaigns["channel"]])
+    names, member = np.unique(groups, return_inverse=True)
+    m, g = sessions.size, names.size
+
+    # Order value, shrunk toward the channel's AOV.
+    has = orders > 0
+    if not has.any():
+        raise InsufficientDataError("revenue per session needs at least one order")
+    channel_orders = np.bincount(member, weights=orders, minlength=g)
+    channel_revenue = np.bincount(member, weights=revenue, minlength=g)
+    overall_aov = float(revenue.sum() / orders.sum())
+    fixed_aov = np.divide(
+        channel_revenue, channel_orders, out=np.full(g, overall_aov), where=channel_orders > 0
+    )
+    aov = np.divide(revenue, orders, out=fixed_aov[member].copy(), where=has)
+    s2 = np.divide(order_sd**2, orders, out=np.full(m, np.inf), where=has)
+    w = np.where(has, 1 / s2, 0.0)
+    q = float(np.sum(w * (aov - fixed_aov[member]) ** 2))
+    w_c = np.bincount(member, weights=w, minlength=g)
+    w2_c = np.bincount(member, weights=w**2, minlength=g)
+    denominator = float(np.sum(np.divide(w2_c, w_c, out=np.zeros(g), where=w_c > 0)))
+    denominator = float(w.sum()) - denominator
+    df = int(has.sum()) - int(np.count_nonzero(w_c))
+    t2 = max(0.0, (q - df) / denominator) if denominator > 0 else 0.0
+    weight = np.where(has, t2 / (t2 + np.where(has, s2, 1.0)), 0.0)
+    own_sd = np.sqrt(weight * np.where(has, s2, 0.0))
+    # Random-effects channel mean (equal to the order-weighted AOV when t = 0) and its SD.
+    w_re = np.where(has, 1 / (t2 + s2), 0.0)
+    w_re_c = np.bincount(member, weights=w_re, minlength=g)
+    channel_aov = np.divide(
+        np.bincount(member, weights=w_re * aov, minlength=g),
+        w_re_c,
+        out=np.full(g, overall_aov),
+        where=w_re_c > 0,
+    )
+    mean_sd = np.divide(1.0, np.sqrt(w_re_c), out=np.full(g, float(order_sd)), where=w_re_c > 0)
+
+    # Conversion: the hierarchy's joint posterior on the logit scale.
+    k = orders
+    y = special.logit((k + 0.5) / (sessions + 1))
+    v = 1 / (k + 0.5) + 1 / (sessions - k + 0.5)
+    design = np.column_stack([np.ones(m), (member[:, None] == np.arange(g)), np.eye(m)])
+    prior = np.r_[0.0, np.full(g, 1 / tree.omega**2), np.full(m, 1 / tree.tau**2)]
+    cov_beta = np.linalg.inv(design.T @ (design / v[:, None]) + np.diag(prior))
+    theta = design @ cov_beta @ (design.T @ (y / v))
+    chol = np.linalg.cholesky(design @ cov_beta @ design.T + 1e-12 * np.eye(m))
+
+    rng = np.random.default_rng(seed)
+    rate = special.expit(theta + rng.standard_normal((n_draws, m)) @ chol.T)
+    channel_mean = channel_aov + mean_sd * rng.standard_normal((n_draws, g))
+    order_value = (
+        channel_mean[:, member]
+        + weight * (aov - channel_aov[member])
+        + own_sd * rng.standard_normal((n_draws, m))
+    )
+    draws = rate * order_value
+    adjusted = special.expit(theta) * (channel_aov[member] + weight * (aov - channel_aov[member]))
+    low, high = np.quantile(draws, [alpha / 2, 1 - alpha / 2], axis=0)
+
+    rankable = sessions >= min_sessions
+    rank: list[int | None] = [None] * m
+    rank_low: list[int | None] = [None] * m
+    rank_high: list[int | None] = [None] * m
+    index = np.flatnonzero(rankable)
+    if index.size:
+        point = tied_ranks(adjusted[index].tolist(), tolerance=REVENUE_TIE_USD)
+        ranks = (-draws[:, index]).argsort(axis=1).argsort(axis=1) + 1
+        lows = np.quantile(ranks, alpha / 2, axis=0, method="lower")
+        highs = np.quantile(ranks, 1 - alpha / 2, axis=0, method="higher")
+        for j, i in enumerate(index):
+            rank[i], rank_low[i], rank_high[i] = point[j], int(lows[j]), int(highs[j])
+    return RevenuePerSession(
+        raw=(revenue / sessions).tolist(),
+        adjusted=adjusted.tolist(),
+        cred_low=low.tolist(),
+        cred_high=high.tolist(),
+        rank=rank,
+        rank_low=rank_low,
+        rank_high=rank_high,
+        aov_tau_usd=math.sqrt(t2),
+        order_sd_usd=float(order_sd),
+        min_sessions=min_sessions,
+        draws=n_draws,
+    )
 
 
 def mean_excluding_top(values: np.ndarray, share: float = WHALE_TOP_SHARE) -> float:

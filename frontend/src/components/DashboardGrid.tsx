@@ -1100,7 +1100,10 @@ export function DashboardGrid({
                   <Term id="funnel_plot">95% &amp; 99.8% control limits</Term>
                 </>
               ) : effectiveCampaignMode === 'revenue' ? (
-                'Revenue per session, highest first'
+                <>
+                  Sorted by <Term id="eb_shrinkage">small-sample adjusted</Term> revenue per
+                  session (95% credible interval) with rank ranges; hollow dots are raw
+                </>
               ) : campaignsPlot.hasAdjusted ? (
                 <>
                   Sorted by <Term id="eb_shrinkage">small-sample adjusted rate</Term>{' '}

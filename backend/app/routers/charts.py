@@ -24,6 +24,7 @@ from app.services import InsufficientDataError, bi_queries
 from app.services.blindspots import (
     ChannelQuarter,
     Period,
+    RevenuePerSession,
     campaign_hierarchy,
     campaign_shrinkage,
     channel_changes,
@@ -34,7 +35,7 @@ from app.services.blindspots import (
     period_name,
     promo_models,
     range_name,
-    revenue_ranks,
+    revenue_per_session,
     tied_ranks,
 )
 from app.services.distributions import describe
@@ -250,11 +251,13 @@ def campaigns(
         ],
         "funnel": funnel_limits(result.funnel),
     }
-    _add_hierarchy(overlay, frame)
+    _add_hierarchy(overlay, frame, queries, filters)
     return data, overlay, _present(card)
 
 
-def _add_hierarchy(overlay: dict[str, Any], frame: pd.DataFrame) -> None:
+def _add_hierarchy(
+    overlay: dict[str, Any], frame: pd.DataFrame, queries: Queries, filters: Filters
+) -> None:
     """Pin 10's within-channel adjusted rates, credible and rank intervals and revenue per
     session, merged into the overlay rows (same order as the frame). Left out, with the global
     shrinkage kept, when there are too few campaigns for the hierarchy."""
@@ -262,7 +265,8 @@ def _add_hierarchy(overlay: dict[str, Any], frame: pd.DataFrame) -> None:
         tree = campaign_hierarchy(frame)
     except InsufficientDataError:
         return
-    per_session, revenue_rank = revenue_ranks(frame)
+    revenue = _revenue_per_session(frame, tree, queries, filters)
+    raw = (frame["revenue"] / frame["sessions"]).tolist()
     tau_ci = (tree.tau_ci_low_pp, tree.tau_ci_high_pp)
     # A fit at the optimizer's lower bound is a variance of zero, not a tiny positive one.
     tau_at_zero = tree.tau < TAU_FLOOR
@@ -291,8 +295,16 @@ def _add_hierarchy(overlay: dict[str, Any], frame: pd.DataFrame) -> None:
         ],
         "draws": tree.n_draws,
     }
-    for row, unit, usd, rank, adjusted_rank in zip(
-        overlay["rows"], tree.units, per_session, revenue_rank, adjusted_ranks, strict=True
+    if revenue is not None:
+        overlay["hierarchy"]["revenue_per_session"] = {
+            "method": revenue.method,
+            "aov_tau_usd": revenue.aov_tau_usd,
+            "order_sd_usd": revenue.order_sd_usd,
+            "min_sessions": revenue.min_sessions,
+            "draws": revenue.draws,
+        }
+    for i, (row, unit, usd, adjusted_rank) in enumerate(
+        zip(overlay["rows"], tree.units, raw, adjusted_ranks, strict=True)
     ):
         row |= {
             "adjusted_pct": unit.adjusted_pct,
@@ -301,9 +313,34 @@ def _add_hierarchy(overlay: dict[str, Any], frame: pd.DataFrame) -> None:
             "adjusted_rank": adjusted_rank,  # equal adjusted rates share the better rank
             "rank_low": unit.rank_low,
             "rank_high": unit.rank_high,
-            "revenue_per_session": usd,
-            "revenue_per_session_rank": rank,
+            "revenue_per_session": usd,  # raw (pin 10)
         }
+        if revenue is not None:
+            row |= {
+                "revenue_per_session_adjusted": revenue.adjusted[i],
+                "revenue_per_session_cred_low": revenue.cred_low[i],
+                "revenue_per_session_cred_high": revenue.cred_high[i],
+            }
+            if revenue.rank[i] is not None:  # absent: too few sessions to rank (pin 5)
+                row |= {
+                    "revenue_per_session_rank": revenue.rank[i],
+                    "revenue_rank_low": revenue.rank_low[i],
+                    "revenue_rank_high": revenue.rank_high[i],
+                }
+
+
+def _revenue_per_session(
+    frame: pd.DataFrame, tree: Any, queries: Queries, filters: Filters
+) -> RevenuePerSession | None:
+    """Small-sample adjusted revenue per session; None without two orders to measure the
+    spread of order values."""
+    values = queries.run(bi_queries.get_order_values, filters, periods=None)["gross_revenue"]
+    if values.count() < 2:
+        return None
+    try:
+        return revenue_per_session(frame, tree, float(values.std(ddof=1)))
+    except InsufficientDataError:
+        return None
 
 
 def funnel_limits(funnel: Any) -> dict[str, Any]:
