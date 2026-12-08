@@ -178,6 +178,8 @@ const PRESET_PARAM_LABELS: Record<string, string> = {
   controls: 'Controls',
   family: 'Model',
   trim_pct: 'Trim',
+  segment: 'Segment',
+  qq: 'Q-Q scale',
   freq: 'Frequency',
   horizon: 'Forecast horizon',
 };
@@ -185,6 +187,8 @@ const PRESET_PARAM_LABELS: Record<string, string> = {
 const PRESET_VALUE_LABELS: Record<string, Record<string, string>> = {
   family: { ols: 'linear (OLS)', logit: 'logistic' },
   freq: { D: 'daily', W: 'weekly', M: 'monthly' },
+  segment: { all: 'All orders', retail: 'Retail', wholesale: 'Wholesale' },
+  qq: { lognormal: 'Log-normal', normal: 'Normal' },
 };
 
 /** A preset's parameters in words; an upload's column names stay as they are. */

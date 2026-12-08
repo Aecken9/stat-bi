@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Data, Layout, Shape } from 'plotly.js';
 import { post } from '../../api/client';
-import { theme } from '../../theme';
-import { ConceptButton, Term } from '../explain';
+import { hexToRgba } from '../../charts/layout';
+import { semanticColors, theme } from '../../theme';
+import { ConceptButton, EvidenceBadge, Term } from '../explain';
 import { ChartFrame } from './ChartFrame';
 import {
   formatInt,
   formatMetricValue,
-  formatNum,
+  formatSigFigs,
   isAbortError,
   isFiniteNumber,
   toModuleError,
@@ -22,6 +23,7 @@ import {
   type KdePayload,
   type ModuleErrorState,
   type QqPayload,
+  type Segment,
   type SqlTraceEntry,
   type StatLabOptionsResponse,
   type StatLabPreset,
@@ -43,7 +45,22 @@ export interface DistributionModuleProps {
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
 }
 
-const SLIDER_DEBOUNCE_MS = 250;
+type QqKind = 'normal' | 'lognormal';
+
+const SEGMENT_OPTIONS: readonly { value: Segment; label: string }[] = [
+  { value: 'all', label: 'All' },
+  { value: 'retail', label: 'Retail' },
+  { value: 'wholesale', label: 'Wholesale' },
+];
+
+const QQ_OPTIONS: readonly { value: QqKind; label: string }[] = [
+  { value: 'lognormal', label: 'Log-normal' },
+  { value: 'normal', label: 'Normal' },
+];
+
+function defaultQqForMetric(dataset: string, metricName: string): QqKind {
+  return metricUnit(dataset, metricName) === 'usd' ? 'lognormal' : 'normal';
+}
 
 function quantileLinear(sorted: number[], p: number): number {
   if (sorted.length === 0) return 0;
@@ -54,6 +71,18 @@ function quantileLinear(sorted: number[], p: number): number {
   return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
 }
 
+function fenceMethodLabel(method: DistributionResponse['fence_method']): string {
+  switch (method) {
+    case 'medcouple':
+      return 'Medcouple-adjusted fence';
+    case 'log_iqr':
+      return 'Log-IQR fence';
+    case 'iqr':
+    default:
+      return 'Classic 1.5×IQR fence';
+  }
+}
+
 export function DistributionModule({
   filters,
   options,
@@ -61,27 +90,22 @@ export function DistributionModule({
   onInspectSql,
 }: DistributionModuleProps) {
   const dataset = options.dataset;
+  const novaCart = isNovaCart(dataset);
   const metricOptions = options.distribution.metrics;
-  const [metric, setMetric] = useState<string>(() =>
-    pickDefault(dataset, metricOptions, 'gross_revenue'),
+  const initialMetric = pickDefault(dataset, metricOptions, 'gross_revenue');
+
+  const [metric, setMetric] = useState<string>(initialMetric);
+  const [segment, setSegment] = useState<Segment>('all');
+  const [qqScale, setQqScale] = useState<QqKind>(() =>
+    defaultQqForMetric(dataset, initialMetric),
   );
-  const [trimPct, setTrimPct] = useState<number>(5);
 
   const [response, setResponse] = useState<DistributionResponse | null>(null);
-  const [runMetric, setRunMetric] = useState<string>(metric);
-  const [runTrimPct, setRunTrimPct] = useState<number>(5);
+  const [runMetric, setRunMetric] = useState<string>(initialMetric);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<ModuleErrorState | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
-  const debounceRef = useRef<number | null>(null);
-
-  const cancelDebounce = useCallback(() => {
-    if (debounceRef.current !== null) {
-      window.clearTimeout(debounceRef.current);
-      debounceRef.current = null;
-    }
-  }, []);
 
   const executeRun = useCallback((payload: DistributionRequest) => {
     abortRef.current?.abort();
@@ -100,7 +124,8 @@ export function DistributionModule({
         if (controller.signal.aborted) return;
         setResponse(res);
         setRunMetric(payload.metric);
-        setRunTrimPct(payload.trim_pct);
+        if (res.segment) setSegment(res.segment);
+        if (res.qq_kind) setQqScale(res.qq_kind);
         setLoading(false);
       })
       .catch((err: unknown) => {
@@ -115,19 +140,27 @@ export function DistributionModule({
 
   useEffect(() => {
     return () => {
-      cancelDebounce();
       abortRef.current?.abort();
     };
-  }, [cancelDebounce]);
+  }, []);
 
   // Mirror a preset in the form and run it as sent (StrictMode-safe).
   useEffect(() => {
     if (!preset) return;
-    cancelDebounce();
 
     const p = preset.params;
+    const nextMetric = typeof p.metric === 'string' ? p.metric : initialMetric;
     if (typeof p.metric === 'string') setMetric(p.metric);
-    if (typeof p.trim_pct === 'number') setTrimPct(p.trim_pct);
+    if (p.segment === 'all' || p.segment === 'retail' || p.segment === 'wholesale') {
+      setSegment(p.segment);
+    } else {
+      setSegment('all');
+    }
+    if (p.qq === 'normal' || p.qq === 'lognormal') {
+      setQqScale(p.qq);
+    } else {
+      setQqScale(defaultQqForMetric(dataset, nextMetric));
+    }
 
     const controller = executeRun(presetRequest<DistributionRequest>(preset));
     return () => {
@@ -137,22 +170,43 @@ export function DistributionModule({
         setLoading(false);
       }
     };
-  }, [preset, cancelDebounce, executeRun]);
+  }, [preset, dataset, initialMetric, executeRun]);
 
   const hasValidVocabulary = metricOptions.length > 0;
 
-  const handleTrimSliderChange = (nextTrim: number) => {
-    setTrimPct(nextTrim);
-    if (!hasValidVocabulary) return;
-    cancelDebounce();
-    debounceRef.current = window.setTimeout(() => {
-      debounceRef.current = null;
-      executeRun({
-        filters,
-        metric,
-        trim_pct: nextTrim,
-      });
-    }, SLIDER_DEBOUNCE_MS);
+  const buildRequest = useCallback(
+    (
+      nextMetric: string,
+      nextSegment: Segment,
+      nextQq: QqKind,
+    ): DistributionRequest => ({
+      filters,
+      metric: nextMetric,
+      trim_pct: 5,
+      ...(novaCart ? { segment: nextSegment } : {}),
+      qq: nextQq,
+    }),
+    [filters, novaCart],
+  );
+
+  const handleMetricChange = (nextMetric: string) => {
+    const nextQq = defaultQqForMetric(dataset, nextMetric);
+    setMetric(nextMetric);
+    setQqScale(nextQq);
+  };
+
+  const handleSegmentChange = (nextSegment: Segment) => {
+    setSegment(nextSegment);
+    if (response && hasValidVocabulary) {
+      executeRun(buildRequest(metric, nextSegment, qqScale));
+    }
+  };
+
+  const handleQqChange = (nextQq: QqKind) => {
+    setQqScale(nextQq);
+    if (response && hasValidVocabulary) {
+      executeRun(buildRequest(metric, segment, nextQq));
+    }
   };
 
   const handleSubmit = () => {
@@ -163,21 +217,47 @@ export function DistributionModule({
       });
       return;
     }
-    cancelDebounce();
-    executeRun({
-      filters,
-      metric,
-      trim_pct: trimPct,
-    });
+    executeRun(buildRequest(metric, segment, qqScale));
   };
 
   const unit = metricUnit(dataset, runMetric);
   const unitLabel = unitText(unit);
   const unitSuffix = unitLabel ? ` (${unitLabel})` : '';
+  const isMoneyMetric = unit === 'usd';
+  const rowNoun = novaCart && isMoneyMetric ? 'orders' : 'observations';
+  const totalNoun =
+    runMetric === 'gross_revenue'
+      ? 'revenue'
+      : runMetric === 'net_margin'
+        ? 'net margin'
+        : 'total';
 
   const histPayload = response?.histogram as HistogramPayload | undefined;
   const kdePayload = response?.kde as KdePayload | undefined;
   const qqPayload = response?.qq as QqPayload | undefined;
+
+  const detailStats = response?.interpretation.details.statistics ?? {};
+  const tailDominated = detailStats.tail_dominated === 1;
+  const nIqrOutliers = isFiniteNumber(detailStats.n_iqr_outliers)
+    ? detailStats.n_iqr_outliers
+    : null;
+  const nMedcoupleOutliers = isFiniteNumber(detailStats.n_medcouple_outliers)
+    ? detailStats.n_medcouple_outliers
+    : null;
+  const nLogIqrOutliers = isFiniteNumber(detailStats.n_log_iqr_outliers)
+    ? detailStats.n_log_iqr_outliers
+    : null;
+  const top01Rows = isFiniteNumber(detailStats.top_0_1_pct_rows)
+    ? detailStats.top_0_1_pct_rows
+    : response
+      ? Math.max(1, Math.ceil(0.001 * response.summary.n))
+      : null;
+  const top1Rows = isFiniteNumber(detailStats.top_1_pct_rows)
+    ? detailStats.top_1_pct_rows
+    : response
+      ? Math.max(1, Math.ceil(0.01 * response.summary.n))
+      : null;
+  const gini = isFiniteNumber(detailStats.gini) ? detailStats.gini : null;
 
   const histKdePlot = useMemo(() => {
     if (
@@ -196,13 +276,18 @@ export function DistributionModule({
 
     const widths: number[] = [];
     for (let i = 0; i < countLen; i += 1) {
-      widths.push(Math.max(histPayload.bin_edges[i + 1] - histPayload.bin_edges[i], 1e-6));
+      widths.push(
+        Math.max(histPayload.bin_edges[i + 1] - histPayload.bin_edges[i], 1e-6),
+      );
     }
 
-    const regularWidths = widths.slice(0, Math.max(1, countLen - 1)).sort((a, b) => a - b);
-    const typicalWidth = regularWidths[Math.floor(regularWidths.length / 2)] || widths[0];
-    // Per API.md, the last histogram bin is always the > p99 overflow bin.
-    const hasOverflow = countLen >= 2;
+    const regularWidths = widths
+      .slice(0, Math.max(1, countLen - 1))
+      .sort((a, b) => a - b);
+    const typicalWidth =
+      regularWidths[Math.floor(regularWidths.length / 2)] || widths[0];
+    // Overflow bin exists only when the last edge jumps noticeably past regular bin widths.
+    const hasOverflow = countLen >= 2 && widths[countLen - 1] > typicalWidth * 1.5;
 
     const mainEnd = hasOverflow ? countLen - 1 : countLen;
     const mainCenters: number[] = [];
@@ -225,7 +310,7 @@ export function DistributionModule({
     const traces: Data[] = [
       {
         type: 'bar',
-        name: 'Histogram (≤ p99)',
+        name: hasOverflow ? 'Histogram (≤ p99)' : 'Histogram',
         x: mainCenters,
         y: mainCounts,
         width: mainWidths,
@@ -253,7 +338,9 @@ export function DistributionModule({
           color: theme.colors.warningSubtle,
           line: { color: theme.colors.warning, width: 1.5 },
         },
-        customdata: [[formatMetricValue(ovStart, unit), formatMetricValue(ovEnd, unit)]],
+        customdata: [
+          [formatMetricValue(ovStart, unit), formatMetricValue(ovEnd, unit)],
+        ],
         hovertemplate:
           '<b>Overflow tail (&gt; p99)</b><br>Range: %{customdata[0]} – %{customdata[1]}<br>Count: %{y:,}<extra></extra>',
       });
@@ -284,21 +371,16 @@ export function DistributionModule({
     const refLines: {
       value: number;
       color: string;
-      dash: 'solid' | 'dash' | 'dot';
+      dash: 'solid' | 'dash';
     }[] = [
       {
         value: response.summary.median,
-        color: theme.colors.signal,
+        color: semanticColors.adjusted.fg,
         dash: 'solid',
       },
       {
-        value: response.summary.trimmed_mean,
-        color: theme.colors.accent,
-        dash: 'dot',
-      },
-      {
         value: response.summary.mean,
-        color: theme.colors.critical,
+        color: semanticColors.down.fg,
         dash: 'dash',
       },
     ];
@@ -313,14 +395,14 @@ export function DistributionModule({
           y0: 0,
           y1: 1,
           yref: 'paper',
-          line: { color: ref.color, width: 1.75, dash: ref.dash },
+          line: { color: ref.color, width: 1.85, dash: ref.dash },
         });
       }
     }
 
     const layout: Partial<Layout> = {
       barmode: 'overlay',
-      showlegend: false, // the key above the plot names every trace
+      showlegend: false,
       margin: { l: 50, r: 54, t: 10, b: 44 },
       xaxis: {
         title: {
@@ -344,7 +426,19 @@ export function DistributionModule({
       ? formatMetricValue(histPayload.bin_edges[countLen - 1], unit)
       : null;
     return { data: traces, layout, hasOverflow, overflowFrom };
-  }, [response, histPayload, kdePayload, dataset, runMetric, unit, unitLabel, unitSuffix]);
+  }, [
+    response,
+    histPayload,
+    kdePayload,
+    dataset,
+    runMetric,
+    unit,
+    unitLabel,
+    unitSuffix,
+  ]);
+
+  const activeQqKind: QqKind = response?.qq_kind ?? qqScale;
+  const clippedPoints = response?.clipped_points ?? [];
 
   const qqPlot = useMemo(() => {
     if (
@@ -360,7 +454,6 @@ export function DistributionModule({
     const theo = qqPayload.theoretical.slice(0, len);
     const samp = qqPayload.sample.slice(0, len);
 
-    // Standard Q-Q reference line through Q1 (25%) and Q3 (75%) quartiles.
     const sortedTheo = [...theo].sort((a, b) => a - b);
     const sortedSamp = [...samp].sort((a, b) => a - b);
     const x25 = quantileLinear(sortedTheo, 0.25);
@@ -372,11 +465,16 @@ export function DistributionModule({
     const xMin = sortedTheo[0];
     const xMax = sortedTheo[sortedTheo.length - 1];
 
+    const isLog = activeQqKind === 'lognormal';
+    const customdata = isLog
+      ? samp.map((v) => formatMetricValue(Math.exp(v), unit))
+      : undefined;
+
     const data: Data[] = [
       {
         type: 'scatter',
         mode: 'lines',
-        name: 'Normal reference (Q1–Q3)',
+        name: isLog ? 'Log-normal reference (Q1–Q3)' : 'Normal reference (Q1–Q3)',
         x: [xMin, xMax],
         y: [slope * xMin + intercept, slope * xMax + intercept],
         line: { color: theme.colors.textMuted, width: 1.5, dash: 'dash' },
@@ -385,79 +483,129 @@ export function DistributionModule({
       {
         type: 'scatter',
         mode: 'markers',
-        name: 'Sample quantiles',
+        name: isLog ? 'ln(Sample) quantiles' : 'Sample quantiles',
         x: theo,
         y: samp,
+        ...(customdata ? { customdata } : {}),
         marker: {
           size: 6,
           color: theme.colors.accent,
           opacity: 0.85,
         },
-        hovertemplate: `Theoretical z: %{x:.2f}<br>Sample: %{y:.2f} ${unitLabel}<extra></extra>`,
+        hovertemplate: isLog
+          ? 'Theoretical z: %{x:.2f}<br>ln(value): %{y:.2f} (%{customdata})<extra></extra>'
+          : `Theoretical z: %{x:.2f}<br>Sample: %{y:.2f} ${unitLabel}<extra></extra>`,
       },
     ];
 
     const layout: Partial<Layout> = {
-      margin: { l: 54, r: 18, t: 28, b: 44 },
+      margin: { l: 58, r: 18, t: 24, b: 44 },
       xaxis: { title: { text: 'Theoretical Normal Quantiles (z)' } },
-      yaxis: { title: { text: `Sample Quantiles${unitSuffix}` } },
+      yaxis: {
+        title: {
+          text: isLog
+            ? `ln(Sample)${unitLabel ? ` [ln(${unitLabel})]` : ''}`
+            : `Sample Quantiles${unitSuffix}`,
+        },
+      },
     };
 
     return { data, layout };
-  }, [qqPayload, unitLabel, unitSuffix]);
+  }, [qqPayload, activeQqKind, unit, unitLabel, unitSuffix]);
 
-  const sensitivityPlot = useMemo(() => {
-    if (!response || response.sensitivity.length === 0) return null;
-    const pts = response.sensitivity;
-    const trimVals = pts.map((pt) => pt.trim_pct);
-    const means = pts.map((pt) => pt.mean);
+  const lorenzPlot = useMemo(() => {
+    const pts = response?.lorenz;
+    if (!pts || pts.length < 2) return null;
+    const pop = pts.map((p) => p.population_pct);
+    const val = pts.map((p) => p.value_pct);
+
+    const data: Data[] = [
+      {
+        type: 'scatter',
+        mode: 'lines',
+        name: 'Perfect equality (45°)',
+        x: [0, 100],
+        y: [0, 100],
+        line: { color: theme.colors.textMuted, width: 1.4, dash: 'dash' },
+        hoverinfo: 'skip',
+      },
+      {
+        type: 'scatter',
+        mode: 'lines+markers',
+        name: 'Lorenz curve',
+        x: pop,
+        y: val,
+        fill: 'tonexty',
+        fillcolor: hexToRgba(theme.colors.accent, 0.12),
+        line: { color: theme.colors.accent, width: 2.25 },
+        marker: { size: 5, color: theme.colors.accent },
+        hovertemplate: `Bottom %{x:.0f}% of ${rowNoun}<br>Hold %{y:.1f}% of ${totalNoun}<extra></extra>`,
+      },
+    ];
+
+    const layout: Partial<Layout> = {
+      margin: { l: 54, r: 18, t: 18, b: 44 },
+      xaxis: {
+        title: { text: `Cumulative % of ${rowNoun} (smallest → largest)` },
+        range: [0, 100],
+        ticksuffix: '%',
+      },
+      yaxis: {
+        title: { text: `Cumulative % of ${totalNoun}` },
+        range: [0, 100],
+        ticksuffix: '%',
+      },
+      showlegend: true,
+    };
+
+    return { data, layout };
+  }, [response?.lorenz, rowNoun, totalNoun]);
+
+  const tailPlot = useMemo(() => {
+    const pts = response?.tail_sensitivity;
+    if (!pts || pts.length === 0) return null;
+    const pcts = pts.map((p) => p.top_pct);
+    const means = pts.map((p) => p.mean);
+    const medians = pts.map((p) => p.median);
+    const custom = pts.map((p) => [p.n_removed]);
 
     const data: Data[] = [
       {
         type: 'scatter',
         mode: 'lines+markers',
-        name: 'Trimmed Mean',
-        x: trimVals,
+        name: 'Mean (robustness check)',
+        x: pcts,
         y: means,
-        line: { color: theme.colors.accent, width: 2.25 },
-        marker: { size: 7, color: theme.colors.accent },
-        hovertemplate: `Trim %{x}% each tail<br>Mean: %{y:.2f} ${unitLabel}<extra></extra>`,
+        customdata: custom,
+        line: { color: semanticColors.down.fg, width: 2.25 },
+        marker: { size: 7, color: semanticColors.down.fg },
+        hovertemplate: `Top %{x:g}% removed (%{customdata[0]:,} rows)<br>Mean: %{y:.2f} ${unitLabel}<extra></extra>`,
       },
       {
         type: 'scatter',
-        mode: 'markers',
-        name: `Active (${runTrimPct.toFixed(1)}%)`,
-        x: [runTrimPct],
-        y: [response.summary.trimmed_mean],
-        marker: {
-          size: 11,
-          color: theme.colors.critical,
-          line: { color: theme.colors.surface, width: 2 },
-        },
-        hovertemplate: `Displayed %{x:.1f}% trim<br>Trimmed Mean: %{y:.2f} ${unitLabel}<extra></extra>`,
-      },
-      {
-        type: 'scatter',
-        mode: 'lines',
-        name: `Median (${formatMetricValue(response.summary.median, unit)})`,
-        x: [Math.min(...trimVals), Math.max(...trimVals)],
-        y: [response.summary.median, response.summary.median],
-        line: { color: theme.colors.signal, width: 1.5, dash: 'dash' },
-        hoverinfo: 'skip',
+        mode: 'lines+markers',
+        name: 'Median (typical)',
+        x: pcts,
+        y: medians,
+        customdata: custom,
+        line: { color: semanticColors.adjusted.fg, width: 1.85, dash: 'dash' },
+        marker: { size: 6, color: semanticColors.adjusted.fg },
+        hovertemplate: `Top %{x:g}% removed (%{customdata[0]:,} rows)<br>Median: %{y:.2f} ${unitLabel}<extra></extra>`,
       },
     ];
 
     const layout: Partial<Layout> = {
-      margin: { l: 54, r: 18, t: 28, b: 44 },
+      margin: { l: 58, r: 18, t: 18, b: 44 },
       xaxis: {
-        title: { text: 'Trim % (removed from each tail)' },
+        title: { text: 'Top tail removed (% largest values only)' },
         ticksuffix: '%',
       },
-      yaxis: { title: { text: `Trimmed Mean${unitSuffix}` } },
+      yaxis: { title: { text: `Estimator${unitSuffix}` } },
+      showlegend: true,
     };
 
     return { data, layout };
-  }, [response, runTrimPct, unit, unitLabel, unitSuffix]);
+  }, [response?.tail_sensitivity, unitLabel, unitSuffix]);
 
   const meanMedianGap = response
     ? response.summary.mean - response.summary.median
@@ -470,26 +618,19 @@ export function DistributionModule({
       : null;
   const isHeavilySkewed =
     response !== null && Math.abs(response.summary.skew) > 2;
-  // The captions speak of a right tail only when the result has one.
   const rightTailed = isHeavilySkewed && (response?.summary.skew ?? 0) > 0;
-  const trimmedAt = (pct: number) => response?.sensitivity.find((p) => p.trim_pct === pct)?.mean;
-  const trimCaption = (() => {
-    const [raw, one] = [trimmedAt(0), trimmedAt(1)];
-    if (raw === undefined || one === undefined) {
-      return 'How the mean moves as more of each tail is removed.';
-    }
-    const [from, to] = [formatMetricValue(raw, unit), formatMetricValue(one, unit)];
-    return from === to
-      ? `Trimming 1% from each tail leaves the mean at ${from}.`
-      : `Trimming 1% from each tail moves the mean from ${from} to ${to}.`;
-  })();
-  // The fence flags every 1 of a rare 0/1 column, which makes them rare, not unusual.
+
+  const top1TailRow = response?.tail_sensitivity?.find((p) => p.top_pct === 1.0);
   const flagColumn =
     response !== null &&
     response.outliers.length > 0 &&
     (response.summary.median === 0 || response.summary.median === 1) &&
     response.outliers.every((o) => o.value === 0 || o.value === 1);
   const topOutliers = response ? response.outliers.slice(0, 10) : [];
+  const maxClippedSample =
+    clippedPoints.length > 0
+      ? Math.max(...clippedPoints.map((pt) => pt.sample))
+      : null;
 
   return (
     <div className="min-w-0 space-y-5">
@@ -503,13 +644,12 @@ export function DistributionModule({
       >
         {!hasValidVocabulary ? (
           <div className="rounded-md border border-dashed border-border-strong bg-surface-subtle p-4 text-xs text-ink-muted">
-            Distribution &amp; outlier sensitivity analysis requires at least one
-            numeric column.
+            Distribution &amp; outlier diagnostics require at least one numeric column.
           </div>
         ) : (
           <>
-            <div className="flex flex-wrap items-end gap-5">
-              <div className="min-w-[220px] flex-1">
+            <div className="flex flex-wrap items-end gap-4">
+              <div className="min-w-[210px] flex-1">
                 <div className="flex items-center gap-1.5">
                   <label
                     htmlFor="distribution-metric"
@@ -526,7 +666,7 @@ export function DistributionModule({
                   id="distribution-metric"
                   data-testid="distribution-metric"
                   value={metric}
-                  onChange={(e) => setMetric(e.target.value)}
+                  onChange={(e) => handleMetricChange(e.target.value)}
                   className="mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
                 >
                   {metricOptions.map((m) => (
@@ -537,42 +677,67 @@ export function DistributionModule({
                 </select>
               </div>
 
-              <div className="min-w-[240px] flex-1">
-                <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5">
-                    <label
-                      htmlFor="distribution-trim-slider"
-                      className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
-                    >
-                      Tail Trim Sensitivity (Each Tail)
-                    </label>
-                    <ConceptButton
-                      id="input_trim_slider"
-                      label="Explain Tail Trim Sensitivity"
-                    />
-                  </span>
-                  <span className="tabular-nums rounded-sm bg-accent-subtle px-2 py-0.5 font-mono text-xs font-semibold text-accent-ink">
-                    {trimPct.toFixed(1)}%
-                  </span>
+              {novaCart && (
+                <div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                    Segment
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Order segment"
+                    className="mt-1.5 inline-flex rounded-md border border-border bg-surface-muted p-0.5 text-xs"
+                  >
+                    {SEGMENT_OPTIONS.map((opt) => {
+                      const active = segment === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          data-testid={`distribution-segment-${opt.value}`}
+                          aria-pressed={active}
+                          onClick={() => handleSegmentChange(opt.value)}
+                          className={`rounded-sm px-3 py-1.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                            active
+                              ? 'bg-surface text-ink shadow-card'
+                              : 'text-ink-secondary hover:text-ink'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-                <input
-                  id="distribution-trim-slider"
-                  data-testid="distribution-trim-slider"
-                  type="range"
-                  min={0}
-                  max={5}
-                  step={0.5}
-                  value={trimPct}
-                  onChange={(e) => handleTrimSliderChange(Number(e.target.value))}
-                  className="mt-2.5 h-2 w-full cursor-pointer accent-accent"
-                />
-                <div className="mt-1 flex justify-between tabular-nums text-[10px] text-ink-muted">
-                  <span>0% (raw)</span>
-                  <span>1%</span>
-                  <span>2%</span>
-                  <span>3%</span>
-                  <span>4%</span>
-                  <span>5%</span>
+              )}
+
+              <div>
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                  <Term id="qq_plot">Q-Q Scale</Term>
+                </div>
+                <div
+                  role="group"
+                  aria-label="Q-Q scale"
+                  className="mt-1.5 inline-flex rounded-md border border-border bg-surface-muted p-0.5 text-xs"
+                >
+                  {QQ_OPTIONS.map((opt) => {
+                    const active = qqScale === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        data-testid={`distribution-qq-${opt.value}`}
+                        aria-pressed={active}
+                        onClick={() => handleQqChange(opt.value)}
+                        className={`rounded-sm px-3 py-1.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                          active
+                            ? 'bg-surface text-ink shadow-card'
+                            : 'text-ink-secondary hover:text-ink'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -587,8 +752,9 @@ export function DistributionModule({
             </div>
 
             <p className="mt-2.5 text-[11px] text-ink-muted">
-              Dragging the trim slider updates live (debounced) to show how top/bottom tail
-              trimming pulls the mean toward the median.
+              {novaCart
+                ? 'Separate Retail and Wholesale by customer segment instead of dropping top orders. Skewed positive metrics default to medcouple-adjusted fences and a log-normal Q-Q plot.'
+                : 'Inspects shape, medcouple-adjusted fences for skewed positive data, revenue concentration, and top-tail robustness.'}
             </p>
           </>
         )}
@@ -598,23 +764,54 @@ export function DistributionModule({
 
       {loading && !response && (
         <div className="rounded-lg border border-border bg-surface p-8 text-center text-xs text-ink-muted shadow-card">
-          Computing histogram, KDE, Q-Q quantiles, and trim sensitivity curve…
+          Computing histogram, KDE, Q-Q quantiles, medcouple fences, and Lorenz curve…
         </div>
       )}
 
       {hasValidVocabulary && !loading && !error && !response && (
         <div className="rounded-lg border border-dashed border-border-strong bg-surface-subtle p-8 text-center">
           <p className="text-sm font-medium text-ink">
-            Pick a metric and trim level, then click Analyze Distribution
+            Pick a metric and segment, then click Analyze Distribution
           </p>
           <p className="mt-1 text-xs text-ink-muted">
-            Exposes skew, non-normality, and upper-fence outliers hidden behind averages.
+            Separates segments cleanly, uses skew-adjusted fences, and shows top-tail concentration.
           </p>
         </div>
       )}
 
       {response && (
         <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface px-4 py-2 text-xs shadow-card">
+            <div className="flex flex-wrap items-center gap-2">
+              <EvidenceBadge
+                level={response.interpretation.evidence_level ?? 'descriptive'}
+              />
+              {novaCart && (
+                <span
+                  data-testid="distribution-active-segment"
+                  className="rounded-sm border border-border bg-surface-subtle px-2 py-0.5 text-[11px] font-medium text-ink-secondary"
+                >
+                  Segment:{' '}
+                  <strong className="font-semibold text-ink">
+                    {response.segment === 'retail'
+                      ? 'Retail'
+                      : response.segment === 'wholesale'
+                        ? 'Wholesale'
+                        : 'All orders'}
+                  </strong>
+                </span>
+              )}
+              <span className="rounded-sm border border-border bg-surface-subtle px-2 py-0.5 text-[11px] text-ink-secondary">
+                {fenceMethodLabel(response.fence_method)}
+              </span>
+            </div>
+            <span className="text-[11px] font-medium text-ink-secondary">
+              {isMoneyMetric
+                ? 'The mean is what adds up to revenue; the median is the typical order.'
+                : 'The mean is what adds up to the total; the median is the typical observation.'}
+            </span>
+          </div>
+
           <InterpretationCard
             interpretation={response.interpretation}
             sql={response.sql}
@@ -622,7 +819,7 @@ export function DistributionModule({
             onInspectSql={onInspectSql}
           />
 
-          {/* Mean / Median / Trimmed-Mean Table + Shape Diagnostics */}
+          {/* Mean / Median Comparison + Shape & Fence Diagnostics */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             <div className="overflow-x-auto rounded-lg border border-border bg-surface shadow-card lg:col-span-2">
               <div className="flex items-center justify-between border-b border-border bg-surface-subtle px-4 py-2.5">
@@ -641,59 +838,68 @@ export function DistributionModule({
                     <th className="px-4 py-2">Estimator</th>
                     <th className="px-4 py-2 text-right">Value</th>
                     <th className="px-4 py-2 text-right">vs. Median</th>
-                    <th className="px-4 py-2">Interpretation</th>
+                    <th className="px-4 py-2">Role</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
                   <tr className="hover:bg-surface-subtle/60">
                     <td className="px-4 py-2.5 font-medium text-ink">
-                      <Term id="median_vs_mean">Arithmetic Mean (Raw)</Term>
+                      <Term id="median_vs_mean">Arithmetic Mean</Term>
                     </td>
                     <td className="px-4 py-2.5 text-right tabular-nums font-semibold text-ink">
                       {formatMetricValue(response.summary.mean, unit)}
                     </td>
-                    <td className="px-4 py-2.5 text-right tabular-nums text-critical">
+                    <td className="px-4 py-2.5 text-right tabular-nums text-ink-secondary">
                       {formatMetricValue(meanMedianGap, unit, true)}
                       {isFiniteNumber(meanMedianGapPct)
-                        ? ` (${meanMedianGapPct >= 0 ? '+' : ''}${meanMedianGapPct.toFixed(1)}%)`
+                        ? ` (${meanMedianGapPct >= 0 ? '+' : '−'}${Math.abs(meanMedianGapPct).toFixed(1)}%)`
                         : ''}
                     </td>
                     <td className="px-4 py-2.5 text-ink-secondary">
-                      {rightTailed ? 'Pulled up by the long right tail' : 'Sensitive to extreme values'}
-                    </td>
-                  </tr>
-                  <tr className="hover:bg-surface-subtle/60">
-                    <td className="px-4 py-2.5 font-medium text-ink">
-                      <Term id="trimmed_mean">Trimmed Mean</Term> ({runTrimPct.toFixed(1)}% each tail)
-                    </td>
-                    <td className="px-4 py-2.5 text-right tabular-nums font-semibold text-accent-ink">
-                      {formatMetricValue(response.summary.trimmed_mean, unit)}
-                    </td>
-                    <td className="px-4 py-2.5 text-right tabular-nums text-ink-secondary">
-                      {formatMetricValue(
-                        response.summary.trimmed_mean - response.summary.median,
-                        unit,
-                        true,
-                      )}
-                    </td>
-                    <td className="px-4 py-2.5 text-ink-secondary">
-                      Robust mean after trimming extreme tails
+                      {isMoneyMetric
+                        ? 'Adds up to total revenue (mean × n)'
+                        : 'Adds up to the total (mean × n)'}
                     </td>
                   </tr>
                   <tr className="hover:bg-surface-subtle/60">
                     <td className="px-4 py-2.5 font-medium text-ink">
                       <Term id="median_vs_mean">Median (50th percentile)</Term>
                     </td>
-                    <td className="px-4 py-2.5 text-right tabular-nums font-semibold text-signal">
+                    <td className="px-4 py-2.5 text-right tabular-nums font-semibold text-accent-ink">
                       {formatMetricValue(response.summary.median, unit)}
                     </td>
                     <td className="px-4 py-2.5 text-right tabular-nums text-ink-muted">
                       Baseline
                     </td>
                     <td className="px-4 py-2.5 text-ink-secondary">
-                      Typical observation, unaffected by extremes
+                      {isMoneyMetric
+                        ? 'Typical order — unaffected by extreme values'
+                        : 'Typical observation — unaffected by extremes'}
                     </td>
                   </tr>
+                  {top1TailRow && (
+                    <tr className="hover:bg-surface-subtle/60">
+                      <td className="px-4 py-2.5 font-medium text-ink">
+                        <Term id="trimmed_mean">Excl. top 1%</Term>{' '}
+                        <span className="text-[11px] font-normal text-ink-muted">
+                          (robustness check · {formatInt(top1TailRow.n_removed)} rows)
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 text-right tabular-nums font-semibold text-ink-secondary">
+                        {formatMetricValue(top1TailRow.mean, unit)}
+                      </td>
+                      <td className="px-4 py-2.5 text-right tabular-nums text-ink-secondary">
+                        {formatMetricValue(
+                          top1TailRow.mean - response.summary.median,
+                          unit,
+                          true,
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 text-ink-secondary">
+                        Robustness check only — not an alternative revenue metric
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -703,18 +909,27 @@ export function DistributionModule({
                 <div className="text-[11px] font-medium text-ink-muted">
                   <Term id="skewness">Skewness (γ₁)</Term>
                 </div>
-                <div className="mt-1 tabular-nums text-lg font-semibold text-ink">
-                  {formatNum(response.summary.skew, 2)}
+                <div
+                  data-testid="distribution-skew-value"
+                  className="mt-1 tabular-nums text-lg font-semibold text-ink"
+                >
+                  {formatSigFigs(response.summary.skew, 3)}
                 </div>
                 <span
+                  data-testid="distribution-skew-badge"
                   className={`mt-1 inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[10px] font-semibold ${
-                    isHeavilySkewed
+                    tailDominated || isHeavilySkewed
                       ? 'border-warning/30 bg-warning-subtle text-warning'
-                      : 'border-signal/25 bg-signal-subtle text-signal'
+                      : 'border-border bg-surface-subtle text-ink-secondary'
                   }`}
                 >
-                  <span aria-hidden="true">{isHeavilySkewed ? '▲' : '✓'}</span>
-                  {isHeavilySkewed ? 'Heavy skew' : 'Moderate'}
+                  {tailDominated
+                    ? `Driven by a few ${rowNoun}`
+                    : isHeavilySkewed
+                      ? rightTailed
+                        ? 'Right-skewed'
+                        : 'Heavy skew'
+                      : 'Moderate'}
                 </span>
               </div>
 
@@ -722,11 +937,16 @@ export function DistributionModule({
                 <div className="text-[11px] font-medium text-ink-muted">
                   <Term id="kurtosis">Excess Kurtosis</Term>
                 </div>
-                <div className="mt-1 tabular-nums text-lg font-semibold text-ink">
-                  {formatNum(response.summary.kurtosis, 1)}
+                <div
+                  data-testid="distribution-kurtosis-value"
+                  className="mt-1 tabular-nums text-lg font-semibold text-ink"
+                >
+                  {formatSigFigs(response.summary.kurtosis, 3)}
                 </div>
                 <div className="mt-1 text-[11px] text-ink-muted">
-                  Normal = 0
+                  {tailDominated
+                    ? `Driven by a few ${rowNoun}`
+                    : 'Normal = 0'}
                 </div>
               </div>
 
@@ -737,17 +957,33 @@ export function DistributionModule({
                 <div className="mt-1 tabular-nums text-lg font-semibold text-ink">
                   {formatInt(response.summary.n)}
                 </div>
+                {novaCart && (
+                  <div className="text-[11px] text-ink-muted">
+                    {response.segment === 'retail'
+                      ? 'Retail segment'
+                      : response.segment === 'wholesale'
+                        ? 'Wholesale segment'
+                        : 'All segments'}
+                  </div>
+                )}
               </div>
 
               <div>
                 <div className="text-[11px] font-medium text-ink-muted">
-                  Upper Outliers
+                  <Term id="outlier_fences">Flagged ({response.fence_method ?? 'iqr'})</Term>
                 </div>
-                <div className="mt-1 tabular-nums text-lg font-semibold text-ink">
+                <div
+                  data-testid="distribution-flagged-count"
+                  className="mt-1 tabular-nums text-lg font-semibold text-ink"
+                >
                   {formatInt(response.outliers.length)}
                 </div>
-                <div className="text-[11px] text-ink-muted">
-                  &gt; <Term id="outlier_fences">1.5×IQR fence</Term>
+                <div className="text-[11px] tabular-nums text-ink-muted">
+                  {nIqrOutliers !== null && response.fence_method === 'medcouple'
+                    ? `vs. ${formatInt(nIqrOutliers)} classic 1.5×IQR`
+                    : nMedcoupleOutliers !== null && response.fence_method === 'iqr'
+                      ? `vs. ${formatInt(nMedcoupleOutliers)} medcouple`
+                      : fenceMethodLabel(response.fence_method)}
                 </div>
               </div>
             </div>
@@ -761,28 +997,23 @@ export function DistributionModule({
               </h4>
               <p className="mt-0.5 text-xs text-ink-muted">
                 {histKdePlot?.hasOverflow
-                  ? 'Amber bar: the top bin, from the 99th percentile to the maximum.'
-                  : 'Distribution with Median, Trimmed Mean, and Mean reference markers.'}
+                  ? 'Amber bar gathers the top 1% overflow tail above the 99th percentile.'
+                  : 'Distribution with Median (typical) and Mean (revenue-additive) markers.'}
               </p>
               <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-border bg-surface-subtle px-3 py-1.5 text-[11px]">
-                <span className="inline-flex items-center gap-1.5 tabular-nums font-medium text-signal">
-                  <span
-                    aria-hidden="true"
-                    className="inline-block h-0.5 w-3.5 bg-signal"
-                  />
-                  Median {formatMetricValue(response.summary.median, unit)}
-                </span>
                 <span className="inline-flex items-center gap-1.5 tabular-nums font-medium text-accent-ink">
                   <span
                     aria-hidden="true"
-                    className="inline-block w-3.5 border-t-2 border-dotted border-accent"
+                    className="inline-block h-0.5 w-3.5"
+                    style={{ backgroundColor: semanticColors.adjusted.fg }}
                   />
-                  Trimmed {formatMetricValue(response.summary.trimmed_mean, unit)}
+                  Median {formatMetricValue(response.summary.median, unit)}
                 </span>
-                <span className="inline-flex items-center gap-1.5 tabular-nums font-medium text-critical">
+                <span className="inline-flex items-center gap-1.5 tabular-nums font-medium text-ink">
                   <span
                     aria-hidden="true"
-                    className="inline-block w-3.5 border-t-2 border-dashed border-critical"
+                    className="inline-block w-3.5 border-t-2 border-dashed"
+                    style={{ borderColor: semanticColors.down.fg }}
                   />
                   Mean {formatMetricValue(response.summary.mean, unit)}
                 </span>
@@ -802,14 +1033,6 @@ export function DistributionModule({
                     Overflow ≥ {histKdePlot.overflowFrom}
                   </span>
                 )}
-                <span className="inline-flex items-center gap-1.5 text-ink-secondary">
-                  <span
-                    aria-hidden="true"
-                    className="inline-block w-3.5 border-t-2"
-                    style={{ borderColor: theme.colors.chartPalette[1] }}
-                  />
-                  KDE density
-                </span>
               </div>
               <div className="mt-2">
                 {histKdePlot ? (
@@ -827,14 +1050,64 @@ export function DistributionModule({
             </div>
 
             <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card">
-              <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-                <Term id="qq_plot">Normal Q-Q Diagnostic Plot</Term>
-              </h4>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                  <Term id="qq_plot">
+                    {activeQqKind === 'lognormal'
+                      ? 'Log-Normal Q-Q Diagnostic Plot'
+                      : 'Normal Q-Q Diagnostic Plot'}
+                  </Term>
+                </h4>
+                <div
+                  role="group"
+                  aria-label="Q-Q plot scale"
+                  className="inline-flex rounded-sm border border-border bg-surface-muted p-0.5 text-[11px]"
+                >
+                  {QQ_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      aria-pressed={activeQqKind === opt.value}
+                      onClick={() => handleQqChange(opt.value)}
+                      className={`rounded-sm px-2 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                        activeQqKind === opt.value
+                          ? 'bg-surface text-ink shadow-card'
+                          : 'text-ink-secondary hover:text-ink'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <p className="mt-0.5 text-xs text-ink-muted">
-                {rightTailed
-                  ? 'Upward bend above the dashed line reveals a heavy right tail.'
-                  : 'Points bending away from the dashed line mark tails heavier or lighter than normal.'}
+                {activeQqKind === 'lognormal'
+                  ? 'Plots ln(value) against normal quantiles so extreme orders remain visible without clipping.'
+                  : 'Points bending above the dashed line indicate a heavier right tail than a normal bell curve.'}
               </p>
+              {clippedPoints.length > 0 && (
+                <div
+                  data-testid="distribution-qq-clipped-banner"
+                  className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/30 bg-warning-subtle px-3 py-1.5 text-[11px] text-warning"
+                >
+                  <span>
+                    <strong>{formatInt(clippedPoints.length)}</strong> extreme{' '}
+                    {clippedPoints.length === 1 ? 'point' : 'points'} outside the
+                    linear y-axis
+                    {maxClippedSample !== null
+                      ? ` (up to ${formatMetricValue(maxClippedSample, unit)})`
+                      : ''}
+                    . Nothing is dropped silently.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleQqChange('lognormal')}
+                    className="rounded-sm border border-warning/40 bg-surface px-2 py-0.5 font-medium text-warning hover:bg-warning-subtle"
+                  >
+                    Show all on Log-normal Q-Q
+                  </button>
+                </div>
+              )}
               <div className="mt-2">
                 {qqPlot ? (
                   <ChartFrame
@@ -851,73 +1124,199 @@ export function DistributionModule({
             </div>
           </div>
 
-          {/* Trim Sensitivity Curve + Top Outliers */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-            <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card lg:col-span-2">
+          {/* Concentration & Lorenz Curve + Top-Tail Robustness Check */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div
+              data-testid="distribution-concentration-card"
+              className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card"
+            >
               <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-                Trim Sensitivity Curve (0% to 5% Each Tail)
+                Concentration &amp; Lorenz Curve
               </h4>
+              {response.concentration && lorenzPlot ? (
+                <>
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                    <span
+                      data-testid="distribution-top-01-share"
+                      className="tabular-nums rounded-sm border border-accent/25 bg-accent-subtle px-2.5 py-1 font-semibold text-accent-ink"
+                    >
+                      Top 0.1% of {rowNoun}
+                      {top01Rows !== null ? ` (${formatInt(top01Rows)})` : ''} ={' '}
+                      {formatSigFigs(response.concentration.top_0_1_pct_share, 3)}% of{' '}
+                      {totalNoun}
+                    </span>
+                    <span className="tabular-nums rounded-sm border border-border bg-surface-subtle px-2 py-1 text-[11px] font-medium text-ink-secondary">
+                      Top 1%{top1Rows !== null ? ` (${formatInt(top1Rows)})` : ''} ={' '}
+                      {formatSigFigs(response.concentration.top_1_pct_share, 3)}%
+                    </span>
+                    {gini !== null && (
+                      <span className="tabular-nums rounded-sm border border-border bg-surface-subtle px-2 py-1 text-[11px] text-ink-muted">
+                        Gini {formatSigFigs(gini, 3)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-2">
+                    <ChartFrame
+                      data={lorenzPlot.data}
+                      layout={lorenzPlot.layout}
+                      heightPx={260}
+                    />
+                  </div>
+                </>
+              ) : (
+                <div className="mt-4 rounded-md border border-dashed border-border bg-surface-subtle p-6 text-center text-xs text-ink-muted">
+                  Concentration and Lorenz curve require non-negative values with a positive total.
+                </div>
+              )}
+            </div>
+
+            <div
+              data-testid="distribution-tail-sensitivity-card"
+              className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-card"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                  Top-Tail Sensitivity
+                </h4>
+                <span className="rounded-sm border border-border bg-surface-subtle px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-ink-secondary">
+                  Robustness check
+                </span>
+              </div>
               <p className="mt-0.5 text-xs text-ink-muted">
-                {trimCaption}
+                Removes only the largest values (never small {rowNoun}) to test how much the
+                upper tail moves the mean — not an alternative revenue metric.
               </p>
               <div className="mt-2">
-                {sensitivityPlot ? (
+                {tailPlot ? (
                   <ChartFrame
-                    data={sensitivityPlot.data}
-                    layout={sensitivityPlot.layout}
-                    heightPx={250}
+                    data={tailPlot.data}
+                    layout={tailPlot.layout}
+                    heightPx={205}
                   />
                 ) : (
-                  <div className="flex h-[250px] items-center justify-center text-xs text-ink-muted">
-                    Sensitivity curve unavailable.
+                  <div className="flex h-[205px] items-center justify-center text-xs text-ink-muted">
+                    Top-tail sensitivity data unavailable.
                   </div>
                 )}
               </div>
+              {response.tail_sensitivity && response.tail_sensitivity.length > 0 && (
+                <div className="mt-2 overflow-x-auto rounded-md border border-border">
+                  <table className="w-full text-left text-[11px]">
+                    <thead className="border-b border-border bg-surface-subtle text-ink-muted">
+                      <tr>
+                        <th className="px-2.5 py-1.5">Top removed</th>
+                        <th className="px-2.5 py-1.5 text-right">Rows</th>
+                        <th className="px-2.5 py-1.5 text-right">Mean</th>
+                        <th className="px-2.5 py-1.5 text-right">Median</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border tabular-nums">
+                      {response.tail_sensitivity.map((pt) => (
+                        <tr key={pt.top_pct} className="hover:bg-surface-subtle/60">
+                          <td className="px-2.5 py-1 font-medium text-ink">
+                            {pt.top_pct === 0 ? '0% (all)' : `${pt.top_pct}%`}
+                          </td>
+                          <td className="px-2.5 py-1 text-right text-ink-secondary">
+                            {formatInt(pt.n_removed)}
+                          </td>
+                          <td className="px-2.5 py-1 text-right font-semibold text-ink">
+                            {formatMetricValue(pt.mean, unit)}
+                          </td>
+                          <td className="px-2.5 py-1 text-right text-accent-ink">
+                            {formatMetricValue(pt.median, unit)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
+          </div>
 
-            <div className="overflow-x-auto rounded-lg border border-border bg-surface shadow-card">
-              <div className="flex items-center justify-between border-b border-border bg-surface-subtle px-4 py-2.5">
+          {/* Fence Comparison & Top Flagged Observations */}
+          <div className="overflow-x-auto rounded-lg border border-border bg-surface shadow-card">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-subtle px-4 py-2.5">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-                  Top Outliers
+                  Top Flagged Observations ({fenceMethodLabel(response.fence_method)})
                 </span>
                 <span className="tabular-nums text-[11px] text-ink-muted">
-                  {topOutliers.length} of {formatInt(response.outliers.length)}
+                  Showing {topOutliers.length} of {formatInt(response.outliers.length)}
                 </span>
               </div>
-              {flagColumn && (
-                <p className="border-b border-border bg-warning-subtle px-4 py-2 text-[11px] text-warning">
-                  In a 0/1 column the fence flags every rare value: they are uncommon, not wrong.
-                </p>
-              )}
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-border bg-surface-subtle/50 text-[11px] font-semibold text-ink-muted">
+              <div
+                data-testid="distribution-fence-comparison"
+                className="flex flex-wrap items-center gap-2 tabular-nums text-[11px] text-ink-secondary"
+              >
+                {nMedcoupleOutliers !== null && (
+                  <span
+                    className={`rounded-sm border px-2 py-0.5 ${
+                      response.fence_method === 'medcouple'
+                        ? 'border-accent/30 bg-accent-subtle font-semibold text-accent-ink'
+                        : 'border-border bg-surface'
+                    }`}
+                  >
+                    Medcouple: {formatInt(nMedcoupleOutliers)}
+                  </span>
+                )}
+                {nIqrOutliers !== null && (
+                  <span
+                    className={`rounded-sm border px-2 py-0.5 ${
+                      response.fence_method === 'iqr'
+                        ? 'border-accent/30 bg-accent-subtle font-semibold text-accent-ink'
+                        : 'border-border bg-surface'
+                    }`}
+                  >
+                    Classic 1.5×IQR: {formatInt(nIqrOutliers)}
+                  </span>
+                )}
+                {nLogIqrOutliers !== null && (
+                  <span
+                    className={`rounded-sm border px-2 py-0.5 ${
+                      response.fence_method === 'log_iqr'
+                        ? 'border-accent/30 bg-accent-subtle font-semibold text-accent-ink'
+                        : 'border-border bg-surface'
+                    }`}
+                  >
+                    Log-IQR: {formatInt(nLogIqrOutliers)}
+                  </span>
+                )}
+              </div>
+            </div>
+            {flagColumn && (
+              <p className="border-b border-border bg-warning-subtle px-4 py-2 text-[11px] text-warning">
+                In a 0/1 column the fence flags every rare value: they are uncommon, not wrong.
+              </p>
+            )}
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-border bg-surface-subtle/50 text-[11px] font-semibold text-ink-muted">
+                <tr>
+                  <th className="px-4 py-2">Record ID</th>
+                  <th className="px-4 py-2 text-right">Value</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {topOutliers.length === 0 ? (
                   <tr>
-                    <th className="px-4 py-2">Record ID</th>
-                    <th className="px-4 py-2 text-right">Value</th>
+                    <td colSpan={2} className="px-4 py-4 text-center text-ink-muted">
+                      No observations lie beyond the {fenceMethodLabel(response.fence_method).toLowerCase()}.
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {topOutliers.length === 0 ? (
-                    <tr>
-                      <td colSpan={2} className="px-4 py-4 text-center text-ink-muted">
-                        No observations above upper 1.5×IQR fence.
+                ) : (
+                  topOutliers.map((o, idx) => (
+                    <tr key={`${o.id}-${idx}`} className="hover:bg-surface-subtle/60">
+                      <td className="px-4 py-1.5 font-mono text-xs text-ink-secondary">
+                        #{o.id}
+                      </td>
+                      <td className="px-4 py-1.5 text-right tabular-nums font-semibold text-ink">
+                        {formatMetricValue(o.value, unit)}
                       </td>
                     </tr>
-                  ) : (
-                    topOutliers.map((o, idx) => (
-                      <tr key={`${o.id}-${idx}`} className="hover:bg-surface-subtle/60">
-                        <td className="px-4 py-1.5 font-mono text-xs text-ink-secondary">
-                          #{o.id}
-                        </td>
-                        <td className="px-4 py-1.5 text-right tabular-nums font-semibold text-ink">
-                          {formatMetricValue(o.value, unit)}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
+                  ))
+                )}
+              </tbody>
+            </table>
           </div>
         </div>
       )}
