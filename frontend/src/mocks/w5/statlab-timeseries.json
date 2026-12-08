@@ -2,9 +2,9 @@
   "statistic": "p95",
   "level_shift": {
     "date": "2026-08-12",
-    "size": 172.46,
-    "ci_low": 168.49,
-    "ci_high": 176.43,
+    "size": 168.78,
+    "ci_low": 162.37,
+    "ci_high": 175.19,
     "removed_from_stl": true
   }
 }

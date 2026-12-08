@@ -228,8 +228,9 @@ def test_novacart_session_drop_stays_in_october(novacart):
     assert change.date == date(2026, 10, 1)
     assert change.magnitude == pytest.approx(-14.44, abs=0.01)
     assert analysis.cusum_p is not None
+    assert analysis.cusum_p.floor_hit is True
+    assert analysis.cusum_p.value == pytest.approx(0.001)
     assert change.p_value == analysis.cusum_p.value
-    assert change.p_value <= 0.01
 
 
 def test_novacart_step_is_not_claimed_five_days_after_it(novacart):

@@ -413,16 +413,16 @@
         {"name": "Enough bootstrap blocks", "passed": true, "note": "365.0 moving blocks of length 1 across 365 periods (minimum 8)."},
         {"name": "Constant residual spread", "passed": true, "note": "No sustained shift in residual spread detected (SD ratio 1.10, p = 0.70)."}
       ],
-      "notes": "999 seeded moving-block bootstrap resamples (block length 1). Explicit level-shift intervention (+171 ms, 95% CI [168 ms, 174 ms]) was removed before STL so the trend does not smear backward."
+      "notes": "999 seeded moving-block bootstrap resamples (block length 1). Explicit trend- and seasonal-adjusted level-shift intervention (169 ms, 95% CI [164 ms, 173 ms]) was removed before STL so the trend does not smear backward."
     },
     "evidence_level": "descriptive"
   },
   "statistic": "mean",
   "level_shift": {
     "date": "2026-08-12",
-    "size": 171.17,
-    "ci_low": 168.06,
-    "ci_high": 174.28,
+    "size": 168.85,
+    "ci_low": 164.24,
+    "ci_high": 173.45,
     "removed_from_stl": true
   },
   "cusum_p": {

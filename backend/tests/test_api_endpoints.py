@@ -457,6 +457,14 @@ def test_latency_percentiles_are_ordered_and_rejected_on_other_metrics(api_clien
     p95_aug = next(p["observed"] for p in p95s["stl"] if p["date"] == "2026-08-12")
     assert mean_aug < p75_aug < p95_aug
 
+    # Drift- and weekday-adjusted level shift aligns with T6's t6_step_ms (~168.85 ms).
+    assert means["level_shift"]["size"] == pytest.approx(168.85, abs=0.1)
+    assert means["level_shift"]["ci_low"] == pytest.approx(164.24, abs=0.1)
+    assert means["level_shift"]["ci_high"] == pytest.approx(173.45, abs=0.1)
+    assert means["backtest"]["windows"] == 6
+    assert means["backtest"]["coverage_80"] == pytest.approx(0.7167, abs=0.01)
+    assert means["backtest"]["coverage_95"] == pytest.approx(0.9056, abs=0.01)
+
     bad = api_client.post(
         "/api/statlab/timeseries",
         json={"filters": NOVACART, "metric": "revenue", "freq": "D", "statistic": "p95"},

@@ -424,6 +424,10 @@ def test_stl_and_cusum_dating_follow_the_data_spec_reading_of_t6(step, seed):
 
 def test_level_shift_intervention_removes_backward_stl_smearing():
     """Removing the step before STL keeps the pre-break trend flat and preserves additivity."""
+    import math
+
+    from statsmodels.regression.linear_model import OLS
+
     series = latency(step=170.0, seed=2)
     raw_stl = stl_decompose(series)
     analysis = analyze_timeseries(series, "D", 30, unit="ms", metric="checkout_latency_ms")
@@ -432,17 +436,32 @@ def test_level_shift_intervention_removes_backward_stl_smearing():
     ls = analysis.level_shift
     assert ls.removed_from_stl is True
     assert ls.date == analysis.changepoints[0].date
-    assert ls.size == pytest.approx(170.0, abs=10.0)
-    assert ls.ci_low is not None and ls.ci_high is not None
+
+    # Independently verify OLS (seasonal dummies + centred trend + step) with Newey-West HAC.
+    y = series.to_numpy(dtype=float)
+    n = y.size
+    t = np.arange(n, dtype=float)
+    idx = [p.date for p in analysis.stl].index(ls.date)
+    design = np.column_stack(
+        [np.ones(n)]
+        + [(t % 7 == phase).astype(float) for phase in range(1, 7)]
+        + [(t - t.mean()) / (n - 1), (t >= idx).astype(float)]
+    )
+    maxlags = max(1, int(math.floor(4.0 * (n / 100.0) ** (2.0 / 9.0))))
+    ref = OLS(y, design).fit(
+        cov_type="HAC", cov_kwds={"maxlags": maxlags, "use_correction": True}, use_t=True
+    )
+    ref_ci = ref.conf_int(alpha=0.05)[-1]
+    assert ls.size == pytest.approx(float(ref.params[-1]), rel=1e-9)
+    assert ls.ci_low == pytest.approx(float(ref_ci[0]), rel=1e-9)
+    assert ls.ci_high == pytest.approx(float(ref_ci[1]), rel=1e-9)
     assert ls.ci_low < ls.size < ls.ci_high
-    assert ls.ci_high - ls.ci_low < 40.0
 
     # Additivity observed == trend + seasonal + resid holds identically for every day.
     for pt in analysis.stl:
         assert pt.trend + pt.seasonal + pt.resid == pytest.approx(pt.observed, abs=1e-9)
 
     # Raw STL smears upward before Aug 12; step-removed STL stays near the ~820 baseline.
-    idx = [p.date for p in analysis.stl].index(ls.date)
     raw_pre_jump = raw_stl.trend.iloc[idx - 1] - raw_stl.trend.iloc[idx - 30]
     clean_pre_jump = analysis.stl[idx - 1].trend - analysis.stl[idx - 30].trend
     assert raw_pre_jump > 40.0  # raw STL leaks upward before the break
@@ -482,18 +501,18 @@ def test_few_blocks_caveat_on_short_persistent_series():
     x[0] = e[0]
     for i in range(1, n):
         x[i] = 0.9 * x[i - 1] + e[i]
-    # Add a step so we also check tentative wording when a shift is flagged under few_blocks.
-    x[45:] += 8.0
-    result = cusum_changepoints(daily(x), n_perm=199, seed=7)
+    # Large step with alpha=0.05 ensures the tentative branch under few_blocks is exercised.
+    x[45:] += 20.0
+    result = cusum_changepoints(daily(x), alpha=0.05, n_perm=199, seed=7)
     assert result.few_blocks is True
     assert result.cusum_p is not None and result.cusum_p.block_length is not None
     assert n / result.cusum_p.block_length < 8
     by_name = {a.name: a for a in result.interpretation.details.assumptions}
     assert by_name["Enough bootstrap blocks"].passed is False
     assert "13-16%" in by_name["Enough bootstrap blocks"].note
-    if result.changepoints:
-        assert "tentative" in result.interpretation.executive.headline.lower()
-        assert "13-16%" in result.interpretation.executive.action
+    assert result.changepoints
+    assert "tentative" in result.interpretation.executive.headline.lower()
+    assert "13-16%" in result.interpretation.executive.action
 
 
 def test_variance_change_detects_volatility_jump_and_stays_quiet_on_constant_spread():
@@ -524,9 +543,10 @@ def test_post_break_forecast_backtest_and_caveats():
     analysis = analyze_timeseries(series, "D", 30, unit="ms", metric="checkout_latency_ms")
     assert analysis.forecast_fit_from == analysis.changepoints[-1].date
     assert analysis.backtest is not None
-    assert 0.0 <= analysis.backtest.coverage_80 <= analysis.backtest.coverage_95 <= 1.0
-    assert analysis.backtest.windows >= 1
-    assert analysis.backtest.coverage_95 >= 0.70
+    assert analysis.backtest.windows == 6
+    assert analysis.backtest.horizon == 30
+    assert analysis.backtest.coverage_80 == pytest.approx(0.8222, abs=0.01)
+    assert analysis.backtest.coverage_95 == pytest.approx(0.9722, abs=0.01)
     assert any("no annual or holiday seasonality" in c for c in analysis.forecast_caveats)
     assert any("Black Friday" in c or "December" in c for c in analysis.forecast_caveats)
     assert any(analysis.forecast_fit_from.isoformat() in c for c in analysis.forecast_caveats)

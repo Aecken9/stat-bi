@@ -804,10 +804,14 @@ def fit_level_shift(
 ) -> tuple[LevelShift, np.ndarray]:
     """Fit an explicit step-intervention OLS model with Newey-West HAC standard errors.
 
-    Model: y_t = beta_0 + sum_{m=1}^{p-1} gamma_m I(t mod p = m) + sum_j delta_j I(t >= tau_j).
+    Model:
+        y_t = beta_0 + sum_{m=1}^{p-1} gamma_m I(t mod p = m)
+              + beta_t * t_centered + sum_j delta_j I(t >= tau_j).
     Seasonal indicators are included when `seasonal_period >= 2` and at least two full cycles
-    are observed. The Newey-West Bartlett lag follows the standard floor(4 * (n / 100)^(2/9))
-    rule with small-sample degrees-of-freedom correction and t-quantiles.
+    are observed, followed by a centred linear trend column (`t_centered`) so steady drift is not
+    absorbed into the step size. The Newey-West Bartlett lag follows the standard
+    floor(4 * (n / 100)^(2/9)) rule with small-sample degrees-of-freedom correction and
+    t-quantiles.
 
     Returns `(level_shift, step_component)` where `level_shift` reports the first changepoint's
     size and 1 - alpha CI (`removed_from_stl=True`), and `step_component` is the fitted piecewise
@@ -831,11 +835,13 @@ def fit_level_shift(
         indices.append(idx)
 
     y = data.to_numpy(dtype=float)
-    t = np.arange(n)
+    t = np.arange(n, dtype=float)
     cols: list[np.ndarray] = [np.ones(n, dtype=float)]
     if seasonal_period >= 2 and n >= 2 * seasonal_period:
         for phase in range(1, seasonal_period):
             cols.append((t % seasonal_period == phase).astype(float))
+    if n > len(cols) + len(indices) + 1:
+        cols.append((t - float(np.mean(t))) / max(float(n - 1), 1.0))
     step_start = len(cols)
     step_cols = [(t >= idx).astype(float) for idx in indices]
     cols.extend(step_cols)
@@ -871,31 +877,25 @@ def fit_level_shift(
     )
 
 
-def detect_variance_change(
+def _detect_variance_change_detail(
     resid: pd.Series,
     *,
     min_segment: int = 14,
     alpha: float = VARIANCE_ALPHA,
-    n_resamples: int = 999,
+    n_resamples: int = VARIANCE_RESAMPLES,
     seed: int = SEED,
-) -> VarianceChange | None:
-    """Detect a sustained change in residual spread (volatility) without max-selection bias.
-
-    Applies the moving-block bootstrap CUSUM test (`inference.block_bootstrap_test`) to the
-    Brown-Forsythe absolute deviations |r_t - median(r)| (robust to heavy tails and
-    autocorrelation). Equivalent to an autocorrelation-robust Inclan-Tiao (1994) CUSUM-of-spread
-    test; returns None when the series is shorter than `2 * min_segment`.
-    """
+) -> tuple[VarianceChange | None, bool]:
+    """Run Brown-Forsythe moving-block bootstrap spread test and report `few_blocks`."""
     if not 0 < alpha < 1:
         raise ValueError("alpha must be strictly between 0 and 1")
     data = _dated(resid).dropna()
     n = len(data)
     if n < 2 * min_segment:
-        return None
+        return None, False
     values = data.to_numpy(dtype=float)
     abs_dev = np.abs(values - np.median(values))
     if np.ptp(abs_dev) == 0:
-        return VarianceChange(detected=False, date=None, ratio=None, p_value=1.0)
+        return VarianceChange(detected=False, date=None, ratio=None, p_value=1.0), False
     path = np.abs(_cusum(abs_dev))[:-1]
     window = slice(min_segment - 1, n - min_segment)
     split = min_segment + int(np.argmax(path[window]))
@@ -909,13 +909,38 @@ def detect_variance_change(
     sd_before = float(np.std(values[:split], ddof=1)) if split >= 2 else 0.0
     sd_after = float(np.std(values[split:], ddof=1)) if (n - split) >= 2 else 0.0
     ratio = None if sd_before <= 0 else sd_after / sd_before
+    suppressed = bool(bt.p_value <= alpha and ratio is not None and bt.few_blocks)
     detected = bool(bt.p_value <= alpha and ratio is not None and not bt.few_blocks)
-    return VarianceChange(
-        detected=detected,
-        date=data.index[split].date() if detected else None,
-        ratio=ratio,
-        p_value=bt.p_value,
+    return (
+        VarianceChange(
+            detected=detected,
+            date=data.index[split].date() if detected else None,
+            ratio=ratio,
+            p_value=bt.p_value,
+        ),
+        suppressed,
     )
+
+
+def detect_variance_change(
+    resid: pd.Series,
+    *,
+    min_segment: int = 14,
+    alpha: float = VARIANCE_ALPHA,
+    n_resamples: int = VARIANCE_RESAMPLES,
+    seed: int = SEED,
+) -> VarianceChange | None:
+    """Detect a sustained change in residual spread (volatility) without max-selection bias.
+
+    Applies the moving-block bootstrap CUSUM test (`inference.block_bootstrap_test`) to the
+    Brown-Forsythe absolute deviations |r_t - median(r)| (robust to heavy tails and
+    autocorrelation). Equivalent to an autocorrelation-robust Inclan-Tiao (1994) CUSUM-of-spread
+    test; returns None when the series is shorter than `2 * min_segment`.
+    """
+    result, _ = _detect_variance_change_detail(
+        resid, min_segment=min_segment, alpha=alpha, n_resamples=n_resamples, seed=seed
+    )
+    return result
 
 
 # --- Forecast -------------------------------------------------------------------------------
@@ -1253,15 +1278,30 @@ def analyze_timeseries(
             "level_shift_ci_high": level_shift.ci_high,
         }
         notes.append(
-            f"Explicit level-shift intervention ({format_change(level_shift.size, unit)}, 95% CI "
+            "Explicit trend- and seasonal-adjusted level-shift intervention "
+            f"({format_change(level_shift.size, unit)}, 95% CI "
             f"[{format_change(level_shift.ci_low, unit)}, "
             f"{format_change(level_shift.ci_high, unit)}]) was removed before STL so the trend "
             "does not smear backward."
         )
+        # Keep executive prose consistent with the trend- and weekday-adjusted intervention size
+        # while still disclosing the raw deseasonalized mean shift used by CUSUM.
+        if not few_blocks:
+            moved = "rose" if level_shift.size > 0 else "fell"
+            p_text = _format_cusum_p(cusum_p, changepoints[0].p_value)
+            ci_lo_txt = format_change(level_shift.ci_low, unit)
+            ci_hi_txt = format_change(level_shift.ci_high, unit)
+            raw_txt = format_change(abs(changepoints[0].magnitude), unit)
+            takeaway = (
+                f"The trend- and weekday-adjusted level {moved} by "
+                f"{format_change(abs(level_shift.size), unit)} "
+                f"(95% CI [{ci_lo_txt}, {ci_hi_txt}]) from {level_shift.date.isoformat()} "
+                f"({p_text}; raw deseasonalized mean shift {raw_txt})."
+            )
 
     # Variance-change test on final STL residuals (Wave 5 pin 9).
     final_resid = pd.Series([pt.resid for pt in stl_points], index=data.index)
-    variance_change = detect_variance_change(
+    variance_change, variance_suppressed = _detect_variance_change_detail(
         final_resid, min_segment=min_segment, seed=seed
     )
     if variance_change is not None:
@@ -1281,17 +1321,23 @@ def analyze_timeseries(
             and variance_change.p_value <= var_floor + 1e-12
             else format_p(variance_change.p_value)
         )
+        if variance_change.detected and variance_change.date is not None:
+            var_note = (
+                f"Residual spread changed around {variance_change.date.isoformat()} "
+                f"({ratio_txt}, {var_p_txt})."
+            )
+        elif variance_suppressed:
+            var_note = (
+                f"Spread-change test suppressed: fewer than {MIN_BLOCKS} moving blocks fit "
+                f"in the residual series ({ratio_txt}, {var_p_txt})."
+            )
+        else:
+            var_note = f"No sustained shift in residual spread detected ({ratio_txt}, {var_p_txt})."
         checks.append(
             assumption(
                 "Constant residual spread",
-                not variance_change.detected,
-                (
-                    f"Residual spread changed around {variance_change.date.isoformat()} "
-                    f"({ratio_txt}, {var_p_txt})."
-                    if variance_change.detected and variance_change.date is not None
-                    else f"No sustained shift in residual spread detected ({ratio_txt}, "
-                    f"{var_p_txt})."
-                ),
+                not variance_change.detected and not variance_suppressed,
+                var_note,
             )
         )
         if variance_change.detected and variance_change.date is not None:
@@ -1313,9 +1359,8 @@ def analyze_timeseries(
         ahead = forecast(fit_series, horizon, period=season, unit=unit)
         points = ahead.points
         forecast_fit_from = fit_series.index[0].date()
-        use_trend = ",Ad," in ahead.model if ahead.model.startswith("ETS(") else None
         backtest = backtest_forecast(
-            fit_series, horizon, period=season, model_trend=use_trend
+            fit_series, horizon, period=season, model_trend=None
         )
         caveats = _forecast_caveats(data, fit_series, points, changepoints, backtest)
         takeaway += f" {ahead.interpretation.executive.takeaway}"

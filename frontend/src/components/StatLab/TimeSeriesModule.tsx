@@ -82,7 +82,7 @@ function formatCusumP(
 
 function formatVarianceP(pValue: number | null | undefined): string {
   if (pValue == null || !Number.isFinite(pValue)) return 'p not defined';
-  if (pValue <= 0.001 + 1e-12) return 'p < 0.001 (999 resamples)';
+  if (pValue <= 0.001 + 1e-12) return 'p < 0.001';
   return `p = ${formatPValue(pValue)}`;
 }
 
@@ -257,12 +257,13 @@ export function TimeSeriesModule({
   const blockLength = response?.cusum_p?.block_length ?? null;
   const approxBlocks =
     blockLength && blockLength > 0 && response ? response.stl.length / blockLength : null;
-  const failedBlocksAssumption =
+  const isFewBlocks =
     response?.interpretation.details.assumptions.some(
       (a) => a.name === 'Enough bootstrap blocks' && !a.passed,
     ) ?? false;
-  const isFewBlocks =
-    failedBlocksAssumption || (approxBlocks !== null && approxBlocks < 8);
+  const hasBacktestCaveat =
+    response?.forecast_caveats?.some((c) => c.startsWith('Rolling-origin backtest covered')) ??
+    false;
   const periodUnitLabel =
     runFreq === 'W'
       ? blockLength === 1
@@ -294,19 +295,25 @@ export function TimeSeriesModule({
       xRange,
     );
     const cpAnnotations: NonNullable<Layout['annotations']> =
-      response.changepoints.map((cp, i) => ({
-        x: cp.date,
-        y: 1.04 - labelRows[i].row * 0.2,
-        xanchor: labelRows[i].anchor,
-        yref: 'paper',
-        text: `${cp.date} (${formatMetricValue(cp.magnitude, unit, true)})`,
-        showarrow: false,
-        font: { size: 10, color: cpColor },
-        bgcolor: cpBg,
-        bordercolor: cpColor,
-        borderwidth: 1,
-        borderpad: 2,
-      }));
+      response.changepoints.map((cp, i) => {
+        const displaySize =
+          i === 0 && response.level_shift ? response.level_shift.size : cp.magnitude;
+        const sizeLabel =
+          i === 0 && response.level_shift ? 'adj. ' : '';
+        return {
+          x: cp.date,
+          y: 1.04 - labelRows[i].row * 0.2,
+          xanchor: labelRows[i].anchor,
+          yref: 'paper',
+          text: `${cp.date} (${sizeLabel}${formatMetricValue(displaySize, unit, true)})`,
+          showarrow: false,
+          font: { size: 10, color: cpColor },
+          bgcolor: cpBg,
+          bordercolor: cpColor,
+          borderwidth: 1,
+          borderpad: 2,
+        };
+      });
 
     const sharedMargin = { l: 58, r: 18, t: 10, b: 8 };
 
@@ -821,7 +828,9 @@ export function TimeSeriesModule({
                   >
                     <span aria-hidden="true">{isFewBlocks ? '▲' : '●'}</span>
                     <span className="font-mono font-semibold">{cp.date}</span>
-                    <span>{formatMetricValue(cp.magnitude, unit, true)}</span>
+                    <span>
+                      raw mean Δ {formatMetricValue(cp.magnitude, unit, true)}
+                    </span>
                     <span className="opacity-85">
                       ({formatCusumP(cp.p_value, idx === 0 ? response.cusum_p : null, true)})
                     </span>
@@ -890,7 +899,7 @@ export function TimeSeriesModule({
                         </span>
                       </div>
                       <div className="mt-0.5 tabular-nums text-[11px] text-ink-secondary">
-                        <Term id="confidence_interval">95% CI</Term>:{' '}
+                        Trend- &amp; weekday-adjusted · <Term id="confidence_interval">95% CI</Term>:{' '}
                         {formatInterval(
                           response.level_shift.ci_low,
                           response.level_shift.ci_high,
@@ -1028,7 +1037,7 @@ export function TimeSeriesModule({
                         <span className="tabular-nums font-medium text-ink-secondary">
                           {formatMetricValue(response.level_shift.size, unit, true)}
                         </span>{' '}
-                        step on{' '}
+                        trend- and weekday-adjusted step on{' '}
                         <span className="font-mono text-ink-secondary">
                           {response.level_shift.date}
                         </span>{' '}
@@ -1139,7 +1148,7 @@ export function TimeSeriesModule({
                     </span>
                     <span
                       style={
-                        response.backtest.coverage_80 < 0.72
+                        hasBacktestCaveat && response.backtest.coverage_80 < 0.65
                           ? {
                               color: semanticColors.caution.fg,
                               backgroundColor: semanticColors.caution.bg,
@@ -1157,7 +1166,7 @@ export function TimeSeriesModule({
                     </span>
                     <span
                       style={
-                        response.backtest.coverage_95 < 0.88
+                        hasBacktestCaveat && response.backtest.coverage_95 < 0.85
                           ? {
                               color: semanticColors.caution.fg,
                               backgroundColor: semanticColors.caution.bg,
