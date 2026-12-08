@@ -44,9 +44,9 @@ export function TrendLensBanner({
           <span
             key={`${cp.metric}-${cp.date}`}
             data-trend-event={related ? 'related_event' : 'changepoint'}
-            className="inline-flex flex-wrap items-center gap-1 tabular-nums"
+            className="tabular-nums"
           >
-            <span aria-hidden="true" className="text-[9px] text-ink-muted">
+            <span aria-hidden="true" className="mr-1 text-[9px] text-ink-muted">
               ◆
             </span>
             <span>

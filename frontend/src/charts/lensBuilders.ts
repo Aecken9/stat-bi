@@ -607,6 +607,8 @@ function buildChannelBreakdownChart(
       type: 'category',
       categoryorder: 'array',
       categoryarray: categories,
+      // Room right of the last bar for its rate label.
+      range: [-0.5, categories.length - 0.5 + 0.35],
       tickfont,
     },
     yaxis: {
