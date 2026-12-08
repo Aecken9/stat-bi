@@ -569,11 +569,33 @@ def simpson(
     changes = [proportion_difference(a.orders, a.sessions, b.orders, b.sessions)
                for a, b in split.cells]  # fmt: skip
     sign = sign_test([c.diff_pp for c in changes])
-    together = (
-        f"{count} of {count} moving together is unlikely by chance alone ({format_p(sign.p_value)})"
-    )
+    if sign.p_value < ALPHA:
+        together = (
+            f"{count} of {count} moving together is unlikely by chance alone "
+            f"({format_p(sign.p_value)})"
+        )
+    else:  # too few channels for the direction alone to mean much
+        together = (
+            f"with only {count} channels, all moving the same way is common by chance alone "
+            f"({format_p(sign.p_value)})"
+        )
     if all(c.ci_low_pp <= 0 <= c.ci_high_pp for c in changes):
-        together += ", though no single channel's change is clear on its own"
+        together += ", and no single channel's change is clear on its own"
+    try:
+        cmh: CmhResult | None = cochran_mantel_haenszel(
+            [a.orders for a, _ in split.cells],
+            [a.sessions for a, _ in split.cells],
+            [b.orders for _, b in split.cells],
+            [b.sessions for _, b in split.cells],
+        )
+    except InsufficientDataError:
+        cmh = None
+    size = (
+        " How large the within-channel change is remains uncertain "
+        f"(Cochran-Mantel-Haenszel {format_p(cmh.p_value)})."
+        if cmh is not None and cmh.p_value >= ALPHA
+        else ""
+    )
     first, last = split.overall
     blended = 100 * (last.orders / last.sessions - first.orders / first.sessions)
     relative = 100 * blended / (100 * first.orders / first.sessions)
@@ -595,7 +617,7 @@ def simpson(
             f"{_signed(shift_pp, 'pp')} (from {shifted.share_a_pct:.1f}% to "
             f"{shifted.share_b_pct:.1f}%). The rate vs mix breakdown puts "
             f"{_signed(result.mix_effect_pp, 'pp')} on the mix and "
-            f"{_signed(result.rate_effect_pp, 'pp')} on the channels' own rates."
+            f"{_signed(result.rate_effect_pp, 'pp')} on the channels' own rates.{size}"
         ),
         "evidence_level": "descriptive",
         "evidence": {
@@ -608,6 +630,7 @@ def simpson(
             "shifted_channel_share_change_pp": shift_pp,
             "channels_up": sum(1 for c in changes if c.diff_pp > 0),
             "sign_test_p_value": sign.p_value,
+            **({} if cmh is None else {"cmh_p_value": cmh.p_value}),
         },
         "investigate": _preset(
             "hypothesis",
@@ -619,10 +642,30 @@ def simpson(
 
 
 def _signed(value: float, unit: str) -> str:
-    """3 significant figures with a real minus sign: "−0.71 pp", "+13.9 pp", "−5.47%"."""
-    sign = "+" if value > 0 else "\u2212" if value < 0 else ""
-    text = f"{abs(value):,.0f}" if abs(value) >= 1000 else f"{abs(value):.3g}"
+    """3 significant figures with a real minus sign: "−0.710 pp", "+13.9 pp", "−5.47%"."""
+    rounded = float(f"{abs(value):.3g}")
+    if abs(value) >= 999.5:  # never exponent form: keep every integer digit
+        text = f"{abs(value):,.0f}"
+    elif rounded == 0:
+        text = "0"
+    else:  # keep trailing zeros: 0.710, 2.00
+        text = f"{rounded:.{max(0, 2 - math.floor(math.log10(rounded)))}f}"
+    sign = "" if text == "0" else "+" if value > 0 else "\u2212"
     return f"{sign}{text}%" if unit == "%" else f"{sign}{text} {unit}"
+
+
+def tied_ranks(values: list[float], tolerance: float = 1e-4) -> list[int]:
+    """Rank 1 for the highest value. Values within `tolerance` of the one above them share its
+    rank (competition ranking: 1, 1, 3), so optimizer noise does not order equal estimates."""
+    order = sorted(range(len(values)), key=lambda i: -values[i])
+    ranks = [0] * len(values)
+    for position, index in enumerate(order):
+        ranks[index] = position + 1
+        if position:
+            previous = order[position - 1]
+            if values[previous] - values[index] <= tolerance:
+                ranks[index] = ranks[previous]
+    return ranks
 
 
 def _count(n: int, noun: str) -> str:
@@ -666,7 +709,7 @@ def small_sample(campaigns: pd.DataFrame, filters: Mapping[str, Any]) -> dict[st
         "title": "The top campaign is a small-sample mirage",
         "summary": (
             f"{lead} on {_count(top.trials, 'session')} ({top.raw_pct:.1f}%). Its small-sample "
-            f"adjusted rate, pulled toward the portfolio average because so few sessions cannot "
+            f"adjusted rate, pulled toward the portfolio average since so few sessions cannot "
             f"support the raw rate, is {top.shrunk_pct:.1f}% and ranks {top.shrunk_rank} of "
             f"{len(result.rows)}."
         ),

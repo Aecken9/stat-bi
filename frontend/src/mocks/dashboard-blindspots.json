@@ -26,8 +26,8 @@
       "severity": "critical",
       "target": "channel",
       "title": "Conversion rose in every channel while the total fell",
-      "summary": "Conversion rose in all 6 channels from 2026-Q2 to 2026-Q3: 6 of 6 moving together is unlikely by chance alone (p = 0.031), though no single channel's change is clear on its own. The blended rate moved −0.329 pp (−2.46%) as the traffic mix shifted: Paid Social's share moved +11 pp (from 12.0% to 23.0%). The rate vs mix breakdown puts −0.733 pp on the mix and +0.404 pp on the channels' own rates.",
-      "evidence": {"rate_effect_pp": 0.4042, "mix_effect_pp": -0.7333, "paid_social_share_change_pp": 11.0, "channels_up": 6, "sign_test_p_value": 0.03125},
+      "summary": "Conversion rose in all 6 channels from 2026-Q2 to 2026-Q3: 6 of 6 moving together is unlikely by chance alone (p = 0.031), and no single channel's change is clear on its own. The blended rate moved −0.329 pp (−2.46%) as the traffic mix shifted: Paid Social's share moved +11.0 pp (from 12.0% to 23.0%). The rate vs mix breakdown puts −0.733 pp on the mix and +0.404 pp on the channels' own rates. How large the within-channel change is remains uncertain (Cochran-Mantel-Haenszel p = 0.30).",
+      "evidence": {"rate_effect_pp": 0.4042, "mix_effect_pp": -0.7333, "paid_social_share_change_pp": 11.0, "channels_up": 6, "sign_test_p_value": 0.03125, "cmh_p_value": 0.3036},
       "evidence_level": "descriptive",
       "investigate": {
         "module": "hypothesis",
@@ -41,7 +41,7 @@
       "severity": "warn",
       "target": "campaigns",
       "title": "The top campaign is a small-sample mirage",
-      "summary": "Alumni Pilot leads on 18 sessions (27.8%). Its small-sample adjusted rate, pulled toward the portfolio average because so few sessions cannot support the raw rate, is 13.3% and ranks 7 of 18.",
+      "summary": "Alumni Pilot leads on 18 sessions (27.8%). Its small-sample adjusted rate, pulled toward the portfolio average since so few sessions cannot support the raw rate, is 13.3% and ranks 7 of 18.",
       "evidence": {
         "campaign": "Alumni Pilot",
         "n_sessions": 18,

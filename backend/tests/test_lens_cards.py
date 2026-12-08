@@ -21,7 +21,11 @@ from app.services import blindspots as b
 NOVACART = {"dataset": "novacart"}
 STATISTICAL = {"filters": NOVACART, "lens": "statistical"}
 TRADITIONAL = {"filters": NOVACART, "lens": "traditional"}
-CAUSAL = re.compile(r"\b(caus\w*|drives?|drove|driven|because of|lifted|hurt|due to)\b", re.I)
+CAUSAL = re.compile(
+    r"\b(caus\w*|drives?|drove|driven|because|lifted|hurt|due to|led to|leads? to"
+    r"|result(s|ed)? in|impact\w*|boost\w*)\b",
+    re.I,
+)
 
 
 def post(client, url: str, body: dict[str, Any]) -> Any:
@@ -144,7 +148,9 @@ def test_channel_card_verdict_judges_the_blended_rate(channel):
     # CI spans 0 and reaches past -0.5 pp: inconclusive (API.md pin 1).
     assert verdict.ci_low < -0.5 < 0 < verdict.ci_high
     assert verdict.state == "inconclusive"
-    assert verdict.tost_p >= 0.025 and verdict.p_value >= 0.05
+    assert (verdict.ci_low, verdict.ci_high) == pytest.approx((-1.1473, 0.3604), abs=1e-4)
+    assert verdict.p_value == pytest.approx(0.3066, abs=1e-4)
+    assert verdict.tost_p == pytest.approx(0.3904, abs=1e-4)
     assert channel["comparison_window"] == "2026-Q3 vs 2026-Q2"
     assert channel["evidence_level"] == "descriptive"
 
@@ -178,8 +184,10 @@ def test_campaigns_shrink_within_channel_and_report_tau(campaigns):
     s.CampaignsLensAdditions.model_validate(overlay)
     hierarchy = overlay["hierarchy"]
     assert hierarchy["level"] == "channel"
-    # Campaigns within a channel are compatible with no real difference at all.
-    assert hierarchy["tau_pp"] == pytest.approx(0.0012, abs=1e-3)
+    # Campaigns within a channel are compatible with no real difference at all: the fit sits at
+    # the optimizer's lower bound, reported as zero.
+    assert (hierarchy["tau_pp"], hierarchy["tau_at_zero"]) == (0.0, True)
+    assert hierarchy["omega_pp"] > 0
     assert hierarchy["tau_ci_pp"][0] == 0.0
     assert hierarchy["tau_ci_pp"][1] == pytest.approx(1.848, abs=1e-3)
     assert {c["channel"] for c in hierarchy["channels"]} == {
@@ -210,6 +218,22 @@ def test_campaigns_keep_the_t3_numbers_and_add_the_adjusted_rate(campaigns):
         "Win-Back Series"
     )
     assert top["adjusted_pct"] == pytest.approx(17.825, abs=1e-3)
+    # tau = 0 pools each channel's campaigns: equal adjusted rates share the better rank.
+    for row in lens.values():
+        same = [r for r in lens.values() if abs(r["adjusted_pct"] - row["adjusted_pct"]) < 1e-4]
+        assert {r["adjusted_rank"] for r in same} == {row["adjusted_rank"]}
+    assert sorted({r["adjusted_rank"] for r in lens.values()}) == [1, 5, 8, 14]
+
+
+def test_campaign_statistics_are_deterministic(api_client, campaigns):
+    again = post(api_client, "/api/dashboard/chart/campaigns", STATISTICAL)
+    assert again["lens_overlay"] == campaigns["lens_overlay"]
+
+
+def test_tied_ranks_share_the_better_rank():
+    assert b.tied_ranks([13.06967, 17.8, 13.069669, 13.069668, 9.0]) == [2, 1, 2, 2, 5]
+    assert b.tied_ranks([3.0, 2.0, 1.0]) == [1, 2, 3]
+    assert b.tied_ranks([]) == []
 
 
 def test_revenue_ranks_share_ties():
@@ -231,6 +255,7 @@ def test_a_channel_filter_keeps_the_hierarchy(api_client):
     body = {"filters": NOVACART | {"channels": ["Email"]}, "lens": "statistical"}
     overlay = post(api_client, "/api/dashboard/chart/campaigns", body)["lens_overlay"]
     assert [c["channel"] for c in overlay["hierarchy"]["channels"]] == ["Email"]
+    assert overlay["hierarchy"]["omega_pp"] is None  # one channel: no between-channel spread
     assert all("adjusted_pct" in row for row in overlay["rows"])
 
 
@@ -270,6 +295,17 @@ def test_the_simpson_blindspot_states_the_sign_test(api_client):
     assert "unlikely by chance alone (p = 0.031)" in simpson["summary"]
     assert "no single channel's change is clear on its own" in simpson["summary"]
     assert "−0.982 pp on the mix and +0.589 pp" in simpson["summary"]
+    assert simpson["evidence"]["cmh_p_value"] == pytest.approx(0.1270, abs=1e-4)
+    assert "How large the within-channel change is remains uncertain (" in simpson["summary"]
+
+
+def test_the_simpson_blindspot_does_not_claim_a_sign_test_it_lacks(api_client):
+    body = {"filters": NOVACART | {"channels": ["Email", "Direct", "Paid Social"]}}
+    spots = post(api_client, "/api/dashboard/blindspots", body)["blindspots"]
+    simpson = next(spot for spot in spots if spot["kind"] == "simpson")
+    assert simpson["evidence"]["sign_test_p_value"] == pytest.approx(0.25)
+    assert "unlikely" not in simpson["summary"]
+    assert "common by chance alone (p = 0.25)" in simpson["summary"]
 
 
 # --- Labels ----------------------------------------------------------------------------------
@@ -286,8 +322,9 @@ def test_period_and_range_names():
 
 @pytest.mark.parametrize(
     ("value", "unit", "text"),
-    [(-0.7099, "pp", "−0.71 pp"), (13.86, "pp", "+13.9 pp"), (-5.469, "%", "−5.47%"),
-     (0.0, "pp", "0 pp"), (1234.5, "%", "+1,234%")],
+    [(-0.7099, "pp", "−0.710 pp"), (13.86, "pp", "+13.9 pp"), (-5.469, "%", "−5.47%"),
+     (0.0, "pp", "0 pp"), (1234.5, "%", "+1,234%"), (999.7, "%", "+1,000%"),
+     (2.0, "pp", "+2.00 pp"), (0.0004, "pp", "+0.000400 pp"), (-0.00001, "pp", "−0.0000100 pp")],
 )  # fmt: skip
 def test_signed_numbers_use_three_significant_figures(value, unit, text):
     assert b._signed(value, unit) == text

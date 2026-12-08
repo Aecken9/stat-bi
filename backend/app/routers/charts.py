@@ -35,11 +35,13 @@ from app.services.blindspots import (
     promo_models,
     range_name,
     revenue_ranks,
+    tied_ranks,
 )
 from app.services.distributions import describe
 from app.services.hypothesis import wilson_ci
 
 Card = dict[str, Any]
+TAU_FLOOR = 1e-3  # logit-scale SD; the REML optimizer's lower bound is 1e-4
 Chart = (
     tuple[dict[str, Any], dict[str, Any] | None]
     | tuple[dict[str, Any], dict[str, Any] | None, Card]
@@ -262,13 +264,20 @@ def _add_hierarchy(overlay: dict[str, Any], frame: pd.DataFrame) -> None:
         return
     per_session, revenue_rank = revenue_ranks(frame)
     tau_ci = (tree.tau_ci_low_pp, tree.tau_ci_high_pp)
+    # A fit at the optimizer's lower bound is a variance of zero, not a tiny positive one.
+    tau_at_zero = tree.tau < TAU_FLOOR
+    adjusted_ranks = tied_ranks([unit.adjusted_pct for unit in tree.units])
     overlay["hierarchy"] = {
         "level": "channel",
         "method": "Campaigns shrunk toward their channel, channels toward the overall rate "
         "(two-level normal model on the empirical logit, REML)",
-        "tau_pp": tree.tau_pp,
+        "tau_pp": 0.0 if tau_at_zero else tree.tau_pp,
+        "tau_at_zero": tau_at_zero,
         "tau_ci_pp": None if None in tau_ci else list(tau_ci),
-        "omega_pp": 100 * tree.omega * (tree.overall_pct / 100) * (1 - tree.overall_pct / 100),
+        # A single channel says nothing about the spread between channels.
+        "omega_pp": None
+        if len(tree.groups) < 2
+        else 100 * tree.omega * (tree.overall_pct / 100) * (1 - tree.overall_pct / 100),
         "overall_pct": tree.overall_pct,
         "channels": [
             {
@@ -282,14 +291,14 @@ def _add_hierarchy(overlay: dict[str, Any], frame: pd.DataFrame) -> None:
         ],
         "draws": tree.n_draws,
     }
-    for row, unit, usd, rank in zip(
-        overlay["rows"], tree.units, per_session, revenue_rank, strict=True
+    for row, unit, usd, rank, adjusted_rank in zip(
+        overlay["rows"], tree.units, per_session, revenue_rank, adjusted_ranks, strict=True
     ):
         row |= {
             "adjusted_pct": unit.adjusted_pct,
             "cred_low_pct": unit.ci_low_pct,
             "cred_high_pct": unit.ci_high_pct,
-            "adjusted_rank": unit.rank,
+            "adjusted_rank": adjusted_rank,  # equal adjusted rates share the better rank
             "rank_low": unit.rank_low,
             "rank_high": unit.rank_high,
             "revenue_per_session": usd,
