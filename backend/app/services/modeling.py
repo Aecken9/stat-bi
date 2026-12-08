@@ -40,6 +40,7 @@ VIF_LIMIT = 5.0
 # Treatment VIF at which the controls explain 60% of the treatment's variation (R2 = 1 - 1/VIF):
 # the adjusted estimate then leans on the few rows where treatment and controls disagree.
 TREATMENT_VIF_WARN = 2.5
+MIN_CLUSTERS = 30  # cluster-robust errors are unreliable below roughly 30-50 clusters
 INFLUENCE_TOP = 10  # influential rows listed, largest Cook's distance first
 COMMON_OUTCOME = 0.15  # a 0/1 outcome this common converts odds ratios with sqrt(OR)
 PROMO_DISCOUNT = 0.20  # SAVE20 takes 20% off gross revenue (DATA_SPEC)
@@ -557,7 +558,7 @@ def naive_vs_adjusted(
     unit: Unit | None = None,
     names: Mapping[str, str] | None = None,
     clusters: Sequence | None = None,
-    cluster_name: str = "cluster",
+    cluster_name: str = "group",
     row_ids: Sequence[int | str] | None = None,
     huber: bool = False,
 ) -> ModelComparison:
@@ -644,29 +645,46 @@ def naive_vs_adjusted(
         else None
     )
     n_clusters = None if codes is None else int(np.unique(codes).size)
+    clustered = False
     if family == "ols":
         bp_p = float(het_breuschpagan(np.asarray(result.resid), matrix)[1])
         single_row = _single_row_terms(design)
         if single_row is None:
             hc3 = tuple(r.get_robustcov_results(cov_type="HC3") for r in tables)
+        treated = {c for block in treatment_blocks for c in block.columns}
+        exposed = [term for term in single_row or [] if term in treated]
         if codes is not None:
             if n_clusters is None or n_clusters < 2:
                 raise InsufficientDataError("clustered errors need at least two clusters")
-            covariance = f"{cluster_name}-clustered"
-            tables = tuple(
-                r.get_robustcov_results(cov_type="cluster", groups=codes) for r in tables
-            )
-            errors_note = (
-                f"Intervals and p-values use standard errors clustered by {cluster_name} "
-                f"({n_clusters:,} clusters), which also allow unequal variance."
-            )
+            if exposed:
+                # A leverage-1 row is fitted exactly: its residual is 0, so any sandwich
+                # estimator, clustered ones included, ignores that row's own noise.
+                errors_note = (
+                    "A row has leverage 1 (for example a level seen once) and "
+                    f"{', '.join(exposed)} depends on it, so clustered errors would understate "
+                    "its uncertainty; classical standard errors are used and are not reliable "
+                    "here."
+                )
+            else:
+                clustered = True
+                covariance = f"{cluster_name}-clustered"
+                tables = tuple(
+                    r.get_robustcov_results(cov_type="cluster", groups=codes) for r in tables
+                )
+                errors_note = (
+                    f"Intervals and p-values use standard errors clustered by {cluster_name} "
+                    f"({n_clusters:,} clusters), which also allow unequal variance."
+                )
+                if single_row:
+                    errors_note += (
+                        f" The errors for {', '.join(single_row)} rest on a single row and are "
+                        "not reliable."
+                    )
         elif single_row is None:
             if bp_p < 0.05:
                 covariance, tables = "HC3", hc3
                 errors_note = "Intervals and p-values use HC3 robust standard errors."
         elif bp_p < 0.05:
-            treated = {c for block in treatment_blocks for c in block.columns}
-            exposed = [term for term in single_row if term in treated]
             why = "HC3 is undefined because a row has leverage 1 (for example a level seen once)."
             if exposed:
                 errors_note = (
@@ -728,11 +746,22 @@ def naive_vs_adjusted(
         share = 100 * max(0.0, 1 - 1 / treatment_vif)
         checks.append(
             assumption(
-                f"Treatment overlap (treatment VIF < {TREATMENT_VIF_WARN:g})",
+                f"Treatment not explained by the controls (treatment VIF < {TREATMENT_VIF_WARN:g})",
                 treatment_vif < TREATMENT_VIF_WARN,
                 f"The controls explain {share:.0f}% of the variation in "
                 f"{_prose_term(predictors[0], names or {})} (VIF {treatment_vif:.2f}); the "
-                "higher this is, the fewer comparable rows the adjusted estimate rests on.",
+                "higher this is, the fewer comparable rows the adjusted estimate rests on. VIF "
+                "measures collinearity only: it cannot see a group that never gets the "
+                "treatment.",
+            )
+        )
+    if clustered and n_clusters is not None:
+        checks.append(
+            assumption(
+                f"At least {MIN_CLUSTERS} clusters",
+                n_clusters >= MIN_CLUSTERS,
+                f"{n_clusters:,} {cluster_name} clusters; clustered errors are unreliable with "
+                "few clusters.",
             )
         )
     statistics: dict[str, float | None] = {
@@ -743,7 +772,7 @@ def naive_vs_adjusted(
         "max_vif": max_vif,
         "treatment_vif": treatment_vif,
         "n": len(frame),
-        "clusters": n_clusters,
+        "clusters": n_clusters if clustered else None,
     }
     if family == "ols":
         residuals = np.asarray(result.resid, dtype=float)
@@ -841,8 +870,8 @@ def naive_vs_adjusted(
         standardized=_standardized(adjusted, design, scaled),
         e_value=_e_value(adjusted_primary, family, y),
         influence=_influence(design, y, ids) if family == "ols" else None,
-        clustered=codes is not None,
-        n_clusters=n_clusters,
+        clustered=clustered,
+        n_clusters=n_clusters if clustered else None,
         huber=_huber(y, design, primary, alpha) if huber and family == "ols" else None,
     )
 
@@ -902,7 +931,7 @@ def promo_plausibility(
     without_wholesale: float | None = None,
     n_wholesale: int = 0,
 ) -> str | None:
-    """A warning when the promo's adjusted association exceeds the code's face value.
+    """A warning when the promo's adjusted association is a cost larger than the code's face value.
 
     `face_value` is the average discount a promo row received: 20% of the gross revenue of the
     average SAVE20 order (`per="order"`), or of a SAVE20 customer's SAVE20 orders
@@ -910,7 +939,8 @@ def promo_plausibility(
     from the model or from a few rows, not from the discount. `before_discount` marks an outcome
     recorded before the discount (gross revenue), which the code does not lower directly.
     """
-    if not (math.isfinite(estimate) and face_value > 0) or abs(estimate) <= face_value:
+    # Only a cost can be checked against the discount; a gain may come from larger baskets.
+    if not (math.isfinite(estimate) and face_value > 0) or -estimate <= face_value:
         return None
     where = "the average SAVE20 order" if per == "order" else "the average SAVE20 customer"
     text = (

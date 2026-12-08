@@ -22,11 +22,13 @@ from app.routers.common import (
     with_statistics,
 )
 from app.schemas import (
+    Assumption,
     DistributionRequest,
     DistributionResponse,
     Filters,
     HypothesisRequest,
     HypothesisResponse,
+    Interpretation,
     RegressionRequest,
     RegressionResponse,
     RegressionSensitivity,
@@ -46,6 +48,7 @@ from app.services.distributions import (
     trim_sensitivity,
 )
 from app.services.hypothesis import compare_two_groups, wilson_ci
+from app.services.interpret import assumption
 from app.services.modeling import (
     PROMO_DISCOUNT,
     ModelComparison,
@@ -366,7 +369,9 @@ def statlab_regression(body: RegressionRequest, db: Db) -> Any:
             sensitivity.append(
                 RegressionSensitivity(
                     kind="robust_huber",
-                    label="Huber robust regression (downweights extreme rows)",
+                    label=(
+                        "Huber robust regression (downweights extreme rows; errors not clustered)"
+                    ),
                     estimate=models.huber.estimate,
                     ci_low=models.huber.ci_low,
                     ci_high=models.huber.ci_high,
@@ -423,6 +428,17 @@ def statlab_regression(body: RegressionRequest, db: Db) -> Any:
     if novacart and term == "promo" and body.family == "ols":
         plausibility = _promo_plausibility(frame, models, basis, body.outcome, without, n_wholesale)
     interpretation = models.interpretation
+    if novacart and term == "promo" and n_wholesale and _promo_never_reaches(frame, models, basis):
+        interpretation = with_assumption(
+            interpretation,
+            assumption(
+                "Every group can receive the treatment",
+                False,
+                f"The {n_wholesale} wholesale "
+                f"{'customers' if basis == 'per_customer' else 'orders'} never use SAVE20, so "
+                "the model compares them with no promo rows at all; see the row without them.",
+            ),
+        )
     if origins:
         interpretation = with_note(interpretation, profiler.origin_note(origins))
     if novacart and body.family == "ols":
@@ -457,7 +473,26 @@ def statlab_regression(body: RegressionRequest, db: Db) -> Any:
         "exclude_segment": body.exclude_segment,
         "clustered_by": "customer_id" if models.clustered else None,
     }
-    return {key: value for key, value in response.items() if value is not None}
+    # Pin 7 fields are sent as null where they do not apply (uploads, logit), so every
+    # response carries the fixture's keys.
+    return response
+
+
+def _promo_never_reaches(frame: pd.DataFrame, models: ModelComparison, basis: str) -> bool:
+    """Whether no wholesale row in the fit used SAVE20 (no overlap for that group)."""
+    rows = frame.iloc[models.kept]
+    if basis == "per_customer":
+        wholesale, promo = rows["is_wholesale"], rows["promo"]
+    else:
+        wholesale, promo = rows["_is_wholesale"], rows["_promo_flag"]
+    return not bool(promo[wholesale.astype(bool)].astype(bool).any())
+
+
+def with_assumption(interpretation: Interpretation, check: Assumption) -> Interpretation:
+    """A copy with one more entry in `details.assumptions`."""
+    copy = interpretation.model_copy(deep=True)
+    copy.details.assumptions.append(check)
+    return copy
 
 
 def _main_label(basis: str, body: RegressionRequest, models: ModelComparison) -> str:

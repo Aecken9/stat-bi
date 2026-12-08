@@ -1256,7 +1256,8 @@ export function RegressionModule({
               </h4>
               <p className="mt-0.5 text-xs text-ink-muted">
                 If these disagree, the number depends on modelling choices; a randomized holdout
-                settles it.
+                settles it. Huber downweights the largest rows, so it understates an association
+                that grows with size, such as a percentage discount.
               </p>
               <div className="mt-2 grid grid-cols-1 gap-4 xl:grid-cols-2">
                 <div className="min-w-0">

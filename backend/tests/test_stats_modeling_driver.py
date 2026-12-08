@@ -116,6 +116,33 @@ def test_customer_clustered_errors_match_statsmodels():
     assert "customer-clustered" in result.interpretation.details.notes
 
 
+def test_a_treatment_resting_on_one_row_keeps_classical_errors_even_when_clustered():
+    # One promo order: it is fitted exactly (leverage 1), so its residual is 0 and any
+    # sandwich, clustered or not, would ignore its noise (stats-verifier BLOCKER).
+    rng = np.random.default_rng(8)
+    df = pd.DataFrame({"y": rng.normal(50, 15, 68), "c": rng.normal(size=68)})
+    df["x"] = 0.0
+    df.loc[0, "x"] = 1.0
+    df.loc[0, "y"] = 15.0
+    result = naive_vs_adjusted(df, "y", "x", ["c"], clusters=list(range(68)))
+    classical = smf.ols("y ~ x + c", data=df).fit()
+    assert not result.clustered and result.n_clusters is None
+    assert result.treatment.p_value == pytest.approx(classical.pvalues["x"])
+    variance = next(
+        a for a in result.interpretation.details.assumptions if a.name == "Homoscedastic residuals"
+    )
+    assert "classical standard errors are used and are not reliable" in variance.note
+
+
+def test_few_clusters_are_flagged():
+    df = promo_frame(400)
+    result = fit(df, clusters=(df.index % 12).tolist(), cluster_name="customer")
+    check = next(
+        a for a in result.interpretation.details.assumptions if a.name == "At least 30 clusters"
+    )
+    assert not check.passed and check.note.startswith("12 customer clusters")
+
+
 def test_missing_cluster_ids_are_clusters_of_one():
     df = promo_frame(600)
     ids = [None if i % 3 == 0 else int(c) for i, c in enumerate(df["customer"])]
@@ -254,4 +281,6 @@ def test_plausibility_warning_compares_the_association_with_the_face_value():
     assert "−$32.6 per order" in text
     gross = promo_plausibility(-40.2, 34.7, per="order", before_discount=True)
     assert "recorded before the discount" in gross
-    assert "average SAVE20 customer" in promo_plausibility(90.0, 78.8, per="customer")
+    assert "average SAVE20 customer" in promo_plausibility(-90.0, 78.8, per="customer")
+    # Only a cost is checked against the discount: a gain may come from larger baskets.
+    assert promo_plausibility(50.0, 34.7, per="order") is None

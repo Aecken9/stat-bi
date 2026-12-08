@@ -95,7 +95,7 @@
     },
     {
       "kind": "robust_huber",
-      "label": "Huber robust regression (downweights extreme rows)",
+      "label": "Huber robust regression (downweights extreme rows; errors not clustered)",
       "estimate": -20.96,
       "ci_low": -23.61,
       "ci_high": -18.31,

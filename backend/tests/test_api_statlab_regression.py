@@ -50,7 +50,7 @@ def test_default_promo_model_is_an_adjusted_association_with_diagnostics(api_cli
     assert scaled["promo"] == promo["estimate"]
     assert scaled["tenure_days"] == pytest.approx(-7.13, abs=0.01)  # per 2 SD of tenure
     assert payload["control_warnings"] == []
-    assert "exclude_segment" not in payload
+    assert payload["exclude_segment"] is None
 
 
 def test_sensitivity_rows_trace_the_estimate_to_six_wholesale_orders(api_client):
@@ -76,6 +76,9 @@ def test_sensitivity_rows_trace_the_estimate_to_six_wholesale_orders(api_client)
     assert "−$41.4 per order" in warning
     assert "about $34.7 on the average SAVE20 order" in warning
     assert "without them it is −$32.6 per order" in warning
+    checks = {a["name"]: a for a in payload["interpretation"]["details"]["assumptions"]}
+    assert not checks["Every group can receive the treatment"]["passed"]
+    assert checks["At least 30 clusters"]["passed"]
     labels = [entry["label"] for entry in payload["sql"]]
     assert "Regression frame: net_margin per customer" in labels
 
@@ -85,7 +88,7 @@ def test_excluding_wholesale_removes_the_implausible_size(api_client):
     promo = next(c for c in payload["adjusted"] if c["term"] == "promo")
     assert promo["estimate"] == pytest.approx(-32.564, abs=0.001)
     assert payload["exclude_segment"] == "wholesale"
-    assert "plausibility_warning" not in payload
+    assert payload["plausibility_warning"] is None
     assert list(sensitivity(payload)) == ["main", "robust_huber", "per_customer"]
     assert sensitivity(payload)["per_customer"]["estimate"] == pytest.approx(49.73, abs=0.01)
 
@@ -102,11 +105,26 @@ def test_per_customer_basis_includes_customers_who_did_not_buy(api_client):
     payload = regression(api_client, outcome_basis="per_customer")
     assert payload["outcome_basis"] == "per_customer"
     assert payload["fit"]["n"] == 4478
-    assert "clustered_by" not in payload  # one row per customer
+    assert payload["clustered_by"] is None  # one row per customer
     promo = next(c for c in payload["adjusted"] if c["term"] == "promo")
     assert promo["estimate"] == pytest.approx(21.41, abs=0.01)
     assert list(sensitivity(payload)) == ["main", "robust_huber", "without_wholesale"]
     assert "zeros included" in payload["interpretation"]["details"]["notes"]
+
+
+def test_a_single_promo_order_is_not_made_significant_by_clustering(api_client):
+    # stats-verifier's case: 68 Standard orders in one week, one of them SAVE20 (leverage 1).
+    filters = {
+        "dataset": "novacart",
+        "tiers": ["Standard"],
+        "date_from": "2026-02-05",
+        "date_to": "2026-02-11",
+    }
+    payload = regression(api_client, filters=filters, controls=["tenure_days"])
+    promo = next(c for c in payload["adjusted"] if c["term"] == "promo")
+    assert payload["clustered_by"] is None
+    assert promo["p_value"] > 0.05
+    assert promo["ci_low"] < 0 < promo["ci_high"]
 
 
 def test_post_treatment_controls_are_warned_about(api_client):
@@ -148,5 +166,5 @@ def test_logit_reports_its_diagnostics_without_clustering(api_client):
     )
     assert payload["treatment"].startswith("channel[")
     assert [row["kind"] for row in payload["sensitivity"]] == ["main"]
-    assert "clustered_by" not in payload and "influence" not in payload
+    assert payload["clustered_by"] is None and payload["influence"] is None
     assert payload["e_value"]["estimate"] >= 1
