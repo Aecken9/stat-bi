@@ -563,6 +563,46 @@ export const GLOSSARY = {
       'Alumni Pilot converted 4 of 18 sessions (22.2% raw), but the model pulls it to 14.8%, 95% credible interval 12.0–18.0% — the same as its Referral siblings; rank range 2–13 means it cannot be separated from its peers.',
     technical: '95% empirical-Bayes / hierarchical posterior credible interval',
   },
+  difference_in_differences: {
+    id: 'difference_in_differences',
+    label: 'Difference-in-differences',
+    plain:
+      'How much one segment changed after a dated event, minus how much a comparable segment changed over the same weeks.',
+    why: 'Subtracting the comparison segment’s change removes seasonality and shocks that hit both segments, so the remaining gap is the part tied to the event—provided the two segments were moving together beforehand.',
+    example:
+      'After Aug 12, NovaCart mobile checkout latency rose 170 ms while desktop moved −1.2 ms, a difference-in-differences of +172 ms (95% CI +165 to +178 ms).',
+    technical: 'Difference-in-differences (DiD) on weekly treated-minus-control gaps',
+  },
+  parallel_trends: {
+    id: 'parallel_trends',
+    label: 'Parallel trends',
+    plain:
+      'The assumption that, without the event, the treated and comparison segments would have kept moving together.',
+    why: 'If the segments were already drifting apart before the event, the before/after gap mixes the event with that drift, and the estimate cannot be read as the event’s impact.',
+    example:
+      'In the 8 weeks before Aug 12, the mobile-minus-desktop latency gap moved +0.01 ms per week (p = 0.99): no sign the two devices were drifting apart.',
+    technical: 'Parallel-trends assumption; pre-period slope t-test on the gap',
+  },
+  event_study: {
+    id: 'event_study',
+    label: 'Event study',
+    plain:
+      'A week-by-week view of the gap between the two segments, compared with the last week before the event.',
+    why: 'Weeks before the event should sit near zero; a pattern there is an early warning that the comparison is not fair, and weeks after show whether the impact appeared at once and lasted.',
+    example:
+      'For NovaCart mobile vs desktop latency, the 7 pre-event weeks stay within ±9.2 ms of week −1, then the gap jumps by about +164 ms in the first week after Aug 12 and stays there.',
+    technical: 'Event-study leads and lags relative to period −1',
+  },
+  cluster_robust_se: {
+    id: 'cluster_robust_se',
+    label: 'Week-clustered standard error',
+    plain:
+      'An uncertainty estimate that treats each week, not each visit, as one independent piece of evidence.',
+    why: 'Visits in the same week share outages, promotions and traffic swings, so counting every visit separately makes the result look far more certain than it is.',
+    example:
+      'The Aug 12 latency estimate uses 16 weekly gaps (15 degrees of freedom), giving a standard error of 3.03 ms instead of treating about 16,700 sessions as independent.',
+    technical: 'Cluster-robust standard error across relative-week bins, t(G − 1)',
+  },
 } as const satisfies Record<string, Omit<GlossaryEntry, 'id'> & { id: string }>;
 
 export type TermId = keyof typeof GLOSSARY;

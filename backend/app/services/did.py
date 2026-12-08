@@ -90,18 +90,21 @@ def weekly_cells(
     frame["date"] = pd.to_datetime(frame["date"])
     frame = frame[(frame["date"] >= pd.Timestamp(first)) & (frame["date"] <= pd.Timestamp(last))]
     frame["rel_period"] = relative_period(frame["date"], event_date)
-    sums = frame.groupby(["rel_period", "arm"])[["n", "total"]].sum().unstack("arm")
+    # An arm with no rows in a bin unstacks to NaN: it has 0 rows and a 0 total.
+    sums = frame.groupby(["rel_period", "arm"])[["n", "total"]].sum().unstack("arm").fillna(0)
     calendar = pd.date_range(first, last)
     days = pd.Series(relative_period(calendar, event_date)).value_counts()
     rows = []
     for w in range(-pre_weeks, post_weeks):
         n_days = int(days.get(w, 0))
-        if n_days == 0 or w not in sums.index:
+        # Flows count a bin without rows as zero; a mean needs rows in both arms.
+        if n_days == 0 or (w not in sums.index and kind != "per_day"):
             continue
+        cell = sums.loc[w] if w in sums.index else None
         values, counts = {}, {}
         for arm in ("treated", "control"):
-            n = float(sums.loc[w].get(("n", arm), 0) or 0)
-            total = float(sums.loc[w].get(("total", arm), 0) or 0)
+            n = float(cell.get(("n", arm), 0)) if cell is not None else 0.0
+            total = float(cell.get(("total", arm), 0)) if cell is not None else 0.0
             counts[arm] = int(n)
             if kind == "per_day":
                 values[arm] = scale * total / n_days
@@ -138,14 +141,14 @@ def daily_points(
     first, last = max(start, span[0]), min(end, span[1])
     frame = daily.copy()
     frame["date"] = pd.to_datetime(frame["date"])
-    sums = frame.groupby(["date", "arm"])[["n", "total"]].sum().unstack("arm")
+    sums = frame.groupby(["date", "arm"])[["n", "total"]].sum().unstack("arm").fillna(0)
     points = []
     for day in pd.date_range(first, last) if first <= last else []:
         values, counts = {}, {}
         for arm in ("treated", "control"):
             row = sums.loc[day] if day in sums.index else None
-            n = float(row.get(("n", arm), 0) or 0) if row is not None else 0.0
-            total = float(row.get(("total", arm), 0) or 0) if row is not None else 0.0
+            n = float(row.get(("n", arm), 0)) if row is not None else 0.0
+            total = float(row.get(("total", arm), 0)) if row is not None else 0.0
             counts[arm] = int(n)
             values[arm] = scale * total if kind == "per_day" else (scale * total / n if n else None)
         if values["treated"] is None or values["control"] is None:

@@ -110,6 +110,27 @@ def test_weekly_cells_pool_rows_and_count_missing_days_as_zero_for_flows():
     assert short.set_index("rel_period").loc[0].treated_value == pytest.approx(40 / 3)
 
 
+def test_a_bin_missing_one_arm_counts_zero_for_flows_and_drops_for_means():
+    daily = pd.DataFrame(
+        [
+            {"date": EVENT - dt.timedelta(1), "arm": "treated", "n": 2, "total": 14.0},
+            {"date": EVENT, "arm": "treated", "n": 2, "total": 14.0},
+            {"date": EVENT, "arm": "control", "n": 1, "total": 7.0},
+        ]
+    )
+    flows = did.weekly_cells(daily, EVENT, 2, 1, kind="per_day", span=SPAN)
+    assert flows["rel_period"].tolist() == [-2, -1, 0]  # week -2 has no rows: zero, kept
+    week = flows.set_index("rel_period").loc[-1]
+    assert (week.treated_value, week.control_value) == (pytest.approx(2.0), 0.0)
+    assert (week.treated_n, week.control_n) == (2, 0)
+    means = did.weekly_cells(daily, EVENT, 2, 1, kind="mean", span=SPAN)
+    assert means["rel_period"].tolist() == [0]
+    points = did.daily_points(daily, EVENT, 1, 1, kind="mean", span=SPAN)
+    assert [p["rel_period"] for p in points] == [0]
+    points = did.daily_points(daily, EVENT, 1, 1, kind="per_day", span=SPAN)
+    assert len(points) == 14 and points[6]["control_value"] == 0.0
+
+
 # --- Known truths ---------------------------------------------------------------------------
 
 
@@ -276,14 +297,13 @@ ARM_WEEK_SD = 4.0  # shock shared by every row of one arm in one relative week
 NOISE_SD = 20.0
 
 
-def _simulate(step: float) -> dict[str, np.ndarray]:
+def _simulate(step: float, rng: np.random.Generator) -> dict[str, np.ndarray]:
     """Within-week shared shocks: independent relative weeks; each arm-week has its own shock
     shared by all of its rows, plus a common week shock and row noise.
 
     Returns the gap estimator's ATT, SE, p and CI per replication, the pre-trend p, and the
     naive observation-level OLS (y ~ treated * post) SE and p of the same contrast.
     """
-    rng = np.random.default_rng(SEED)
     g = G_PRE + G_POST
     rel = np.arange(-G_PRE, G_POST)
     post = rel >= 0
@@ -330,7 +350,7 @@ def _simulate(step: float) -> dict[str, np.ndarray]:
 
 @pytest.fixture(scope="module")
 def null_sim() -> dict[str, np.ndarray]:
-    return _simulate(0.0)
+    return _simulate(0.0, np.random.default_rng(SEED))
 
 
 def test_null_false_positive_rate_is_nominal(null_sim):
@@ -354,7 +374,8 @@ def test_pre_trend_test_has_nominal_size_under_parallel_trends(null_sim):
 
 
 def test_ci_coverage_with_a_planted_step():
-    sim = _simulate(10.0)
+    # Fresh draws, derived from SEED, independent of the null run's.
+    sim = _simulate(10.0, np.random.default_rng(SEED).spawn(1)[0])
     coverage = float(((sim["low"] <= 10) & (10 <= sim["high"])).mean())
     assert 0.935 <= coverage <= 0.965, coverage
     assert sim["att"].mean() == pytest.approx(10, abs=0.2)

@@ -154,10 +154,38 @@ def test_order_value_dollar_impact_is_att_times_orders(api_client, novacart, met
 
 
 @pytest.mark.parametrize("metric", ["sessions", "orders"])
-def test_flow_metrics_compare_per_day_counts(api_client, metric):
+def test_flow_metrics_compare_per_day_counts(api_client, novacart, metric):
     payload = api_client.post(URL, json=FLAGSHIP | {"metric": metric}).json()
     assert payload["unit"] == "count" and payload["verdict"]["basis"] == "per_day"
     assert payload["dollar_impact"] is None and payload["verdict"]["threshold"] is None
+    column = "session_id" if metric == "sessions" else "order_id"
+    frame = novacart.execute(
+        f"SELECT device, floor(date_diff('day', DATE '2026-08-12', date) / 7) AS w, "
+        f"COUNT({column}) AS k FROM vw_sessions WHERE device IN ('mobile', 'desktop') "
+        "AND date BETWEEN DATE '2026-06-17' AND DATE '2026-10-06' GROUP BY 1, 2"
+    ).df()
+    per_day = frame.pivot(index="w", columns="device", values="k").fillna(0) / 7
+    gap = per_day["mobile"] - per_day["desktop"]
+    expected = gap[gap.index >= 0].mean() - gap[gap.index < 0].mean()
+    assert payload["att"] == pytest.approx(expected, rel=1e-9)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        # Tablets have days (and weeks, once filtered) without orders.
+        {"metric": "gross_revenue", "treated": "tablet", "freq": "D"},
+        {
+            "metric": "orders",
+            "treated": "tablet",
+            "filters": {"dataset": "novacart", "channels": ["Referral"], "regions": ["Southwest"]},
+        },
+    ],
+)
+def test_an_arm_without_rows_in_a_week_or_day_is_not_an_error(api_client, change):
+    response = api_client.post(URL, json=FLAGSHIP | change)
+    assert response.status_code == 200, response.text
+    EventImpactResponse.model_validate(response.json())
 
 
 def test_daily_display_returns_one_point_per_day(api_client, flagship):
