@@ -925,3 +925,27 @@ threshold defaults, any generator change).
   - `DashboardGrid.tsx`: added local `aovSegmentRetry` counter to `aovSegmentKey` and wired AOV card `onRetry` to bump it.
   - `lensBuilders.ts`: consume server `distributions[].tail_dominated` and `wholesale_by_period` when present (falling back to client computation only in mock mode).
   - `frontend/src/mocks/dashboard-chart-aov.json`: restored original compact formatting (3-line diff).
+
+### L-LENS-CARDS — 2026-12-08 — Claude / Sonnet 5.5
+- Delivered:
+  - Channel card (D9): rate vs mix breakdown with bootstrap CIs (`blindspots.channel_changes`, `routers/charts.py` channel builder) drawn as a waterfall (Q2 13.06% → +0.589 pp rate → −0.982 pp mix → Q3 12.67%) and a per-channel change dot plot against zero (hollow = CI spans 0), blue/orange (`lensBuilders.buildChannelBreakdownChart`, `lens/ChannelOverlay.tsx`). Sign test, CMH and the blended-rate `verdict` on the card; wording "Conversion rose in all 6 channels"
+  - Campaigns card (D10): within-channel hierarchical shrinkage (`blindspots.campaign_hierarchy`), τ with its interval, credible and rank intervals, `adjusted_pct`; funnel plot stays default, plus "Adjusted ranking" (rank 2–13 labels) and "Revenue / session" (raw, session counts and a caveat beside it). T3 `shrunk_pct`/`shrunk_rank` unchanged
+  - Trend card (D11/D12): Aug 12 is `kind: "related_event"` ("related event (mobile checkout latency)"), no causal wording; Statistical Lens draws two stacked panels sharing the x-axis, monthly marks mid-month
+  - Every card (D14): one verdict or insight pill plus "n more findings", `comparison_window` under the subtitle, evidence badge (`lens/CardFields.tsx`, `lens/BlindspotPanel.tsx`, `DashboardGrid.tsx` `ChartCardShell`)
+  - Blindspots (D16): all 7 carry `evidence_level` (confounding = `adjusted_association`), causal-language pass, plain names ("small-sample adjusted rate", "rate vs mix breakdown"), 3-s.f. numbers with a real minus
+  - Tests: `backend/tests/test_lens_cards.py` (new), `test_api_story.py` wording; fixtures `dashboard-chart-{channel,campaigns,trend}.json`, `dashboard-blindspots.json`; screenshots `docs/img/w5-l-lens-cards-*.png`
+- Verified (rebased on `5de32a1`): `uv run python -m pytest -q`: 897 passed · `uv run ruff check .`: all passed (`ruff format --check` flags 5 files, all other lanes' code: charts.py AOV SQL, statlab.py, distributions.py, timeseries.py, test_api_endpoints.py) · `npm run lint` clean · `npm run build` and `VITE_USE_MOCKS=1 npm run build` ok · `npm run test:e2e` (lane config, ports 8016/5186): 15 passed
+- Reviews: `stats-verifier` reproduced every number; its BLOCKER (Simpson "unlikely by chance" printed whatever the sign-test p) and SHOULD/NITs are fixed in `cef30e5` (conditional wording + CMH caveat, tied adjusted ranks, τ reported as 0 at the optimizer floor with `tau_at_zero`, `omega_pp` null for one channel, robust 3-s.f. formatting, pinned verdict values, wider causal regex); not re-run through the verifier. `cross-reviewer`: no blockers; SHOULDs recorded here and in CCR #17. `ui-qa` (1440, 1024): the "n more findings" expander did not hide (fixed in `8b40852`) plus 6 minor issues, 5 fixed
+- Measured: blended Q2→Q3 −0.393 pp (−3.01%), Newcombe CI [−1.147, +0.360], p = 0.307, TOST p = 0.390 → inconclusive · rate effect +0.589 [−0.179, +1.342], mix −0.982 [−1.120, −0.850], total CI [−1.144, +0.336] (2,000 resamples) · 6/6 channels up, sign test p = 0.031 · CMH p = 0.127, MH OR 1.055 · τ = 0 pp (CI 0–1.85 pp): campaigns pool to their channel (Email 17.83%, Referral 14.75%, Paid Search 13.07%, Paid Social 9.07%) · Alumni Pilot raw 22.2% on 18 sessions → adjusted 14.75%, rank 2–13; T3 shrunk 14.221%, rank 7
+- Deviations from brief / new deps: no new deps.
+  - Not delivered: trend `expected_range` (pin 10), left for W6 L-VIZ; the trend `w5/` patch keeps only that part
+  - `ChartCardShell` is shared, so the AOV card (L-LAB-DIST) also gets the one-pill rule, the window line and the badge (D14 asks for the same placement on every card; its e2e passes)
+  - The blended verdict treats sessions as independent, not clustered by customer (audit D4)
+  - Traditional trend keeps its dual axis (D12 applied in the Lens only)
+  - Fields beyond the pins: `kitagawa.q2_rate_pct`/`q3_rate_pct`, `channels_down`, `cmh_odds_ratio`, `hierarchy.{tau_at_zero, omega_pp, overall_pct, channels[], draws}`, `rows[].{adjusted_rank, revenue_per_session_rank}`, blindspot evidence `channels_up`, `sign_test_p_value`, `cmh_p_value`; campaigns window suffix "· whole range"
+  - Where a statistic cannot be computed (a channel with no sessions in a quarter, under 3 campaigns) the key is omitted, which pin 5 reads as null
+  - Severity colours of blindspot pills (critical = red) are unchanged; the blue/orange rule is applied to the direction encodings
+- Open questions / follow-ups:
+  - CCR #17: `w5/dashboard-chart-{channel,campaigns}.json` and `w5/dashboard-blindspots.json` are fully applied but cannot be emptied while `test_w5_example_changes_its_fixture` requires a difference
+  - `frontend/src/explain` glossary has no entries for sign test, CMH or credible interval; those terms appear as plain text
+  - Revenue per session is a raw ranking (Alumni Pilot #1 on 18 sessions); an interval or shrinkage would be the next step
