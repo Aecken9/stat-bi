@@ -901,6 +901,7 @@ export function DashboardGrid({
             ...buildTraditionalCampaignsChart(campaignsData, showAllCampaigns),
             hasFunnel: false,
             hasAdjusted: false,
+            hasAdjustedRevenue: false,
           },
     [
       campaignsLensActive,
@@ -915,6 +916,7 @@ export function DashboardGrid({
         campaignLensMode,
         campaignsPlot.hasFunnel,
         campaignsPlot.hasAdjusted,
+        campaignsPlot.hasAdjustedRevenue,
       )
     : 'shrinkage';
 

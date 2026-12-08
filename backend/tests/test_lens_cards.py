@@ -252,12 +252,13 @@ def test_revenue_per_session_does_not_crown_a_small_campaign(campaigns):
     assert alumni["revenue_per_session_adjusted"] < high
     # Referral's adjusted conversion x Referral's AOV ($111.11); seeded draws for the interval.
     assert alumni["revenue_per_session_adjusted"] == pytest.approx(16.39, abs=0.01)
-    assert (low, high) == pytest.approx((6.19, 28.12), abs=0.01)
+    assert (low, high) == pytest.approx((11.95, 21.84), abs=0.01)
     assert model["aov_tau_usd"] == 0.0
-    assert model["order_sd_usd"] == pytest.approx(298.69, abs=0.01)  # all filtered orders
+    assert model["order_sd_usd"] == pytest.approx(105.76, abs=0.01)  # retail orders
     email = lens["Win-Back Series"]
     assert email["revenue_per_session_adjusted"] == pytest.approx(24.11, abs=0.01)
-    assert (email["revenue_rank_low"], email["revenue_rank_high"]) == (1, 12)
+    # 1-4 with 200k draws; 4000 seeded draws put the upper end at 4 or 5 depending on the seed.
+    assert email["revenue_rank_low"] == 1 and email["revenue_rank_high"] in (4, 5)
     first = [n for n, r in lens.items() if r.get("revenue_per_session_rank") == 1]
     assert sorted(first) == [
         "Cart Recovery", "VIP Early Access", "Weekly Newsletter", "Win-Back Series"
@@ -324,6 +325,63 @@ def test_revenue_per_session_keeps_a_large_campaigns_order_value():
     assert result.adjusted[4] / rate[4] < 400 - 50  # 6 orders: pulled toward the channel
     with pytest.raises(InsufficientDataError):
         b.revenue_per_session(frame, tree, order_sd=0.0)
+
+
+def test_order_value_draws_match_the_analytic_posterior():
+    """t > 0: each campaign's AOV given mu_c is N(B abar + (1 - B) mu_c, B s^2 / k), a campaign
+    without orders N(mu_c, t^2); mu_c ~ N(mean, 1 / sum 1 / (t^2 + s^2 / k)). Marginal variance
+    B s^2 / k + (1 - B)^2 Var(mu_c), checked by hand and against the draws' 95% interval."""
+    orders = np.array([200, 200, 200, 200, 6, 0, 200], dtype=float)
+    aov = np.array([50.0, 150.0, 90.0, 110.0, 400.0, 0.0, 100.0])
+    frame = pd.DataFrame(
+        {
+            "campaign_id": range(1, 8),
+            "channel": ["A"] * 7,
+            "sessions": [1000, 1000, 1000, 1000, 60, 40, 1000],
+            "orders": orders.astype(int),
+            "revenue": orders * aov,
+        }
+    )
+    value = b.order_value_posterior(frame, order_sd=60.0)
+    has = orders > 0
+    v = np.where(has, 60.0**2 / np.where(has, orders, 1), np.inf)
+    w = np.where(has, 1 / v, 0.0)
+    fixed = np.sum(w * aov) / w.sum()
+    q = np.sum(w * (aov - fixed) ** 2)
+    t2 = max(0.0, (q - 5) / (w.sum() - np.sum(w**2) / w.sum()))
+    assert value.t2 == pytest.approx(t2, rel=1e-9) and t2 > 0
+    w_re = np.where(has, 1 / (t2 + v), 0.0)
+    mu, var_mu = np.sum(w_re * aov) / w_re.sum(), 1 / w_re.sum()
+    weight = np.where(has, t2 / (t2 + v), 0.0)
+    expected_var = np.where(has, weight * np.where(has, v, 0.0), t2) + (1 - weight) ** 2 * var_mu
+    assert value.var == pytest.approx(expected_var, rel=1e-9)
+    assert value.mean == pytest.approx(np.where(has, weight * aov + (1 - weight) * mu, mu))
+    # A 200-order campaign is pinned near its own AOV.
+    assert np.sqrt(value.var[0]) < 6
+
+    draws = value.draw(np.random.default_rng(1), 200_000)
+    assert (draws >= 0).all()
+    width = np.diff(np.quantile(draws, [0.025, 0.975], axis=0), axis=0)[0]
+    assert width == pytest.approx(2 * 1.959964 * np.sqrt(expected_var), rel=0.02)
+    # Campaigns share mu_c: the covariance of two of them is (1 - B_i)(1 - B_j) Var(mu_c).
+    cov = np.cov(draws[:, 4], draws[:, 5])[0, 1]
+    assert cov == pytest.approx((1 - weight[4]) * var_mu, rel=0.15)  # Monte Carlo SE ~ 2.3
+
+
+def test_revenue_per_session_never_goes_negative(api_client):
+    """Filtered slices with few orders (they reached -$59 before the floor): every bound of
+    gross revenue per session stays at or above zero."""
+    for extra in (
+        {"regions": ["West"]},
+        {"tiers": ["VIP"]},
+        {"devices": ["tablet"]},
+        {"date_from": "2026-07-01", "date_to": "2026-09-30"},
+    ):
+        body = {"filters": NOVACART | extra, "lens": "statistical"}
+        rows = post(api_client, "/api/dashboard/chart/campaigns", body)["lens_overlay"]["rows"]
+        lows = [r["revenue_per_session_cred_low"] for r in rows]
+        assert len(lows) == 18, extra
+        assert min(lows) >= 0, extra
 
 
 def test_revenue_per_session_without_orders_is_not_certain():

@@ -1378,11 +1378,13 @@ export function buildCampaignsLensChart(
   totalCount: number;
   hasFunnel: boolean;
   hasAdjusted: boolean;
+  hasAdjustedRevenue: boolean;
 } {
   const merged = mergeCampaigns(data, overlay);
   const hasFunnel = Boolean(overlay?.funnel);
   const hasAdjusted = hasAdjustedRates(merged);
-  const effectiveMode = effectiveCampaignMode(mode, hasFunnel, hasAdjusted);
+  const hasRevenue = hasAdjustedRevenue(merged);
+  const effectiveMode = effectiveCampaignMode(mode, hasFunnel, hasAdjusted, hasRevenue);
 
   const result =
     effectiveMode === 'funnel'
@@ -1398,6 +1400,7 @@ export function buildCampaignsLensChart(
     totalCount: merged.length,
     hasFunnel,
     hasAdjusted,
+    hasAdjustedRevenue: hasRevenue,
   };
 }
 
@@ -1406,9 +1409,10 @@ export function effectiveCampaignMode(
   mode: CampaignLensMode,
   hasFunnel: boolean,
   hasAdjusted: boolean,
+  hasRevenue: boolean = hasAdjusted,
 ): CampaignLensMode {
   if (mode === 'funnel') return hasFunnel ? 'funnel' : 'shrinkage';
-  if (mode === 'revenue') return hasAdjusted ? 'revenue' : 'shrinkage';
+  if (mode === 'revenue') return hasRevenue ? 'revenue' : 'shrinkage';
   return 'shrinkage';
 }
 
@@ -1438,6 +1442,11 @@ function isAdjusted(m: MergedCampaign): m is AdjustedCampaign {
 
 export function hasAdjustedRates(merged: MergedCampaign[]): boolean {
   return merged.length > 0 && merged.every(isAdjusted);
+}
+
+/** True when the API sent the small-sample adjusted revenue per session (it needs 2+ orders). */
+export function hasAdjustedRevenue(merged: MergedCampaign[]): boolean {
+  return merged.some((m) => m.lens?.revenue_per_session_adjusted != null);
 }
 
 /** "rank 1–6", or "rank 3" when the interval is a single rank. */
@@ -1614,31 +1623,35 @@ function buildRevenueChart(
       hovertemplate:
         '<b>%{y}</b> (%{customdata[0]})<br>Raw %{customdata[2]} per session on %{customdata[1]} sessions<extra></extra>',
     },
-    {
+  ];
+  // Ranked campaigns in the adjusted colour; the ones too small to rank in grey, whisker too.
+  for (const ranked of [true, false]) {
+    const pick = (m: MergedCampaign) => isRanked(m) === ranked && hasInterval(m);
+    if (!visible.some(pick)) continue;
+    const color = ranked ? theme.colors.adjusted : theme.colors.neutral;
+    traces.push({
       type: 'scatter',
       mode: 'markers',
-      name: 'Small-sample adjusted (95% credible interval)',
+      name: ranked
+        ? 'Small-sample adjusted (95% credible interval)'
+        : 'Too few sessions to rank (adjusted, 95% credible interval)',
       y: labels,
-      x: visible.map((m) => (hasInterval(m) ? m.lens!.revenue_per_session_adjusted : null)),
+      x: visible.map((m) => (pick(m) ? m.lens!.revenue_per_session_adjusted : null)),
       customdata,
-      marker: {
-        symbol: 'diamond',
-        size: 9,
-        color: visible.map((m) => (isRanked(m) ? theme.colors.adjusted : theme.colors.neutral)),
-      },
+      marker: { symbol: 'diamond', size: 9, color },
       error_x: {
         type: 'data',
         symmetric: false,
-        array: visible.map((m) => spread(m, 'high')),
-        arrayminus: visible.map((m) => spread(m, 'low')),
-        color: theme.colors.adjusted,
+        array: visible.map((m) => (pick(m) ? spread(m, 'high') : 0)),
+        arrayminus: visible.map((m) => (pick(m) ? spread(m, 'low') : 0)),
+        color,
         thickness: 1.5,
         width: 3,
       },
       hovertemplate:
         '<b>%{y}</b> (%{customdata[0]})<br>Small-sample adjusted $%{x:.2f} per session (95% credible interval %{customdata[3]})<br>%{customdata[4]}<extra></extra>',
-    },
-  ];
+    });
+  }
   const layout: Partial<Layout> = {
     xaxis: {
       title: { text: 'Revenue per session (USD)' },

@@ -864,7 +864,8 @@ export function computeDistributionStats(
 export function formatPValue(pValue: number): string {
   if (!Number.isFinite(pValue)) return 'p = n/a';
   if (pValue < 0.001) return 'p < 0.001';
-  if (pValue < 0.01) return `p = ${pValue.toFixed(3)}`;
+  // Same rule as the API's prose (interpret.format_p): "p = 0.031", "p = 0.31".
+  if (pValue < 0.095) return `p = ${pValue.toFixed(3)}`;
   return `p = ${pValue.toFixed(2)}`;
 }
 

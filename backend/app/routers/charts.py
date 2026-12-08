@@ -333,8 +333,12 @@ def _revenue_per_session(
     frame: pd.DataFrame, tree: Any, queries: Queries, filters: Filters
 ) -> RevenuePerSession | None:
     """Small-sample adjusted revenue per session; None without two orders to measure the
-    spread of order values."""
-    values = queries.run(bi_queries.get_order_values, filters, periods=None)["gross_revenue"]
+    spread of order values. The spread is that of retail orders: wholesale orders are a few
+    very large ones, never attributed to a campaign (all orders when fewer than two are retail).
+    """
+    orders = queries.run(bi_queries.get_order_values, filters, periods=None)
+    retail = orders.loc[~orders["is_wholesale"].eq(True), "gross_revenue"]  # NULL = retail
+    values = retail if retail.count() >= 2 else orders["gross_revenue"]
     if values.count() < 2:
         return None
     try:

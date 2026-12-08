@@ -354,6 +354,103 @@ class RevenuePerSession:
     )
 
 
+@dataclass(frozen=True)
+class OrderValuePosterior:
+    """Each campaign's mean order value (USD), shrunk toward its channel's (normal model).
+
+    Given the channel mean mu_c, a_i ~ N(B_i abar_i + (1 - B_i) mu_c, B_i s^2 / k_i) with
+    B_i = t^2 / (t^2 + s^2 / k_i); a campaign without orders has B_i = 0 and draws
+    N(mu_c, t^2). mu_c ~ N(`channel_mean`, `channel_var`), shared by the channel's campaigns,
+    so the marginal variance is `var` = B_i s^2 / k_i + (1 - B_i)^2 Var(mu_c) (t^2 + Var(mu_c)
+    without orders).
+    """
+
+    member: np.ndarray  # channel index of each campaign
+    mean: np.ndarray
+    var: np.ndarray
+    weight: np.ndarray  # B_i
+    aov: np.ndarray  # abar_i (the channel mean for a campaign without orders)
+    own_sd: np.ndarray  # SD given mu_c
+    channel_mean: np.ndarray
+    channel_var: np.ndarray
+    t2: float
+
+    def draw(self, rng: np.random.Generator, n_draws: int) -> np.ndarray:
+        """Joint draws, (n_draws, campaigns), floored at 0: an order is never worth less."""
+        mu = self.channel_mean + np.sqrt(self.channel_var) * rng.standard_normal(
+            (n_draws, self.channel_mean.size)
+        )
+        values = (
+            (1 - self.weight) * mu[:, self.member]
+            + self.weight * self.aov
+            + self.own_sd * rng.standard_normal((n_draws, self.member.size))
+        )
+        return np.maximum(values, 0.0)
+
+
+def order_value_posterior(campaigns: pd.DataFrame, order_sd: float) -> OrderValuePosterior:
+    """Shrink each campaign's AOV toward its channel's, for a `get_campaigns` frame.
+
+    s = `order_sd` is the SD of one order's value; t^2, the between-campaign variance of AOV
+    within channels, is the DerSimonian-Laird estimate around the order-weighted channel AOVs.
+    mu_c is the random-effects mean (weights 1 / (t^2 + s^2 / k_j)) with variance 1 / (sum of
+    the weights). A channel without orders falls back to the overall AOV with the spread of
+    one order.
+    """
+    if not np.isfinite(order_sd) or order_sd <= 0:
+        raise InsufficientDataError("revenue per session needs the spread of order values")
+    orders = campaigns["orders"].to_numpy(dtype=float)
+    revenue = campaigns["revenue"].to_numpy(dtype=float)
+    has = orders > 0
+    if not has.any():
+        raise InsufficientDataError("revenue per session needs at least one order")
+    groups = np.asarray([str(c) for c in campaigns["channel"]])
+    _, member = np.unique(groups, return_inverse=True)
+    g, m = int(member.max()) + 1, orders.size
+
+    channel_orders = np.bincount(member, weights=orders, minlength=g)
+    channel_revenue = np.bincount(member, weights=revenue, minlength=g)
+    overall_aov = float(revenue.sum() / orders.sum())
+    fixed_aov = np.divide(
+        channel_revenue, channel_orders, out=np.full(g, overall_aov), where=channel_orders > 0
+    )
+    aov = np.divide(revenue, orders, out=fixed_aov[member].copy(), where=has)
+    s2 = np.divide(order_sd**2, orders, out=np.full(m, np.inf), where=has)
+    w = np.where(has, 1 / s2, 0.0)
+    q = float(np.sum(w * (aov - fixed_aov[member]) ** 2))
+    w_c = np.bincount(member, weights=w, minlength=g)
+    w2_c = np.bincount(member, weights=w**2, minlength=g)
+    denominator = float(w.sum()) - float(
+        np.sum(np.divide(w2_c, w_c, out=np.zeros(g), where=w_c > 0))
+    )
+    df = int(has.sum()) - int(np.count_nonzero(w_c))
+    t2 = max(0.0, (q - df) / denominator) if denominator > 0 else 0.0
+
+    w_re = np.where(has, 1 / (t2 + s2), 0.0)
+    w_re_c = np.bincount(member, weights=w_re, minlength=g)
+    channel_mean = np.divide(
+        np.bincount(member, weights=w_re * aov, minlength=g),
+        w_re_c,
+        out=np.full(g, overall_aov),
+        where=w_re_c > 0,
+    )
+    channel_var = np.divide(1.0, w_re_c, out=np.full(g, float(order_sd) ** 2), where=w_re_c > 0)
+    aov = np.where(has, aov, channel_mean[member])
+    weight = np.where(has, t2 / (t2 + np.where(has, s2, 1.0)), 0.0)
+    own_var = np.where(has, weight * np.where(has, s2, 0.0), t2)
+    return OrderValuePosterior(
+        member=member,
+        mean=weight * aov + (1 - weight) * channel_mean[member],
+        var=own_var + (1 - weight) ** 2 * channel_var[member],
+        weight=weight,
+        aov=aov,
+        own_sd=np.sqrt(own_var),
+        channel_mean=channel_mean,
+        channel_var=channel_var,
+        t2=t2,
+    )
+
+
 def revenue_per_session(
     campaigns: pd.DataFrame,
     tree: HierarchicalShrinkage,
@@ -367,61 +464,20 @@ def revenue_per_session(
     of `tree.units`, as `campaign_hierarchy` returns them).
 
     Conversion: the joint posterior of `tree` (logit scale; rebuilt from its tau and omega the
-    way `hierarchical_shrinkage` builds it). Order value: each campaign's mean order value
-    a_i ~ N(m_c + B_i (a_i - m_c), B_i s^2 / k_i) with B_i = t^2 / (t^2 + s^2 / k_i), where
-    s is `order_sd`, the SD of one order's value, and t^2 the between-campaign variance of AOV
-    within channels (DerSimonian-Laird around the order-weighted channel AOVs). The channel
-    mean m_c is the random-effects mean (weights 1 / (t^2 + s^2 / k_j)) with variance
-    1 / sum of those weights, shared by the channel's campaigns through (1 - B_i) m_c. A
-    channel without orders falls back to the overall AOV with the spread of one order.
-
-    The dashboard passes the SD over all filtered orders (it has no per-campaign order values):
-    on NovaCart $299 against about $120 within campaigns, so the order-value part of the
-    intervals is about 2.5 times too wide there. Point estimates and ranks do not move while
-    t = 0. Empirical Bayes: t and the conversion variances are plugged in.
+    way `hierarchical_shrinkage` builds it). Order value: `order_value_posterior`, drawn jointly
+    and floored at 0, so a draw of revenue per session is never negative. The dashboard passes
+    the SD of retail order values (wholesale orders are a separate channel of a few very large
+    orders, none attributed to a campaign). Empirical Bayes: t and the conversion variances
+    are plugged in. Known limit: that SD spans all retail orders, most of them without a
+    campaign; the spread within campaigns is somewhat larger (pooled about $120 vs $106 on
+    NovaCart), so the order-value part of the intervals is slightly narrow. A campaign-orders
+    spread needs `campaign_id` in the order query.
     """
-    if not np.isfinite(order_sd) or order_sd <= 0:
-        raise InsufficientDataError("revenue per session needs the spread of order values")
     alpha = 1 - CI_LEVEL
     sessions = campaigns["sessions"].to_numpy(dtype=float)
     orders = campaigns["orders"].to_numpy(dtype=float)
-    revenue = campaigns["revenue"].to_numpy(dtype=float)
-    groups = np.asarray([str(c) for c in campaigns["channel"]])
-    names, member = np.unique(groups, return_inverse=True)
-    m, g = sessions.size, names.size
-
-    # Order value, shrunk toward the channel's AOV.
-    has = orders > 0
-    if not has.any():
-        raise InsufficientDataError("revenue per session needs at least one order")
-    channel_orders = np.bincount(member, weights=orders, minlength=g)
-    channel_revenue = np.bincount(member, weights=revenue, minlength=g)
-    overall_aov = float(revenue.sum() / orders.sum())
-    fixed_aov = np.divide(
-        channel_revenue, channel_orders, out=np.full(g, overall_aov), where=channel_orders > 0
-    )
-    aov = np.divide(revenue, orders, out=fixed_aov[member].copy(), where=has)
-    s2 = np.divide(order_sd**2, orders, out=np.full(m, np.inf), where=has)
-    w = np.where(has, 1 / s2, 0.0)
-    q = float(np.sum(w * (aov - fixed_aov[member]) ** 2))
-    w_c = np.bincount(member, weights=w, minlength=g)
-    w2_c = np.bincount(member, weights=w**2, minlength=g)
-    denominator = float(np.sum(np.divide(w2_c, w_c, out=np.zeros(g), where=w_c > 0)))
-    denominator = float(w.sum()) - denominator
-    df = int(has.sum()) - int(np.count_nonzero(w_c))
-    t2 = max(0.0, (q - df) / denominator) if denominator > 0 else 0.0
-    weight = np.where(has, t2 / (t2 + np.where(has, s2, 1.0)), 0.0)
-    own_sd = np.sqrt(weight * np.where(has, s2, 0.0))
-    # Random-effects channel mean (equal to the order-weighted AOV when t = 0) and its SD.
-    w_re = np.where(has, 1 / (t2 + s2), 0.0)
-    w_re_c = np.bincount(member, weights=w_re, minlength=g)
-    channel_aov = np.divide(
-        np.bincount(member, weights=w_re * aov, minlength=g),
-        w_re_c,
-        out=np.full(g, overall_aov),
-        where=w_re_c > 0,
-    )
-    mean_sd = np.divide(1.0, np.sqrt(w_re_c), out=np.full(g, float(order_sd)), where=w_re_c > 0)
+    value = order_value_posterior(campaigns, order_sd)
+    member, g, m = value.member, value.channel_mean.size, sessions.size
 
     # Conversion: the hierarchy's joint posterior on the logit scale.
     k = orders
@@ -435,14 +491,8 @@ def revenue_per_session(
 
     rng = np.random.default_rng(seed)
     rate = special.expit(theta + rng.standard_normal((n_draws, m)) @ chol.T)
-    channel_mean = channel_aov + mean_sd * rng.standard_normal((n_draws, g))
-    order_value = (
-        channel_mean[:, member]
-        + weight * (aov - channel_aov[member])
-        + own_sd * rng.standard_normal((n_draws, m))
-    )
-    draws = rate * order_value
-    adjusted = special.expit(theta) * (channel_aov[member] + weight * (aov - channel_aov[member]))
+    draws = rate * value.draw(rng, n_draws)
+    adjusted = special.expit(theta) * value.mean
     low, high = np.quantile(draws, [alpha / 2, 1 - alpha / 2], axis=0)
 
     rankable = sessions >= min_sessions
@@ -458,14 +508,14 @@ def revenue_per_session(
         for j, i in enumerate(index):
             rank[i], rank_low[i], rank_high[i] = point[j], int(lows[j]), int(highs[j])
     return RevenuePerSession(
-        raw=(revenue / sessions).tolist(),
+        raw=(campaigns["revenue"].to_numpy(dtype=float) / sessions).tolist(),
         adjusted=adjusted.tolist(),
         cred_low=low.tolist(),
         cred_high=high.tolist(),
         rank=rank,
         rank_low=rank_low,
         rank_high=rank_high,
-        aov_tau_usd=math.sqrt(t2),
+        aov_tau_usd=math.sqrt(value.t2),
         order_sd_usd=float(order_sd),
         min_sessions=min_sessions,
         draws=n_draws,

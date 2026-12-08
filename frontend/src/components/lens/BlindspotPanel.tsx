@@ -93,12 +93,19 @@ const EVIDENCE_LABELS: Record<string, string> = {
   campaigns_tested: 'campaigns tested',
   significant_after_bh: 'significant after BH',
   min_q_value: 'smallest q',
+  channels_up: 'channels up',
+  sign_test_p_value: 'sign test p',
+  cmh_p_value: 'CMH p',
+  z_p_value: 'z-test p',
 };
 
 const EVIDENCE_TERMS: Partial<Record<string, TermId>> = {
   p_value: 'p_value',
   naive_p_value: 'p_value',
   adjusted_p_value: 'p_value',
+  sign_test_p_value: 'p_value',
+  cmh_p_value: 'p_value',
+  z_p_value: 'p_value',
   rate_effect_pp: 'kitagawa',
   mix_effect_pp: 'kitagawa',
   shrunk_pct: 'eb_shrinkage',
@@ -135,7 +142,7 @@ function formatEvidenceValue(key: string, value: number | string): string {
   if (!Number.isFinite(value)) return 'n/a';
   if (/p_value|q_value/i.test(key)) {
     if (value < 0.001) return '< 0.001';
-    if (value < 0.01) return value.toFixed(3);
+    if (value < 0.095) return value.toFixed(3);
     return value.toFixed(2);
   }
   if (/_pp$/i.test(key)) {

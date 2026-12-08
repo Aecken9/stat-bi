@@ -1,16 +1,22 @@
 import {
   formatRankInterval,
   hasAdjustedRates,
+  hasAdjustedRevenue,
   mergeCampaigns,
   type CampaignLensMode,
 } from '../../charts/lensBuilders';
 import { Term } from '../explain';
 import { formatSig, type CampaignsChartData, type CampaignsLensOverlay } from './types';
 
-const MODES: { id: CampaignLensMode; label: string; testId: string; needs: 'funnel' | 'adjusted' | null }[] = [
+const MODES: {
+  id: CampaignLensMode;
+  label: string;
+  testId: string;
+  needs: 'funnel' | 'adjusted' | 'revenue' | null;
+}[] = [
   { id: 'funnel', label: 'Funnel Plot', testId: 'campaigns-view-funnel', needs: 'funnel' },
   { id: 'shrinkage', label: 'Adjusted ranking', testId: 'campaigns-view-adjusted', needs: null },
-  { id: 'revenue', label: 'Revenue / session', testId: 'campaigns-view-revenue', needs: 'adjusted' },
+  { id: 'revenue', label: 'Revenue / session', testId: 'campaigns-view-revenue', needs: 'revenue' },
 ];
 
 export function CampaignsLensBanner({
@@ -33,6 +39,7 @@ export function CampaignsLensBanner({
   const available = {
     funnel: Boolean(overlay.funnel),
     adjusted: hasAdjustedRates(merged),
+    revenue: hasAdjustedRevenue(merged),
   };
   const hierarchy = overlay.hierarchy;
   const rawLeader = merged[0];
@@ -101,7 +108,7 @@ export function CampaignsLensBanner({
         </p>
       )}
 
-      {mode === 'revenue' && available.adjusted && (
+      {mode === 'revenue' && available.revenue && (
         <p data-testid="campaigns-revenue-note" className="text-ink-secondary">
           Ranked by small-sample adjusted revenue per session (adjusted conversion × order value
           pulled toward the channel&apos;s), with its 95% credible interval; hollow dots are raw.
