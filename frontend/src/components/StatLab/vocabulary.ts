@@ -180,11 +180,13 @@ const PRESET_PARAM_LABELS: Record<string, string> = {
   trim_pct: 'Trim',
   freq: 'Frequency',
   horizon: 'Forecast horizon',
+  statistic: 'Statistic',
 };
 
 const PRESET_VALUE_LABELS: Record<string, Record<string, string>> = {
   family: { ols: 'linear (OLS)', logit: 'logistic' },
   freq: { D: 'daily', W: 'weekly', M: 'monthly' },
+  statistic: { mean: 'mean', p75: '75th pct (p75)', p95: '95th pct (p95)' },
 };
 
 /** A preset's parameters in words; an upload's column names stay as they are. */

@@ -156,6 +156,15 @@ const STAT_LABELS: Record<string, string> = {
   shift_ms: 'Level shift (ms)',
   shift_pct: 'Level shift (%)',
   shift_p_value: 'Shift p-value',
+  level_shift: 'Level shift (intervention)',
+  level_shift_ci_low: 'Level shift 95% CI low',
+  level_shift_ci_high: 'Level shift 95% CI high',
+  block_length: 'Bootstrap block length',
+  variance_ratio: 'Residual SD ratio',
+  variance_p_value: 'Spread-change p-value',
+  backtest_coverage_80: 'Backtest 80% coverage',
+  backtest_coverage_95: 'Backtest 95% coverage',
+  backtest_windows: 'Backtest origins',
   mean_forecast: 'Mean forecast',
   aicc: 'AICc',
   horizon: 'Forecast horizon',
@@ -187,9 +196,13 @@ export function formatStatValue(key: string, value: number | null | undefined): 
   if (key.includes('p_value') || key.includes('q_value') || key.endsWith('_p')) {
     return formatPValue(value);
   }
-  if (key === 'power') return formatPower(value);
+  if (key === 'power' || key === 'backtest_coverage_80' || key === 'backtest_coverage_95') {
+    return formatPower(value);
+  }
   if (key === 'r2' || key === 'auc') return value.toFixed(4);
-  if (key === 'n' || key.startsWith('n_')) return formatInt(value);
+  if (key === 'n' || key.startsWith('n_') || key === 'block_length' || key === 'backtest_windows') {
+    return formatInt(value);
+  }
   if (Math.abs(value) >= 1000) return value.toLocaleString('en-US', { maximumFractionDigits: 2 });
   if (Math.abs(value) > 0 && Math.abs(value) < 0.001) return value.toExponential(2);
   return String(Number(value.toFixed(4)));
