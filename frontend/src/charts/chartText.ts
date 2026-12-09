@@ -60,7 +60,14 @@ function rangeOf(values: unknown[] | null): string | null {
   if (!values || values.length === 0) return null;
   const numeric = values.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
   if (numeric.length === values.length) {
-    return `${formatChartValue(Math.min(...numeric))} to ${formatChartValue(Math.max(...numeric))}`;
+    // A loop, not Math.min(...values): spreading a large array overflows the call stack.
+    let low = numeric[0];
+    let high = numeric[0];
+    for (const v of numeric) {
+      if (v < low) low = v;
+      if (v > high) high = v;
+    }
+    return `${formatChartValue(low)} to ${formatChartValue(high)}`;
   }
   const first = formatChartValue(values[0]);
   const last = formatChartValue(values[values.length - 1]);

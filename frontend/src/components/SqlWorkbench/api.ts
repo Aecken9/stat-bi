@@ -499,8 +499,6 @@ export interface CsvExportOutcome {
   filename: string;
   rowCount?: number;
   truncated?: boolean;
-  /** True when the row count and cap status were read from the file, not from the headers. */
-  derivedFromFile?: boolean;
 }
 
 /** The API stops an export at this many rows (`MAX_EXPORT_ROWS` in the backend). */
@@ -510,20 +508,26 @@ const MAX_COUNT_BYTES = 256 * 1024 * 1024;
 /** Data rows in a CSV file (header excluded), not counting newlines inside quoted cells. */
 export async function countCsvDataRows(blob: Blob): Promise<number | undefined> {
   if (blob.size > MAX_COUNT_BYTES) return undefined;
-  const text = await blob.text();
+  // Count bytes chunk by chunk (quotes and newlines are single bytes in UTF-8), so a large
+  // export never becomes one big string.
+  const reader = blob.stream().getReader();
   let rows = 0;
   let inQuotes = false;
   let lineHasContent = false;
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text.charCodeAt(i);
-    if (ch === 34) {
-      inQuotes = !inQuotes;
-      lineHasContent = true;
-    } else if (ch === 10 && !inQuotes) {
-      if (lineHasContent) rows += 1;
-      lineHasContent = false;
-    } else if (ch !== 13) {
-      lineHasContent = true;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    for (let i = 0; i < value.length; i += 1) {
+      const ch = value[i];
+      if (ch === 34) {
+        inQuotes = !inQuotes;
+        lineHasContent = true;
+      } else if (ch === 10 && !inQuotes) {
+        if (lineHasContent) rows += 1;
+        lineHasContent = false;
+      } else if (ch !== 13) {
+        lineHasContent = true;
+      }
     }
   }
   if (lineHasContent) rows += 1;
@@ -705,6 +709,5 @@ export async function exportSqlCsv(
     filename,
     rowCount: counted,
     truncated: counted >= EXPORT_ROW_CAP,
-    derivedFromFile: true,
   };
 }

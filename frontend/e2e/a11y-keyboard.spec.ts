@@ -190,7 +190,7 @@ test('a streamed export that reached the cap says rows are missing', async ({ pa
   await expect(page.getByTestId('sql-results-table')).toBeVisible();
   await page.getByTestId('sql-export-csv').click();
   await expect(page.getByTestId('sql-export-status')).toContainText('1,000,000 rows');
-  await expect(page.getByTestId('sql-export-status')).toContainText('stopped at the export cap');
+  await expect(page.getByTestId('sql-export-status')).toContainText('may have stopped at the export cap');
 });
 
 test('a Stat Lab error shows the API message and module-specific advice in one format', async ({

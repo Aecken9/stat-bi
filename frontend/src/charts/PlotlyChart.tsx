@@ -80,9 +80,11 @@ export function PlotlyChart({
 }: PlotlyChartProps) {
   const tableId = useId();
   const [tableOpen, setTableOpen] = useState(false);
+  // Keyed on the data alone: layouts are rebuilt on every render, the axis titles rarely change.
   const text = useMemo(
     () => describeChart(props.data, props.layout),
-    [props.data, props.layout],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [props.data],
   );
   const showToggle = (dataTable ?? heightPx >= MIN_TABLE_HEIGHT_PX) && text.series.length > 0;
 

@@ -305,7 +305,7 @@ export default function SqlWorkbenchInner({
       if (controller.signal.aborted) return;
       const countSuffix =
         typeof outcome.rowCount === 'number'
-          ? ` (${outcome.rowCount.toLocaleString()} rows${outcome.truncated ? ', stopped at the export cap, so rows are missing' : ''})`
+          ? ` (${outcome.rowCount.toLocaleString()} rows${outcome.truncated ? ', may have stopped at the export cap, so rows could be missing' : ''})`
           : ' (row count unavailable: the file may have been cut at the 1,000,000-row export cap)';
       setExportNotice(`Downloaded ${outcome.filename}${countSuffix}`);
     } catch (err: unknown) {

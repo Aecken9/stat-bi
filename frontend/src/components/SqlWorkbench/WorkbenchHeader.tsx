@@ -51,15 +51,17 @@ export function WorkbenchHeader({
   const limitSelectId = useId();
   const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
-  // Opening the list moves focus to the current source, so the arrow keys work at once.
+  // Opening the list moves focus to the current source, so the arrow keys work at once. Only
+  // the opening counts: a refetch of the dataset list must not pull focus back.
+  const selectedIndexRef = useRef(0);
+  selectedIndexRef.current = Math.max(
+    0,
+    datasets.findIndex((d) => d.id === activeDatasetId),
+  );
   useEffect(() => {
     if (!dataMenuOpen) return;
-    const selectedIndex = Math.max(
-      0,
-      datasets.findIndex((d) => d.id === activeDatasetId),
-    );
-    optionRefs.current[selectedIndex]?.focus();
-  }, [dataMenuOpen, datasets, activeDatasetId]);
+    optionRefs.current[selectedIndexRef.current]?.focus();
+  }, [dataMenuOpen]);
 
   function handleOptionKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
     const options = optionRefs.current.filter((o): o is HTMLButtonElement => o !== null);

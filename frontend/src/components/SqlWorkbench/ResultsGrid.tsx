@@ -7,6 +7,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from 'react';
+import { useAnnounce } from '../../state/announce';
 import { TypeIcon } from './TypeIcon';
 import type { SqlQueryResponse, SqlResultColumn } from './types';
 
@@ -184,6 +185,11 @@ export function ResultsGrid({
   const [pageSize, setPageSize] = useState<number>(100);
   const [page, setPage] = useState<number>(0);
   const [colWidths, setColWidths] = useState<Record<number, number>>({});
+  useAnnounce(
+    result
+      ? `Query returned ${result.row_count.toLocaleString()} ${result.row_count === 1 ? 'row' : 'rows'}${result.truncated ? ', truncated' : ''}.`
+      : null,
+  );
 
   // Reset sorting, page, and column widths when a new query result arrives.
   useEffect(() => {
@@ -463,7 +469,6 @@ export function ResultsGrid({
       {/* Status bar */}
       <footer
         data-testid="sql-results-status"
-        aria-live="polite"
         className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-surface-subtle px-4 py-1.5 text-xs text-ink-secondary"
       >
         <div className="flex flex-wrap items-center gap-2.5">
