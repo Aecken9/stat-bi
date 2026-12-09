@@ -42,7 +42,7 @@ type SqlTraceEntry = components['schemas']['SqlTraceEntry'];
 
 const NAV_ITEMS: { id: NavSection; label: string; description: string }[] = [
   { id: 'dashboard', label: 'Dashboard', description: 'Executive BI & Lens' },
-  { id: 'statlab', label: 'Stat Lab', description: '4 modeling studios' },
+  { id: 'statlab', label: 'Stat Lab', description: '5 modeling studios' },
   { id: 'data', label: 'Data', description: 'NovaCart & BYO CSV' },
 ];
 

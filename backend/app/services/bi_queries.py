@@ -1519,3 +1519,116 @@ def get_wholesale_quarter_summary(
     ``median_all`` (float, USD), ``mean_excl_wholesale`` (float, USD).
     """
     return run_audit_query(conn, "wholesale_quarter_summary", filters)
+
+
+# --- Event Impact / DiD (L-DID; API.md Wave 6 pin 3) ----------------------------------------
+
+# metric -> (n expression, total expression, orders only); flows count rows per day.
+_EVENT_IMPACT_METRIC_SQL: dict[str, tuple[str, str, bool]] = {
+    "checkout_latency_ms": (
+        "COUNT(checkout_latency_ms)",
+        "SUM(CAST(checkout_latency_ms AS DOUBLE))",
+        False,
+    ),
+    "converted": ("COUNT(session_id)", "SUM(CAST(converted AS INTEGER))", False),
+    "gross_revenue": ("COUNT(order_id)", "SUM(CAST(gross_revenue AS DOUBLE))", True),
+    "net_margin": ("COUNT(order_id)", "SUM(CAST(net_margin AS DOUBLE))", True),
+    "sessions": ("COUNT(session_id)", "COUNT(session_id)", False),
+    "orders": ("COUNT(order_id)", "COUNT(order_id)", False),
+}
+EVENT_IMPACT_METRICS: tuple[str, ...] = tuple(_EVENT_IMPACT_METRIC_SQL)
+
+# segment_by -> the global `Filters` field that filters the same column.
+EVENT_IMPACT_SEGMENTS: dict[str, str] = {
+    "device": "devices",
+    "channel": "channels",
+    "region": "regions",
+    "tier": "tiers",
+}
+
+
+def _event_impact_where(
+    filters: Any, segment_by: str, arms: Sequence[str], date_from: dt.date, date_to: dt.date
+) -> tuple[str, list[Any]]:
+    if segment_by not in EVENT_IMPACT_SEGMENTS:
+        raise ValueError(
+            f"Unsupported segment_by {segment_by!r}; allowed: {', '.join(EVENT_IMPACT_SEGMENTS)}"
+        )
+    return build_filter_clause(
+        filters,
+        extra_conditions=[
+            "date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)",
+            f"{segment_by} IN ({', '.join('?' for _ in arms)})",
+        ],
+        extra_params=[date_from.isoformat(), date_to.isoformat(), *arms],
+    )
+
+
+def get_event_impact_daily(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any = None,
+    *,
+    metric: str,
+    segment_by: str,
+    treated: str,
+    control: str,
+    date_from: dt.date,
+    date_to: dt.date,
+    label: str = "Event Impact daily arms",
+) -> QueryResult:
+    """Per-day, per-arm sums for the Event Impact studio.
+
+    ``filters`` must already exclude the date range and the ``segment_by`` filter (the router
+    drops them); the window is ``date_from``..``date_to``. Frame columns: ``date``, ``arm``
+    (``"treated"`` | ``"control"``), ``n`` (rows with a value: sessions, or orders for the
+    order metrics) and ``total`` (sum of the metric; the count itself for ``sessions`` /
+    ``orders``).
+    """
+    if metric not in _EVENT_IMPACT_METRIC_SQL:
+        allowed = ", ".join(EVENT_IMPACT_METRICS)
+        raise ValueError(f"Unsupported Event Impact metric {metric!r}; allowed: {allowed}")
+    n_sql, total_sql, orders_only = _EVENT_IMPACT_METRIC_SQL[metric]
+    where_sql, params = _event_impact_where(
+        filters, segment_by, [treated, control], date_from, date_to
+    )
+    if orders_only:
+        where_sql += " AND order_id IS NOT NULL"
+    sql = f"""
+SELECT
+    date,
+    CASE WHEN {segment_by} = ? THEN 'treated' ELSE 'control' END AS arm,
+    {n_sql} AS n,
+    COALESCE({total_sql}, 0) AS total
+FROM vw_sessions
+{where_sql}
+GROUP BY 1, 2
+ORDER BY 1, 2
+"""
+    return _run_query(conn, label, sql, [treated, *params])
+
+
+def get_event_impact_volume(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any = None,
+    *,
+    segment_by: str,
+    treated: str,
+    date_from: dt.date,
+    date_to: dt.date,
+) -> QueryResult:
+    """Treated-arm volume in the post-event window, for monthly revenue at stake.
+
+    One row: ``days`` (distinct days with sessions), ``sessions``, ``orders``, ``revenue``
+    (gross, USD).
+    """
+    where_sql, params = _event_impact_where(filters, segment_by, [treated], date_from, date_to)
+    sql = f"""
+SELECT
+    COUNT(DISTINCT date) AS days,
+    COUNT(session_id) AS sessions,
+    COUNT(order_id) AS orders,
+    COALESCE(SUM(CAST(gross_revenue AS DOUBLE)), 0.0) AS revenue
+FROM vw_sessions
+{where_sql}
+"""
+    return _run_query(conn, "Treated arm volume after the event (revenue at stake)", sql, params)
