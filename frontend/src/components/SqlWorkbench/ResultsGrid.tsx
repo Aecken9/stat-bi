@@ -189,6 +189,7 @@ export function ResultsGrid({
     result
       ? `Query returned ${result.row_count.toLocaleString()} ${result.row_count === 1 ? 'row' : 'rows'}${result.truncated ? ', truncated' : ''}.`
       : null,
+    result,
   );
 
   // Reset sorting, page, and column widths when a new query result arrives.

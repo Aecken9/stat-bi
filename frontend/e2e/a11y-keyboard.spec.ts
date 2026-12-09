@@ -190,7 +190,7 @@ test('a streamed export that reached the cap says rows are missing', async ({ pa
   await expect(page.getByTestId('sql-results-table')).toBeVisible();
   await page.getByTestId('sql-export-csv').click();
   await expect(page.getByTestId('sql-export-status')).toContainText('1,000,000 rows');
-  await expect(page.getByTestId('sql-export-status')).toContainText('may have stopped at the export cap');
+  await expect(page.getByTestId('sql-export-status')).toContainText('may have been capped');
 });
 
 test('a Stat Lab error shows the API message and module-specific advice in one format', async ({
@@ -227,6 +227,46 @@ test('Event Impact statistics read in plain language with their units', async ({
   await expect(card).toContainText('Week-to-week echo in the gap (lag-1 autocorrelation)');
   await expect(card).not.toContainText('att_ms');
   await expect(card).toContainText(/17\d(\.\d)? ms/);
+});
+
+test('Event Impact on a custom numeric column and on counts reads without raw keys', async ({
+  page,
+}) => {
+  // The API names these keys after the metric's unit; "units" is a custom CSV column.
+  await page.route('**/api/statlab/event-impact', async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const stats = body.interpretation.details.statistics;
+    body.interpretation.details.statistics = {
+      att_units: stats.att_ms,
+      se_units: stats.se_ms,
+      gap_resid_sd_units: stats.gap_resid_sd_ms,
+      pre_trend_slope_count_per_wk: stats.pre_trend_slope_ms_per_wk,
+    };
+    await route.fulfill({ response, json: body });
+  });
+  await page.goto('/?view=statlab');
+  await page.getByTestId('statlab-tab-event_impact').click();
+  await page.getByTestId('event-impact-run').click();
+  const card = page.getByTestId('interpretation-card');
+  await card.getByRole('tab', { name: /Statistical Details/ }).click();
+  await expect(card).toContainText('Estimated effect on the treated group (difference-in-differences)');
+  await expect(card).toContainText('Standard error of that effect');
+  await expect(card).toContainText('Gap drift per week before the event (daily count)');
+  await expect(card).not.toContainText(/att_units|Att units|se_units|Se units/);
+});
+
+test('running the same query again is announced again', async ({ page }) => {
+  await openWorkbench(page);
+  const announcer = page.getByTestId('live-announcer');
+  const spoken = () => announcer.evaluate((el) => el.textContent ?? '');
+  await runQuery(page, 'SELECT channel FROM vw_channel_funnel LIMIT 5');
+  await expect(announcer).toContainText('Query returned 5 rows.');
+  const first = await spoken();
+  await page.getByTestId('sql-run-button').click();
+  // The same sentence, changed only invisibly, so the live region speaks it a second time.
+  await expect.poll(spoken).not.toBe(first);
+  await expect(announcer).toContainText('Query returned 5 rows.');
 });
 
 test('the CSV dialog traps focus, closes on Escape and returns focus to its button', async ({

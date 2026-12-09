@@ -30,9 +30,12 @@ export function useAnnouncement(): string {
   return useSyncExternalStore(subscribe, () => message, () => '');
 }
 
-/** Announce `text` politely when it changes; `null` stays silent. */
-export function useAnnounce(text: string | null): void {
+/**
+ * Announce `text` politely when it or `key` changes; `null` stays silent. Pass the result object
+ * as `key`, so a new result that reads the same as the last one is still announced.
+ */
+export function useAnnounce(text: string | null, key?: unknown): void {
   useEffect(() => {
     if (text) announce(text);
-  }, [text]);
+  }, [text, key]);
 }

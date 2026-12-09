@@ -24,7 +24,7 @@ const MAX_SPOKEN_SERIES = 5;
 
 type Loose = Record<string, unknown>;
 
-function axisTitle(axis: unknown): string {
+export function axisTitle(axis: unknown): string {
   if (!axis || typeof axis !== 'object') return '';
   const title = (axis as { title?: unknown }).title;
   if (typeof title === 'string') return title;

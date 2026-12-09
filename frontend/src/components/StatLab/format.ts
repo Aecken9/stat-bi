@@ -268,7 +268,10 @@ const DID_UNITS: Record<string, { name: string; suffix: string }> = {
   pp: { name: 'percentage points', suffix: ' pp' },
   pct: { name: '%', suffix: '%' },
   usd: { name: 'USD', suffix: '' },
-  count: { name: 'per day', suffix: '' },
+  // Reads correctly for the effect and for its drift per week.
+  count: { name: 'daily count', suffix: '' },
+  // A custom numeric column of an uploaded CSV: its unit is unknown, so none is shown.
+  units: { name: '', suffix: '' },
 };
 
 const DID_STEMS: Record<string, string> = {
@@ -278,7 +281,7 @@ const DID_STEMS: Record<string, string> = {
   pre_trend_slope: 'Gap drift per week before the event',
 };
 
-const DID_KEY = /^(att|se|gap_resid_sd|pre_trend_slope)_(ms|pp|pct|usd|count)(_per_wk)?$/;
+const DID_KEY = /^(att|se|gap_resid_sd|pre_trend_slope)_(ms|pp|pct|usd|count|units)(_per_wk)?$/;
 
 export function formatStatKey(key: string): string {
   const known = STAT_LABELS[key];
@@ -286,7 +289,8 @@ export function formatStatKey(key: string): string {
   const did = DID_KEY.exec(key);
   if (did) {
     const [, stem, unit] = did;
-    return `${DID_STEMS[stem]} (${DID_UNITS[unit].name})`;
+    const { name } = DID_UNITS[unit];
+    return name ? `${DID_STEMS[stem]} (${name})` : DID_STEMS[stem];
   }
   // Regression adds one raw and one adjusted coefficient per model term.
   const coefficient = /^(naive|adjusted)_(.+)$/.exec(key);

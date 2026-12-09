@@ -143,6 +143,7 @@ export function RootCausePanel({
     !loading && data
       ? `Root cause updated: ${data.dimensions.length} breakdowns for ${data.metric}.`
       : null,
+    data,
   );
 
   const recordTests = useSessionBudgetStore((s) => s.recordTests);

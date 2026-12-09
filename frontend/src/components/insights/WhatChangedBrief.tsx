@@ -52,7 +52,7 @@ export function WhatChangedBrief({
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  useAnnounce(!loading && data?.headline ? `What changed: ${data.headline}` : null);
+  useAnnounce(!loading && data?.headline ? `What changed: ${data.headline}` : null, data);
 
   const recordTests = useSessionBudgetStore((s) => s.recordTests);
 

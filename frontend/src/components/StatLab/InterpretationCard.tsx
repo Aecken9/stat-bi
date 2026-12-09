@@ -81,7 +81,7 @@ export function InterpretationCard({
   onInspectSql,
 }: InterpretationCardProps) {
   const [activeTab, setActiveTab] = useState<InterpretationTab>('executive');
-  useAnnounce(`Result ready: ${interpretation.executive.headline}`);
+  useAnnounce(`Result ready: ${interpretation.executive.headline}`, interpretation);
   const execTabRef = useRef<HTMLButtonElement>(null);
   const detailsTabRef = useRef<HTMLButtonElement>(null);
   const baseId = useId();

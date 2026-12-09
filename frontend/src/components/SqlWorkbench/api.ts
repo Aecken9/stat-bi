@@ -499,16 +499,20 @@ export interface CsvExportOutcome {
   filename: string;
   rowCount?: number;
   truncated?: boolean;
+  /** `truncated` was guessed from the row count, so the export may only have reached the cap. */
+  capInferred?: boolean;
 }
 
-/** The API stops an export at this many rows (`MAX_EXPORT_ROWS` in the backend). */
+/**
+ * The API stops an export at this many rows. Keep equal to `MAX_EXPORT_ROWS` in
+ * `backend/app/services/sql_workbench.py`.
+ */
 export const EXPORT_ROW_CAP = 1_000_000;
-const MAX_COUNT_BYTES = 256 * 1024 * 1024;
 
 /** Data rows in a CSV file (header excluded), not counting newlines inside quoted cells. */
-export async function countCsvDataRows(blob: Blob): Promise<number | undefined> {
-  if (blob.size > MAX_COUNT_BYTES) return undefined;
-  // Count bytes chunk by chunk (quotes and newlines are single bytes in UTF-8), so a large
+export async function countCsvDataRows(blob: Blob): Promise<number> {
+  // No size limit: the file is already in memory, and the largest exports are the ones most
+  // likely to have hit the cap. Count bytes chunk by chunk (quotes and newlines are single bytes in UTF-8), so a large
   // export never becomes one big string.
   const reader = blob.stream().getReader();
   let rows = 0;
@@ -703,11 +707,14 @@ export async function exportSqlCsv(
   }
   // A streamed export carries no count headers: read the row count from the file so a cut-off
   // at the export cap is still reported.
-  const counted = await countCsvDataRows(blob);
-  if (counted === undefined) return { filename };
-  return {
-    filename,
-    rowCount: counted,
-    truncated: counted >= EXPORT_ROW_CAP,
-  };
+  let counted: number;
+  try {
+    counted = await countCsvDataRows(blob);
+  } catch {
+    // The download already started; only the row count is unknown.
+    return { filename };
+  }
+  // A result of exactly EXPORT_ROW_CAP rows looks the same as a cut one: report it as "may".
+  const reachedCap = counted >= EXPORT_ROW_CAP;
+  return { filename, rowCount: counted, truncated: reachedCap, capInferred: reachedCap };
 }

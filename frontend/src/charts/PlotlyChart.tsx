@@ -1,6 +1,6 @@
 import { Suspense, lazy, useId, useMemo, useState } from 'react';
 import type { PlotParams } from 'react-plotly.js';
-import { describeChart, type ChartText } from './chartText';
+import { axisTitle, describeChart, type ChartText } from './chartText';
 
 const LazyPlotlyChartInner = lazy(() => import('./PlotlyChartInner'));
 
@@ -80,11 +80,14 @@ export function PlotlyChart({
 }: PlotlyChartProps) {
   const tableId = useId();
   const [tableOpen, setTableOpen] = useState(false);
-  // Keyed on the data alone: layouts are rebuilt on every render, the axis titles rarely change.
+  // Keyed on the data and the axis titles, not the layout object: layouts are rebuilt on every
+  // render, and the titles are all the summary reads from them.
+  const xTitle = axisTitle(props.layout?.xaxis);
+  const yTitle = axisTitle(props.layout?.yaxis);
   const text = useMemo(
     () => describeChart(props.data, props.layout),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [props.data],
+    [props.data, xTitle, yTitle],
   );
   const showToggle = (dataTable ?? heightPx >= MIN_TABLE_HEIGHT_PX) && text.series.length > 0;
 

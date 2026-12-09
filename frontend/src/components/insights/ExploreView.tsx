@@ -92,6 +92,7 @@ export function ExploreView({
     !loading && data
       ? `Scan finished: ${data.n_tests} tests, ${data.n_significant} clear after multiple-comparison control.`
       : null,
+    data,
   );
 
   const recordExploreScan = useSessionBudgetStore((s) => s.recordExploreScan);
