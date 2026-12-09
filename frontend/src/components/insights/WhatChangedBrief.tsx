@@ -9,7 +9,7 @@ import {
   type ComparisonMode,
   FAMILY_LABELS,
   MODULE_LABELS,
-  formatCompactUsdPerMonth,
+  formatAssociatedUsdPerMonth,
   formatStatLabel,
   formatSignedEstimate,
   formatVerdictDetail,
@@ -86,8 +86,8 @@ export function WhatChangedBrief({
           .map((f) => ({
             id: `wc-${comparisonMode}-${f.id}`,
             ran_at: now,
-            source: 'kpi' as const,
-            label: `${res.comparison_window}: ${f.title}`,
+            source: 'explore' as const,
+            label: `What changed · ${res.comparison_window}: ${f.title}`,
             metric: f.metric,
             p_value: f.verdict.p_value ?? null,
             verdict_state: f.verdict.state,
@@ -307,7 +307,7 @@ export function WhatChangedBrief({
                           </span>
                           {finding.dollar_impact && (
                             <span className="rounded-sm bg-surface px-1.5 py-0.5 font-mono text-[11px] font-medium text-ink">
-                              {formatCompactUsdPerMonth(finding.dollar_impact.per_month)}
+                              {formatAssociatedUsdPerMonth(finding.dollar_impact.per_month)}
                             </span>
                           )}
                         </div>
@@ -332,7 +332,7 @@ export function WhatChangedBrief({
                             title={
                               handoffEnabled
                                 ? `Open in ${MODULE_LABELS[finding.investigate.module]}`
-                                : 'Event Impact studio unlocks once L-DID merges'
+                                : 'The Event Impact studio is not available for this dataset'
                             }
                             onClick={() =>
                               handoffEnabled && onInvestigate(finding.investigate)
@@ -341,7 +341,7 @@ export function WhatChangedBrief({
                           >
                             {handoffEnabled
                               ? 'Open in studio →'
-                              : 'Event Impact (soon)'}
+                              : 'Event Impact unavailable'}
                           </button>
                         </div>
                       </div>

@@ -1,10 +1,16 @@
 """Stateless session multiplicity budget with BH-FDR adjustment and SQL audit trail (L-INSIGHTS).
 
 Pure function module (no FastAPI imports). Implements API.md Wave 6 pin 2d:
-- De-duplicates identical re-runs by `(source, normalized_sql, params)`, updating `ran_at`.
+- De-duplicates identical re-runs by `(source, normalized_sql, params, label, metric)`, updating
+  `ran_at`. The label and metric are part of the key because distinct tests can share one SQL trace
+  (e.g. four KPI cards, or several Explore findings read from the same query).
 - Accounts for multi-test scans via `family_size`, `scan_id`, and optional `scan_p_values` so an
   Explore scan of `m` hypotheses expands the BH-FDR family size to `m` without double-counting
   multiple logged findings that share a `scan_id`.
+- Keeps an Explore scan's verdict final (B4 invariant): for scan members the session q-value is
+  `max(q_session, q_scan)`, where `q_scan` is the BH q-value inside the scan's own family, so a
+  finding the scan did not reject cannot become "significant" merely because unrelated small-p
+  tests were added to the session.
 - Computes exact Benjamini-Hochberg q-values via `services.hypothesis.bh_fdr` (backed by
   `scipy.stats.false_discovery_control(..., method="bh")`).
 - Flags findings that were raw-significant (`p < alpha`) but no longer clear BH-FDR
@@ -38,17 +44,18 @@ def _canonical_params(params: list[Any]) -> str:
 
 
 def _dedupe_key(record: SessionTestRecord) -> tuple[Any, ...]:
-    """Key matching identical re-runs: `(source, normalized_sql, params)`.
+    """Key matching identical re-runs: `(source, normalized_sql, params, label, metric)`.
 
-    When a test carries no SQL trace entries, fall back to `(source, label, metric)` so unrelated
-    metadata-only records are not collapsed together.
+    The label and metric keep distinct tests that happen to share one SQL trace apart; only a true
+    re-run (same SQL, same params, same test) collapses. When a test carries no SQL trace entries,
+    the key is `(source, label, metric)`.
     """
     if not record.sql:
         return (record.source, "__no_sql__", record.label, record.metric)
     sql_sig = tuple(
         (_normalize_sql(entry.sql), _canonical_params(entry.params)) for entry in record.sql
     )
-    return (record.source, sql_sig)
+    return (record.source, sql_sig, record.label, record.metric)
 
 
 def _deduplicate(records: list[SessionTestRecord]) -> list[SessionTestRecord]:
@@ -125,6 +132,8 @@ def compute_session_budget(request: SessionBudgetRequest) -> SessionBudgetRespon
             singleton_indices.append(idx)
 
     effective_n_tests = 0
+    # Per-record q-value inside the record's own scan family (B4: a scan's verdict is a floor).
+    scan_q_floor: dict[int, float] = {}
 
     def _account_group(indices: list[int]) -> None:
         nonlocal effective_n_tests
@@ -143,6 +152,30 @@ def compute_session_budget(request: SessionBudgetRequest) -> SessionBudgetRespon
         ]
         target_family = max(declared_family, len(indices), len(scan_vec) if scan_vec else 0)
         effective_n_tests += target_family
+
+        if scan_vec is not None or declared_family > 1:
+            family = list(scan_vec) if scan_vec is not None else list(logged_with_p)
+            family.extend([1.0] * max(0, target_family - len(family)))
+            family_q = bh_fdr(family, q=alpha).q_values
+            for i in indices:
+                p_i = records[i].p_value
+                if i not in entry_p_indices or p_i is None:
+                    continue
+                p_val = float(p_i)
+                best = min(range(len(family)), key=lambda k: abs(family[k] - p_val))
+                if abs(family[best] - p_val) <= 1e-9:
+                    q_scan = family_q[best]
+                else:
+                    # The member's p is missing from the scan vector (e.g. a rounded copy):
+                    # fail safe by adding it to the family in place of a padding slot.
+                    fam2 = list(family)
+                    if 1.0 in fam2 and p_val < 1.0:
+                        fam2[fam2.index(1.0)] = p_val
+                    else:
+                        fam2.append(p_val)
+                    q_scan = bh_fdr(fam2, q=alpha).q_values[fam2.index(p_val)]
+                if q_scan is not None:
+                    scan_q_floor[i] = float(q_scan)
 
         extra_needed = max(0, target_family - len(logged_with_p))
         if extra_needed <= 0:
@@ -182,6 +215,8 @@ def compute_session_budget(request: SessionBudgetRequest) -> SessionBudgetRespon
         if idx in entry_p_indices:
             raw_q = q_vector[entry_p_indices[idx]]
             q_val = float(raw_q) if raw_q is not None else None
+            if q_val is not None and idx in scan_q_floor:
+                q_val = max(q_val, scan_q_floor[idx])
 
         raw_sig = p_val is not None and p_val < alpha
         fdr_sig = q_val is not None and q_val < alpha

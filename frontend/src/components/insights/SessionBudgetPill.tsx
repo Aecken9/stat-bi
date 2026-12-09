@@ -53,7 +53,13 @@ export function SessionBudgetPill() {
               : 'bg-border-strong'
         }`}
       />
-      <span className="tabular-nums whitespace-nowrap">{label}</span>
+      {/* Below xl the pill drops its suffix so the page title keeps room in the header. */}
+      <span data-testid="session-budget-pill-label" className="tabular-nums whitespace-nowrap">
+        <span className="xl:hidden" aria-hidden="true">
+          {`${effectiveTests} ${effectiveTests === 1 ? 'test' : 'tests'} · FDR`}
+        </span>
+        <span className="sr-only xl:not-sr-only">{label}</span>
+      </span>
       {loading && (
         <span className="sr-only">Updating session FDR budget…</span>
       )}

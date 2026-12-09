@@ -191,15 +191,25 @@ export function RootCausePanel({
         }
 
         const now = new Date().toISOString();
+        // The dimensions of one Root Cause run are one family of tests: they share a `scan_id`
+        // (counted once however often the panel re-fetches) and carry the full p-value vector.
+        const rcP = (d: (typeof res.dimensions)[number]) => d.cmh_p ?? d.verdict.p_value ?? null;
+        const rcScanP = res.dimensions
+          .map(rcP)
+          .filter((p): p is number => typeof p === 'number' && Number.isFinite(p));
+        const rcScanId = `rc-${res.metric}-${res.comparison_window}`;
         const records = res.dimensions.map((d) => ({
           id: `rc-${res.metric}-${d.dimension}-${res.comparison_window}`,
           ran_at: now,
           source: 'root_cause' as const,
           label: `Root cause (${res.metric} by ${d.dimension}, ${res.comparison_window})`,
           metric: res.metric,
-          p_value: d.cmh_p ?? d.verdict.p_value ?? null,
+          p_value: rcP(d),
           verdict_state: d.verdict.state,
           sql: d.sql,
+          family_size: res.dimensions.length,
+          scan_id: rcScanId,
+          scan_p_values: rcScanP.length > 0 ? rcScanP : null,
         }));
         if (records.length > 0) {
           recordTests(records);

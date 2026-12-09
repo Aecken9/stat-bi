@@ -5,8 +5,9 @@ families using fast analytic tests (disclosed in `verdict.method`):
 - `rate_mix`: analytic Kitagawa mix-effect test across every eligible dimension
 - `segment_diff`: period-over-period shifts, campaign shrinkage/small-cell checks (NovaCart),
   and segment-vs-rest Welch / Newcombe comparisons
-- `changepoint`: fast analytic CUSUM (Brownian-bridge Kolmogorov p with Newey-West long-run SD)
-  + least-squares day-of-week-adjusted level-shift fit with HAC SEs
+- `changepoint`: sup-t level-shift scan on the detrended, day-of-week-adjusted series with a
+  seeded AR(1)-simulated critical value (search- and autocorrelation-aware) + OLS step fit with
+  HAC SEs
 - `association`: fast OLS / HC3 / customer-clustered adjusted associations
 
 Applies ONE global Benjamini-Hochberg FDR pass (`services.hypothesis.bh_fdr`) across all `n_tests`,
@@ -26,6 +27,7 @@ import numpy as np
 import pandas as pd
 import statsmodels.api as sm
 from scipy import stats
+from scipy.signal import lfilter
 
 from app.schemas import (
     DollarImpact,
@@ -91,25 +93,21 @@ def _fmt_signed(value: float, unit: str = "", digits: int = 2) -> str:
     return f"{sign}{mag:,.{digits}f}"
 
 
-def _newey_west_lrv(residuals: np.ndarray, maxlags: int) -> float:
-    """Bartlett-kernel Newey-West long-run variance estimate, floored at sample variance."""
-    n = residuals.size
-    if n < 3:
-        return float(np.var(residuals, ddof=1)) if n == 2 else 0.0
-    r = residuals - residuals.mean()
-    gamma0 = float(np.dot(r, r) / n)
-    lrv = gamma0
-    for lag in range(1, min(maxlags, n - 1) + 1):
-        weight = 1.0 - lag / (maxlags + 1)
-        cov = float(np.dot(r[lag:], r[:-lag]) / n)
-        lrv += 2.0 * weight * cov
-    # Floor at half of gamma0 to prevent negative or vanishing LRV on anti-correlated noise.
-    return max(lrv, 0.5 * gamma0, 0.0)
+SEED = 20261203
+CHANGEPOINT_METHOD = (
+    "Level-shift scan: largest step t-statistic over all split dates in a regression with trend "
+    "and day-of-week terms; p-value from 999 seeded AR(1) simulations of the same scan "
+    "(search- and autocorrelation-aware); effect from the same regression with HAC standard "
+    "errors, whose interval ignores the search over dates"
+)
+CHANGEPOINT_EDGE_DAYS = 30
+CHANGEPOINT_N_SIM = 999
+_PHI_BIAS = 0.06  # small-sample bias allowance for the AR(1) coefficient (null calibration)
 
 
 @dataclass(frozen=True)
 class AnalyticStepResult:
-    """Result of a fast analytic CUSUM + OLS level-shift scan on one daily time series."""
+    """Result of a fast level-shift scan (sup-t, simulated critical value) on one daily series."""
 
     split_date: dt.date
     split_index: int
@@ -118,28 +116,76 @@ class AnalyticStepResult:
     ci_high: float
     relative_pct: float | None
     p_value: float
-    cusum_stat: float
+    sup_stat: float
+    phi: float
     standardized_effect: float
     n_days: int
     pre_days: int
     post_days: int
 
 
+def _nuisance_basis(n: int, dow: np.ndarray | None) -> np.ndarray:
+    """Orthonormal basis of the nuisance space: intercept, linear trend, day-of-week dummies."""
+    cols = [np.ones(n), (np.arange(n, dtype=float) - (n - 1) / 2.0) / n]
+    if dow is not None:
+        cols.extend((dow == d).astype(float) for d in range(1, 7))
+    q, _ = np.linalg.qr(np.column_stack(cols))
+    return q
+
+
+def _step_regressors(
+    basis: np.ndarray, margin: int, n: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Step dummies for every admissible split, residualized on the nuisance basis.
+
+    Returns `(ks, residualized_steps, squared_norms)` (Frisch-Waugh: the t statistic of a step
+    dummy in `y ~ intercept + trend + day-of-week + step_k` depends only on these).
+    """
+    ks = np.arange(margin, n - margin + 1)
+    steps = (np.arange(n)[None, :] >= ks[:, None]).astype(float)
+    steps -= (steps @ basis) @ basis.T
+    return ks, steps, np.einsum("ij,ij->i", steps, steps)
+
+
+def _sup_step_t(
+    resid: np.ndarray, steps: np.ndarray, norms2: np.ndarray, df: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Row-wise sup over split points of |t| for the step dummy (joint regression), and arg-max.
+
+    `resid` holds nuisance-residualized series (one per row); the step's t statistic uses the
+    residual variance of the full model (nuisance + that step).
+    """
+    num = resid @ steps.T
+    explained = num**2 / norms2[None, :]
+    rss = np.einsum("ij,ij->i", resid, resid)[:, None]
+    sigma2 = np.maximum(rss - explained, 1e-300) / df
+    t_abs = np.sqrt(explained / sigma2)
+    return t_abs.max(axis=1), t_abs.argmax(axis=1)
+
+
 def analytic_level_shift(
     series: pd.Series,
     *,
     alpha: float = 0.05,
-    min_margin: int = 14,
+    min_margin: int = CHANGEPOINT_EDGE_DAYS,
+    n_sim: int = CHANGEPOINT_N_SIM,
+    seed: int = SEED,
 ) -> AnalyticStepResult:
-    """Fast analytic CUSUM + day-of-week-adjusted OLS level-shift test with HAC SEs.
+    """Level-shift scan with a search-, trend- and autocorrelation-aware simulated p-value.
 
-    Uses the Kolmogorov Brownian-bridge survival function (`scipy.stats.kstwobign.sf`) for the
-    search-adjusted p-value so scanning all candidate split dates does not inflate false positives
-    under the null, and Newey-West HAC SEs on the OLS step model for the effect CI.
+    The statistic is the supremum, over all admissible split dates (at least `min_margin` days
+    from either edge), of the |t| of a step dummy in the regression `y ~ 1 + trend + day-of-week
+    + step_k` (trend and step are fitted jointly, so a trend is not mistaken for a step and a
+    step is not absorbed by the trend). Its null distribution is simulated by running the
+    identical scan on `n_sim` seeded AR(1) noise series whose coefficient is estimated from the
+    residuals of the fitted step model, so the p-value accounts for the search over split dates,
+    for trends and for autocorrelation. The reported effect and CI come from the OLS step fit
+    with Newey-West HAC standard errors (the interval does not account for the date search).
+    The p-value is floored at `1 / (n_sim + 1)`.
     """
     clean = series.dropna().sort_index()
     n = len(clean)
-    margin = max(min_margin, int(0.08 * n))
+    margin = max(int(min_margin), int(0.08 * n))
     if n < 2 * margin + 2:
         raise InsufficientDataError(
             f"need at least {2 * margin + 2} observations for changepoint scan"
@@ -150,28 +196,20 @@ def analytic_level_shift(
     if float(np.std(y)) <= 1e-12:
         raise InsufficientDataError("series is constant")
 
-    # Remove day-of-week seasonal effects when at least 4 full weeks exist.
     dow = dates.day_of_week.to_numpy()
     has_dow = n >= 28 and len(set(dow.tolist())) == 7
-    if has_dow:
-        dow_means = np.array([y[dow == d].mean() for d in range(7)], dtype=float)
-        deseason = y - (dow_means[dow] - y.mean())
-    else:
-        deseason = y.copy()
+    basis = _nuisance_basis(n, dow if has_dow else None)
 
-    # Vectorized exact least-squares two-mean split search on deseasonalized series.
-    csum = np.concatenate([[0.0], np.cumsum(deseason)])
-    total = csum[-1]
-    ks = np.arange(margin, n - margin + 1)
-    left_sum = csum[ks]
-    right_sum = total - left_sum
-    # Maximize between-group sum of squares: left_sum^2 / k + right_sum^2 / (n - k).
-    bss = (left_sum**2) / ks + (right_sum**2) / (n - ks)
-    best_pos = int(np.argmax(bss))
-    split_idx = int(ks[best_pos])
+    detrended = y - basis @ (basis.T @ y)
+    if float(np.std(detrended)) <= 1e-12:
+        raise InsufficientDataError("series is constant after detrending")
+    ks, steps, norms2 = _step_regressors(basis, margin, n)
+    df_resid = n - basis.shape[1] - 1
+    sup_obs, best = _sup_step_t(detrended[None, :], steps, norms2, df_resid)
+    split_idx = int(ks[best[0]])
     split_date = dates[split_idx].date()
 
-    # OLS step fit with day-of-week dummies, linear trend (DATA_SPEC T6), and Newey-West HAC SEs.
+    # OLS step fit (trend + day-of-week) with Newey-West HAC SEs for the effect and its CI.
     step = (np.arange(n) >= split_idx).astype(float)
     t_centered = (np.arange(n, dtype=float) - (n - 1) / 2.0) / max(n, 1)
     cols = [np.ones(n), step, t_centered]
@@ -185,22 +223,21 @@ def analytic_level_shift(
     z_crit = float(stats.norm.isf(alpha / 2.0))
     ci_low = estimate - z_crit * se_hac
     ci_high = estimate + z_crit * se_hac
-
-    # Search-adjusted Brownian-bridge CUSUM p-value using long-run SD of the post-step residuals
-    # (preserves autocorrelation under null without letting a true step inflate the null variance).
     resid_step = np.asarray(fit.resid, dtype=float)
-    lrv = _newey_west_lrv(resid_step, maxlags)
-    lr_sd = math.sqrt(lrv) if lrv > 0 else float(np.std(resid_step, ddof=1))
 
-    centred = deseason - deseason.mean()
-    cusum_path = np.abs(np.cumsum(centred))
-    max_cusum = float(cusum_path.max())
-    k_stat = max_cusum / (lr_sd * math.sqrt(n)) if lr_sd > 1e-12 else 0.0
-    p_cusum = _clamp_p(float(stats.kstwobign.sf(k_stat))) if k_stat > 0 else 1.0
+    # AR(1) coefficient from the step-model residuals (a true step does not inflate it).
+    denom = float(np.dot(resid_step, resid_step))
+    phi_hat = float(np.dot(resid_step[1:], resid_step[:-1]) / denom) if denom > 0 else 0.0
+    phi_hat *= n / max(n - design.shape[1], 1)
+    phi = float(min(max(phi_hat + _PHI_BIAS, 0.0), 0.95))
 
-    # Ensure p is never smaller than the pointwise HAC test p (guard against drift/short series).
-    p_hac = _clamp_p(float(fit.pvalues[1])) if math.isfinite(float(fit.pvalues[1])) else 1.0
-    p_value = max(p_cusum, p_hac)
+    rng = np.random.default_rng(seed)
+    burn = 50
+    eps = rng.standard_normal((n_sim, n + burn))
+    noise = lfilter([1.0], [1.0, -phi], eps, axis=1)[:, burn:]
+    noise = noise - (noise @ basis) @ basis.T
+    sup_null, _ = _sup_step_t(noise, steps, norms2, df_resid)
+    p_value = float((1 + int(np.sum(sup_null >= sup_obs[0]))) / (n_sim + 1))
 
     pre_mean = float(y[:split_idx].mean())
     rel_pct = (100.0 * estimate / abs(pre_mean)) if abs(pre_mean) > 1e-12 else None
@@ -215,12 +252,34 @@ def analytic_level_shift(
         ci_high=ci_high,
         relative_pct=rel_pct,
         p_value=p_value,
-        cusum_stat=k_stat,
+        sup_stat=float(sup_obs[0]),
+        phi=phi,
         standardized_effect=std_eff,
         n_days=n,
         pre_days=split_idx,
         post_days=n - split_idx,
     )
+
+
+def changepoint_caveat(step: AnalyticStepResult) -> str:
+    """Plain-language edge / seasonality caveat for a detected level shift ("" when none)."""
+    notes: list[str] = []
+    near_edge = min(step.pre_days, step.post_days)
+    if near_edge < 60:
+        side = "start" if step.pre_days < step.post_days else "end"
+        notes.append(
+            f"it sits only {near_edge} days from the {side} of the data, so the "
+            "comparison period on that side is short"
+        )
+    day = step.split_date
+    if (day.month == 12 and day.day >= 20) or (day.month == 1 and day.day <= 10):
+        notes.append(
+            "it coincides with the New Year holiday, and with under two years of history a "
+            "seasonal dip cannot be separated from a lasting step"
+        )
+    if not notes:
+        return ""
+    return "Caution: " + "; ".join(notes) + "."
 
 
 def analytic_rate_mix_candidate(
@@ -346,7 +405,7 @@ def analytic_rate_mix_candidate(
         threshold=threshold,
         p_value=p_val,
         tost_p=tost_p,
-        method=f"Analytic Kitagawa mix-effect delta-method z-test by {dimension}",
+        method=f"Kitagawa mix-effect z-test with multinomial standard errors, by {dimension}",
         basis="rate" if is_binary else "mean",
     )
 
@@ -371,11 +430,10 @@ def analytic_rate_mix_candidate(
         )
 
     unit_lbl = "pp" if unit == "pp" else ("" if unit == "usd" else unit)
-    dir_word = "headwind" if mix_scaled < 0 else "tailwind"
     if unit == "pp":
         title = (
-            f"{top_seg} share shift coincided with a {_fmt_signed(mix_scaled, 'pp')} "
-            f"{dimension} mix {dir_word} ({window.label})"
+            f"{top_seg} share shift: {dimension} mix effect of "
+            f"{_fmt_signed(mix_scaled, 'pp')} on {metric} ({window.label})"
         )
     else:
         title = (
@@ -436,9 +494,9 @@ def segment_vs_rest_candidates(
     overall_mean = total_sum / total_n
     overall_pct = 100.0 * overall_mean
 
-    # Precompute EB shrinkage for binary metrics when >= 2 segments exist.
+    # Precompute EB shrinkage for binary metrics, only when some segment is below the sample floor.
     shrunk_map: dict[str, float] = {}
-    if is_binary and len(rows) >= 2:
+    if is_binary and len(rows) >= 2 and any(int(r["n"]) < min_n for r in rows):
         try:
             ks = np.array([int(round(float(r["total_val"] or 0.0))) for r in rows], dtype=float)
             ns = np.array([int(r["n"]) for r in rows], dtype=float)
@@ -499,7 +557,9 @@ def segment_vs_rest_candidates(
                 if is_small
                 else None
             )
-            method = "Newcombe score interval and test (segment vs rest)"
+            method = (
+                "Newcombe score interval and test (segment vs rest; rows treated as independent)"
+            )
             basis: VerdictBasis = "rate"
         else:
             seg_sum_sq = max(n_seg - 1, 0) * var_seg + n_seg * (mean_seg**2)
@@ -539,7 +599,7 @@ def segment_vs_rest_candidates(
                 if is_small
                 else None
             )
-            method = "Welch two-sample t-test (segment vs rest)"
+            method = "Welch two-sample t-test (segment vs rest; rows treated as independent)"
             basis = "mean"
 
         v_res = inf.verdict(est, lo, hi, threshold, p_val, tost_p, ci_level=1.0 - alpha)
@@ -666,7 +726,7 @@ def numeric_association_candidate(
         threshold=None,
         p_value=p_val,
         tost_p=None,
-        method="OLS slope per 1 SD with HC3 robust standard errors",
+        method="OLS slope per 1 SD with HC3 robust standard errors (rows treated as independent)",
         basis="mean",
     )
     preset = StatLabPreset(
@@ -820,6 +880,18 @@ def novacart_promo_association_candidate(
     )
 
 
+def fdr_adjusted_verdict(verdict: Verdict, *, significant: bool, n_tests: int) -> Verdict:
+    """Make a verdict honest about multiplicity: a raw `clear_change` that did not survive the
+    BH-FDR pass is reported as `inconclusive`, and the method discloses the correction."""
+    state = verdict.state
+    if state == "clear_change" and not significant:
+        state = "inconclusive"
+    note = f"BH-FDR over {n_tests} tests (valid for independent or positively dependent tests)" + (
+        "" if significant or verdict.state != "clear_change" else "; did not clear BH-FDR"
+    )
+    return verdict.model_copy(update={"state": state, "method": f"{verdict.method}; {note}"})
+
+
 def finalize_explore_response(
     *,
     dataset: str,
@@ -851,7 +923,7 @@ def finalize_explore_response(
         if idx in p_indices:
             raw_q = q_vec[p_indices[idx]]
             q_val = float(raw_q) if raw_q is not None else None
-        sig = q_val is not None and q_val < alpha
+        sig = q_val is not None and q_val < alpha and not cand.small_cell
 
         if cand.dollar_impact is not None and math.isfinite(cand.dollar_impact.per_month):
             rank_score = float(abs(cand.dollar_impact.per_month))
@@ -867,7 +939,7 @@ def finalize_explore_response(
                 metric=cand.metric,
                 dimension=cand.dimension,
                 segment=cand.segment,
-                verdict=cand.verdict,
+                verdict=fdr_adjusted_verdict(cand.verdict, significant=sig, n_tests=n_tests),
                 evidence_level=cand.evidence_level,
                 p_value=cand.p_value,
                 q_value=q_val,

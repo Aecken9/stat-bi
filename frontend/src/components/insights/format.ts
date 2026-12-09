@@ -93,6 +93,34 @@ export function formatCompactUsdPerMonth(value: number): string {
   return `${sign}$${Math.round(abs).toLocaleString('en-US')}/mo`;
 }
 
+/** Dollar figures are associations with the observed movement, never a promised causal effect. */
+export function formatAssociatedUsdPerMonth(value: number): string {
+  return `Associated with ${formatCompactUsdPerMonth(value)}`;
+}
+
+export interface FindingScope {
+  kind: 'window' | 'range';
+  label: string;
+}
+
+/**
+ * What period a finding is about: period-comparison findings (rate-vs-mix and the window AOV /
+ * margin comparisons) describe the comparison window; changepoints, associations, campaign and
+ * segment scans use the whole filtered date range.
+ */
+export function findingScope(
+  finding: { id: string; family: ExploreFamily },
+  comparisonWindow: string | null | undefined,
+): FindingScope {
+  const windowed =
+    finding.family === 'rate_mix' ||
+    (finding.family === 'segment_diff' && finding.id.includes('window'));
+  if (windowed && comparisonWindow) {
+    return { kind: 'window', label: `Window: ${comparisonWindow}` };
+  }
+  return { kind: 'range', label: 'Whole date range' };
+}
+
 export const FAMILY_LABELS: Record<ExploreFamily, string> = {
   rate_mix: 'Rate vs. mix',
   segment_diff: 'Segment diff',
@@ -109,8 +137,8 @@ export const MODULE_LABELS: Record<StatLabPreset['module'], string> = {
 };
 
 /**
- * Decision 5 (parallel handoff safety): disable `event_impact` handoffs until L-DID merges
- * and populates `statLabOptions.event_impact`, so clicking never opens an empty tab.
+ * `event_impact` handoffs are available only when the dataset offers the Event Impact studio
+ * (`statLabOptions.event_impact` is populated), so clicking never opens an empty tab.
  */
 export function isStudioHandoffAvailable(
   preset: StatLabPreset,

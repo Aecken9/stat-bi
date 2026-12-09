@@ -456,7 +456,8 @@ def test_session_budget_exact_bh_parity_and_flipped_detection(api_client):
 
 
 def test_session_budget_deduplication_and_family_size_expansion():
-    # 1) Identical (source, normalized_sql, params) re-runs update ran_at and do not double count.
+    # 1) Identical (source, normalized_sql, params, label, metric) re-runs update ran_at and do
+    #    not double count.
     req = s.SessionBudgetRequest.model_validate(
         {
             "alpha": 0.05,
@@ -481,7 +482,7 @@ def test_session_budget_deduplication_and_family_size_expansion():
                     "id": "a2",
                     "ran_at": "2026-12-08T10:05:00Z",
                     "source": "hypothesis",
-                    "label": "Oct vs Nov (re-run)",
+                    "label": "Oct vs Nov",
                     "metric": "converted",
                     "p_value": 0.02,
                     "verdict_state": "clear_change",

@@ -41,14 +41,30 @@ function normalizeSql(sql: string): string {
   return sql.trim().replace(/\s+/g, ' ');
 }
 
+/**
+ * Identity of a test for re-run de-duplication: `(source, normalized_sql, params, label, metric)`.
+ * Distinct tests can share one SQL trace (four KPI cards, several Explore findings read from the
+ * same query), so the label and metric keep them apart; only a true re-run collapses. Mirrors
+ * `backend/app/services/insights_budget.py::_dedupe_key`.
+ */
 function dedupeKey(rec: SessionTestRecord): string {
+  const identity = `${rec.label}::${rec.metric}`;
   if (!rec.sql || rec.sql.length === 0) {
-    return `${rec.source}::__no_sql__::${rec.label}::${rec.metric}`;
+    return `${rec.source}::__no_sql__::${identity}`;
   }
   const sig = rec.sql
     .map((entry) => `${normalizeSql(entry.sql)}::${JSON.stringify(entry.params)}`)
     .join('|');
-  return `${rec.source}::${sig}`;
+  return `${rec.source}::${sig}::${identity}`;
+}
+
+/** Small stable string hash so a scan id can include the exact query without storing it twice. */
+function shortHash(text: string): string {
+  let h = 5381;
+  for (let i = 0; i < text.length; i += 1) {
+    h = ((h << 5) + h + text.charCodeAt(i)) | 0;
+  }
+  return (h >>> 0).toString(36);
 }
 
 function mergeRecords(
@@ -275,7 +291,9 @@ function extractStatLabRecords(
 ): SessionTestRecord[] {
   const now = new Date().toISOString();
   const sql = asSqlTrace(payload.sql);
-  const interp = payload.interpretation as { headline?: string } | undefined;
+  const interp = (
+    payload.interpretation as { executive?: { headline?: string } } | undefined
+  )?.executive;
   const verdict = payload.verdict as { p_value?: unknown; state?: unknown } | undefined;
   const metricFromReq =
     typeof reqBody?.metric === 'string'
@@ -286,26 +304,28 @@ function extractStatLabRecords(
 
   if (source === 'hypothesis') {
     const result = payload.result as
-      | { p_value?: unknown; rows?: Array<{ group?: string; p_value?: unknown }> }
+      | { p_value?: unknown; groups?: Array<{ name?: string; p_value?: unknown }> }
       | undefined;
-    if (Array.isArray(result?.rows) && result.rows.length > 0) {
-      const scanPValues = result.rows
-        .map((r) => r.p_value)
-        .filter((p): p is number => isFiniteProb(p));
-      const minP = scanPValues.length > 0 ? Math.min(...scanPValues) : null;
+    const groupBy = typeof reqBody?.group_by === 'string' ? reqBody.group_by : 'all';
+    const groupPValues = Array.isArray(result?.groups)
+      ? result.groups.map((g) => g.p_value).filter((p): p is number => isFiniteProb(p))
+      : [];
+    // A multi-group family (each group tested against the pooled rate) is one scan of m tests.
+    if (groupPValues.length > 1) {
+      const minP = Math.min(...groupPValues);
       return [
         {
-          id: `hyp-multi-${metricFromReq}-${Date.now()}`,
+          id: `hyp-multi-${metricFromReq}-${groupBy}-${Date.now()}`,
           ran_at: now,
           source: 'hypothesis',
-          label: interp?.headline ?? `Hypothesis family test (${metricFromReq})`,
+          label: interp?.headline ?? `Hypothesis family test (${metricFromReq} by ${groupBy})`,
           metric: metricFromReq,
           p_value: minP,
           verdict_state: asVerdictState(verdict?.state),
           sql,
-          family_size: result.rows.length,
-          scan_id: `hyp-${metricFromReq}-${result.rows.length}`,
-          scan_p_values: scanPValues.length > 0 ? scanPValues : null,
+          family_size: groupPValues.length,
+          scan_id: `hyp-${metricFromReq}-${groupBy}-${shortHash(JSON.stringify(sql))}`,
+          scan_p_values: groupPValues,
         },
       ];
     }
@@ -313,7 +333,9 @@ function extractStatLabRecords(
       ? verdict.p_value
       : isFiniteProb(result?.p_value)
         ? result.p_value
-        : null;
+        : groupPValues.length === 1
+          ? groupPValues[0]
+          : null;
     return [
       {
         id: `hyp-${metricFromReq}-${Date.now()}`,
@@ -329,20 +351,23 @@ function extractStatLabRecords(
   }
 
   if (source === 'regression') {
-    const coefs = Array.isArray(payload.coefficients)
-      ? (payload.coefficients as Array<{ term?: string; adjusted_p?: unknown }>)
+    // The tested hypothesis is the treatment term's adjusted coefficient (not the intercept).
+    const coefs = Array.isArray(payload.adjusted)
+      ? (payload.adjusted as Array<{ term?: string; p_value?: unknown }>)
       : [];
+    const treatment = typeof payload.treatment === 'string' ? payload.treatment : null;
+    const row = treatment !== null ? coefs.find((c) => c.term === treatment) : undefined;
     const primaryP = isFiniteProb(verdict?.p_value)
       ? verdict.p_value
-      : isFiniteProb(coefs[0]?.adjusted_p)
-        ? coefs[0].adjusted_p
+      : isFiniteProb(row?.p_value)
+        ? row.p_value
         : null;
     return [
       {
         id: `reg-${metricFromReq}-${Date.now()}`,
         ran_at: now,
         source: 'regression',
-        label: interp?.headline ?? `Driver regression (${metricFromReq})`,
+        label: interp?.headline ?? `Driver regression (${metricFromReq}, ${treatment ?? 'driver'})`,
         metric: metricFromReq,
         p_value: primaryP,
         verdict_state: asVerdictState(verdict?.state),

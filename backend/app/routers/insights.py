@@ -41,9 +41,11 @@ from app.services import inference as inf
 from app.services.comparison import ResolvedComparisonWindow
 from app.services.insights_budget import compute_session_budget
 from app.services.insights_explore import (
+    CHANGEPOINT_METHOD,
     ScanCandidate,
     analytic_level_shift,
     analytic_rate_mix_candidate,
+    changepoint_caveat,
     finalize_explore_response,
     novacart_promo_association_candidate,
     numeric_association_candidate,
@@ -215,6 +217,10 @@ def _fmt_signed(value: float, unit: str = "", digits: int = 2) -> str:
         return f"{sign}{mag:.{digits}f} pp"
     if unit == "ms":
         return f"{sign}{mag:.{digits}f} ms"
+    if unit == "usd/day":
+        return f"{sign}${mag:,.0f}/day"
+    if unit == "sessions/day":
+        return f"{sign}{mag:,.1f} sessions/day"
     return f"{sign}{mag:.3g}"
 
 
@@ -469,15 +475,11 @@ def _what_changed_novacart(
             ci_high=(rev_v.ci_high / 100.0) * base_monthly,
         )
     rev_est_txt = _fmt_signed(rev_v.estimate, "pct") if rev_v.estimate is not None else "n/a"
-    rev_p_txt = f"p = {rev_v.p_value:.3f}" if rev_v.p_value is not None else "insufficient data"
     candidates.append(
         WindowFindingCandidate(
             id="wc-revenue-per-day",
             category="segment_diff",
-            title=(
-                f"Revenue per day moved {rev_est_txt} in {window.label} "
-                f"({rev_v.state.replace('_', ' ')}, {rev_p_txt})"
-            ),
+            title=(f"Revenue per day moved {rev_est_txt} in {window.label}"),
             summary=(
                 f"Daily revenue went from ${rev_fc.per_day_previous:,.2f}/day to "
                 f"${rev_fc.per_day_value:,.2f}/day across {days_prev} vs {days_curr} calendar days "
@@ -522,10 +524,7 @@ def _what_changed_novacart(
         WindowFindingCandidate(
             id="wc-net-margin-per-day",
             category="segment_diff",
-            title=(
-                f"Net profit per day moved {nm_est_txt} in {window.label} "
-                f"({nm_v.state.replace('_', ' ')})"
-            ),
+            title=(f"Net profit per day moved {nm_est_txt} in {window.label}"),
             summary=(
                 f"Daily net profit moved from ${nm_fc.per_day_previous:,.2f}/day to "
                 f"${nm_fc.per_day_value:,.2f}/day ({nm_est_txt} per day)."
@@ -569,10 +568,7 @@ def _what_changed_novacart(
         WindowFindingCandidate(
             id="wc-sessions-per-day",
             category="segment_diff",
-            title=(
-                f"Sessions per day moved {sess_est_txt} in {window.label} "
-                f"({sess_v.state.replace('_', ' ')})"
-            ),
+            title=(f"Sessions per day moved {sess_est_txt} in {window.label}"),
             summary=(
                 f"Daily traffic moved from {sess_fc.per_day_previous:,.1f}/day to "
                 f"{sess_fc.per_day_value:,.1f}/day ({days_prev} vs {days_curr} calendar days)."
@@ -629,10 +625,7 @@ def _what_changed_novacart(
         WindowFindingCandidate(
             id="wc-conversion",
             category="rate_mix",
-            title=(
-                f"Conversion moved {conv_est_txt}{conv_rel_txt} in {window.label} "
-                f"({conv_v.state.replace('_', ' ')})"
-            ),
+            title=(f"Conversion moved {conv_est_txt}{conv_rel_txt} in {window.label}"),
             summary=(
                 f"Conversion moved from {100.0 * orders_prev / max(sessions_prev, 1):.2f}% to "
                 f"{100.0 * orders_curr / max(sessions_curr, 1):.2f}% "
@@ -682,7 +675,10 @@ def _what_changed_novacart(
                 alpha=0.05,
                 threshold=kpi_stats.DEFAULT_THRESHOLDS["aov"],
                 unit="usd",
-                method="Welch t-test on retail order values (wholesale excluded)",
+                method=(
+                    "Welch t-test on retail order values (wholesale excluded; orders treated "
+                    "as independent)"
+                ),
             )
             monthly_retail = retail_curr.size / months_curr
             aov_dollar = (
@@ -700,7 +696,7 @@ def _what_changed_novacart(
                     category="segment_diff",
                     title=(
                         f"Retail AOV moved {_fmt_signed(aov_v.estimate or 0.0, 'usd')} in "
-                        f"{window.label} ({aov_v.state.replace('_', ' ')})"
+                        f"{window.label}"
                     ),
                     summary=(
                         f"Retail mean order value moved from ${retail_prev.mean():,.2f} to "
@@ -821,9 +817,7 @@ def _what_changed_novacart(
                     threshold=25.0,
                     p_value=step.p_value,
                     tost_p=tost_p,
-                    method=(
-                        "Analytic CUSUM (Kolmogorov Brownian-bridge p, HAC SE) with OLS step fit"
-                    ),
+                    method=CHANGEPOINT_METHOD,
                     basis="mean",
                 )
                 if dev == "mobile" and "desktop" in set(lat_res.frame["device"].astype(str)):
@@ -861,9 +855,11 @@ def _what_changed_novacart(
                             f"{step.split_date.isoformat()} (inside {window.label})"
                         ),
                         summary=(
-                            f"An analytic CUSUM and OLS level-shift check detected a "
-                            f"{_fmt_signed(step.estimate, 'ms')}{rel_txt} step in {dev} "
-                            f"checkout latency starting {step.split_date.isoformat()}."
+                            f"{dev.capitalize()} checkout latency stepped "
+                            f"{_fmt_signed(step.estimate, 'ms')}{rel_txt} starting "
+                            f"{step.split_date.isoformat()} "
+                            f"(95% CI [{_fmt_signed(step.ci_low, 'ms')}, "
+                            f"{_fmt_signed(step.ci_high, 'ms')}])."
                         ),
                         metric="checkout_latency_ms",
                         verdict=step_v,
@@ -938,9 +934,7 @@ def _what_changed_upload(
             WindowFindingCandidate(
                 id="wc-upload-rows",
                 category="segment_diff",
-                title=(
-                    f"Daily rows moved {est_txt} in {window.label} ({rv.state.replace('_', ' ')})"
-                ),
+                title=f"Daily rows moved {est_txt} in {window.label}",
                 summary=(
                     f"Average rows per day moved from {fc.per_day_previous:,.1f} to "
                     f"{fc.per_day_value:,.1f} across {window.label}."
@@ -1041,7 +1035,7 @@ def _what_changed_upload(
             WindowFindingCandidate(
                 id=f"wc-upload-{col.name}",
                 category="segment_diff",
-                title=f"{col.name} moved {est_txt} in {window.label} ({v.state.replace('_', ' ')})",
+                title=f"{col.name} moved {est_txt} in {window.label}",
                 summary=(
                     f"{col.name} moved {est_txt} across {window.label} "
                     f"(n = {na:,} previous vs {nb:,} current)."
@@ -1231,7 +1225,10 @@ def _explore_novacart(
                         alpha=alpha,
                         threshold=5.0,
                         unit="usd",
-                        method="Welch two-sample t-test on order values",
+                        method=(
+                            "Welch two-sample t-test on order values (orders treated as "
+                            "independent; a few wholesale orders can dominate the mean)"
+                        ),
                     )
                     med_prev, med_curr = float(np.median(a_rev)), float(np.median(b_rev))
                     med_chg_pct = 100.0 * (med_curr / med_prev - 1.0) if med_prev > 0 else 0.0
@@ -1305,7 +1302,10 @@ def _explore_novacart(
                         alpha=alpha,
                         threshold=5.0,
                         unit="usd",
-                        method="Welch two-sample t-test on order net margin",
+                        method=(
+                            "Welch two-sample t-test on order net margin (orders treated as "
+                            "independent)"
+                        ),
                     )
                     dollar_nm = DollarImpact(
                         per_month=(v_nm.estimate or 0.0) * monthly_ord,
@@ -1406,7 +1406,9 @@ def _explore_novacart(
                     p_value=p_bin,
                     tost_p=tost_p,
                     method=(
-                        "Exact binomial vs pooled rate with within-channel hierarchical shrinkage"
+                        "Exact binomial vs pooled rate with within-channel hierarchical "
+                        "shrinkage (sessions treated as independent; repeat customers not "
+                        "clustered)"
                     ),
                     basis="rate",
                 )
@@ -1496,9 +1498,7 @@ def _explore_novacart(
                     threshold=25.0,
                     p_value=step.p_value,
                     tost_p=tost_p,
-                    method=(
-                        "Analytic CUSUM (Kolmogorov Brownian-bridge p, HAC SE) with OLS step fit"
-                    ),
+                    method=CHANGEPOINT_METHOD,
                     basis="mean",
                 )
                 can_did = (
@@ -1539,11 +1539,12 @@ def _explore_novacart(
                             f"{step.split_date.strftime('%b %d, %Y')}"
                         ),
                         summary=(
-                            f"Analytic CUSUM and day-of-week-adjusted OLS level-shift fit "
-                            f"measured a {_fmt_signed(step.estimate, 'ms')}{rel_txt} shift "
-                            f"(95% HAC CI [{_fmt_signed(step.ci_low, 'ms')}, "
-                            f"{_fmt_signed(step.ci_high, 'ms')}]) "
-                            f"starting {step.split_date.isoformat()}."
+                            f"Checkout latency on {dev} moved by "
+                            f"{_fmt_signed(step.estimate, 'ms')}{rel_txt} starting "
+                            f"{step.split_date.isoformat()} "
+                            f"(95% CI [{_fmt_signed(step.ci_low, 'ms')}, "
+                            f"{_fmt_signed(step.ci_high, 'ms')}]; whole date range). "
+                            f"{changepoint_caveat(step)}"
                         ),
                         metric="checkout_latency_ms",
                         dimension="device",
@@ -1561,11 +1562,11 @@ def _explore_novacart(
                 )
 
         # 3b. Whole-series daily KPIs (sessions, conversion_pct, revenue, aov)
-        for ts_metric, unit, threshold in (
-            ("sessions", "count", None),
-            ("conversion_pct", "pp", 0.5),
-            ("revenue", "usd", None),
-            ("aov", "usd", 5.0),
+        for ts_metric, unit, threshold, ts_label, ts_unit_txt in (
+            ("sessions", "count", None, "sessions", "sessions/day"),
+            ("conversion_pct", "pp", 0.5, "conversion rate", "pp"),
+            ("revenue", "usd", None, "revenue", "usd/day"),
+            ("aov", "usd", 5.0, "average order value", "usd"),
         ):
             ts_res = bi_queries.get_daily_series(queries.conn, filters, metric=ts_metric)
             if ts_res.frame.empty:
@@ -1606,7 +1607,7 @@ def _explore_novacart(
                 threshold=threshold,
                 p_value=step.p_value,
                 tost_p=tost_p,
-                method="Analytic CUSUM (Kolmogorov Brownian-bridge p, HAC SE) with OLS step fit",
+                method=CHANGEPOINT_METHOD,
                 basis="mean",
             )
             candidates.append(
@@ -1614,14 +1615,17 @@ def _explore_novacart(
                     id=f"exp-changepoint-{ts_metric}",
                     family="changepoint",
                     title=(
-                        f"Daily {ts_metric} level-shift check at "
-                        f"{step.split_date.strftime('%b %d, %Y')} "
-                        f"({_fmt_signed(step.estimate, unit)})"
+                        f"Daily {ts_label} stepped "
+                        f"{_fmt_signed(step.estimate, ts_unit_txt)} "
+                        f"around {step.split_date.strftime('%b %d, %Y')}"
                     ),
                     summary=(
-                        f"Day-of-week-adjusted OLS step fit at {step.split_date.isoformat()} "
-                        f"estimated {_fmt_signed(step.estimate, unit)} "
-                        f"(CUSUM p = {step.p_value:.4g})."
+                        f"Daily {ts_label} moved by "
+                        f"{_fmt_signed(step.estimate, ts_unit_txt)} from "
+                        f"{step.split_date.isoformat()} onward, after allowing for trend and "
+                        f"day-of-week effects (95% CI [{_fmt_signed(step.ci_low, ts_unit_txt)}, "
+                        f"{_fmt_signed(step.ci_high, ts_unit_txt)}]; whole date range). "
+                        f"{changepoint_caveat(step)}"
                     ),
                     metric=ts_metric,
                     dimension=None,
@@ -1932,7 +1936,7 @@ def _explore_upload(
                 threshold=None,
                 p_value=step.p_value,
                 tost_p=None,
-                method="Analytic CUSUM (Kolmogorov Brownian-bridge p, HAC SE) with OLS step fit",
+                method=CHANGEPOINT_METHOD,
                 basis="mean",
             )
             candidates.append(
@@ -1944,9 +1948,9 @@ def _explore_upload(
                         f"{step.split_date.isoformat()}"
                     ),
                     summary=(
-                        f"Analytic CUSUM and OLS step fit estimated a "
-                        f"{_fmt_signed(step.estimate)} shift in daily {m_name} at "
-                        f"{step.split_date.isoformat()}."
+                        f"Daily {m_name} moved by {_fmt_signed(step.estimate)} from "
+                        f"{step.split_date.isoformat()} onward, after allowing for trend "
+                        f"(whole date range). {changepoint_caveat(step)}"
                     ),
                     metric=m_name,
                     dimension=None,

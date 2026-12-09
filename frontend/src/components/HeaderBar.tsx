@@ -340,7 +340,7 @@ export function HeaderBar({
       {/* Primary Bar: Title, Dataset Switcher, Lens Toggle */}
       {/* One row from lg up, so switching lens or view never reflows the page. */}
       <div className="flex min-h-header flex-wrap items-center justify-between gap-3 px-4 py-3 lg:flex-nowrap xl:gap-4 xl:px-6">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-[7.5rem] flex-1">
           <div className="flex items-center gap-2.5">
             <h1 className="truncate text-base font-semibold tracking-tight text-ink">
               {pageTitle}
@@ -373,7 +373,7 @@ export function HeaderBar({
               value={filters.dataset}
               onChange={(e) => setDataset(e.target.value)}
               aria-label="Active dataset"
-              className="w-[200px] rounded-sm xl:w-[220px] border border-border bg-surface-subtle px-2.5 py-1.5 text-xs font-medium text-ink transition-colors hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="w-[176px] rounded-sm xl:w-[220px] border border-border bg-surface-subtle px-2.5 py-1.5 text-xs font-medium text-ink transition-colors hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
               {datasets.length === 0 ? (
                 <option value={filters.dataset}>

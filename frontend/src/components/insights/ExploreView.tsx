@@ -12,7 +12,8 @@ import {
   type ExploreFamily,
   FAMILY_LABELS,
   MODULE_LABELS,
-  formatCompactUsdPerMonth,
+  formatAssociatedUsdPerMonth,
+  findingScope,
   formatStatLabel,
   formatSignedEstimate,
   formatSignedInterval,
@@ -473,6 +474,12 @@ export function ExploreView({
                           <span className="rounded-sm border border-border bg-surface-subtle px-2 py-0.5 text-[11px] font-medium text-ink-secondary">
                             {FAMILY_LABELS[finding.family]}
                           </span>
+                          <span
+                            data-testid={`explore-scope-${finding.id}`}
+                            className="rounded-sm border border-border bg-surface px-2 py-0.5 text-[11px] text-ink-muted"
+                          >
+                            {findingScope(finding, data.comparison_window).label}
+                          </span>
                           {finding.significant_after_fdr ? (
                             <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[11px] font-semibold text-accent-ink">
                               FDR clear · {formatStatLabel('q', finding.q_value)}
@@ -559,7 +566,7 @@ export function ExploreView({
                           )}
                           {finding.dollar_impact && (
                             <div className="mt-1 inline-block rounded-sm border border-border bg-surface-subtle px-2 py-0.5 font-mono tabular-nums text-xs font-semibold text-ink">
-                              {formatCompactUsdPerMonth(finding.dollar_impact.per_month)}
+                              {formatAssociatedUsdPerMonth(finding.dollar_impact.per_month)}
                             </div>
                           )}
                         </div>
@@ -582,7 +589,7 @@ export function ExploreView({
                             title={
                               handoffEnabled
                                 ? `Open in ${MODULE_LABELS[finding.investigate.module]}`
-                                : 'Event Impact studio unlocks once L-DID merges'
+                                : 'The Event Impact studio is not available for this dataset'
                             }
                             onClick={() =>
                               handoffEnabled && onInvestigate(finding.investigate)
@@ -591,7 +598,7 @@ export function ExploreView({
                           >
                             {handoffEnabled
                               ? 'Open in studio →'
-                              : 'Event Impact (soon)'}
+                              : 'Event Impact unavailable'}
                           </button>
                         </div>
                       </div>

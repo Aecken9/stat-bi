@@ -23,19 +23,13 @@ from app.schemas import (
 )
 from app.services.comparison import ResolvedComparisonWindow
 from app.services.hypothesis import bh_fdr
+from app.services.insights_explore import fdr_adjusted_verdict
 
 _EVIDENCE_RANK: dict[EvidenceLevel, int] = {
     "randomized": 0,
     "quasi_experimental": 1,
     "adjusted_association": 2,
     "descriptive": 3,
-}
-
-_VERDICT_STATE_RANK: dict[str, int] = {
-    "clear_change": 0,
-    "inconclusive": 1,
-    "no_meaningful_change": 2,
-    "insufficient_data": 3,
 }
 
 
@@ -136,31 +130,34 @@ def build_what_changed(
 
     q_vec: list[float | None] = bh_fdr(p_vec, q=alpha).q_values if p_vec else []
 
+    n_tests = len(candidates)
+    adjusted_verdicts: dict[str, Verdict] = {}
     scored: list[tuple[tuple[object, ...], WindowFindingCandidate, float | None]] = []
     for idx, cand in enumerate(candidates):
         q_val: float | None = None
         if idx in p_indices:
             raw_q = q_vec[p_indices[idx]]
             q_val = float(raw_q) if raw_q is not None else None
-        is_fdr_clear = cand.verdict.state == "clear_change" and (
-            q_val is not None and q_val < alpha
-        )
+        is_fdr_sig = q_val is not None and q_val < alpha
         dollar_abs = (
             abs(cand.dollar_impact.per_month)
             if cand.dollar_impact is not None and math.isfinite(cand.dollar_impact.per_month)
             else 0.0
         )
         has_dollar = cand.dollar_impact is not None and math.isfinite(cand.dollar_impact.per_month)
+        # Ranking: FDR-significant first, then |$/month|, then evidence level, then effect size.
         key = (
-            not is_fdr_clear,
-            _VERDICT_STATE_RANK.get(cand.verdict.state, 3),
-            _EVIDENCE_RANK.get(cand.evidence_level, 3),
+            not is_fdr_sig,
             0 if has_dollar else 1,
             -dollar_abs,
+            _EVIDENCE_RANK.get(cand.evidence_level, 3),
             -cand.effect_magnitude,
             cand.id,
         )
         scored.append((key, cand, q_val))
+        adjusted_verdicts[cand.id] = fdr_adjusted_verdict(
+            cand.verdict, significant=is_fdr_sig, n_tests=n_tests
+        )
 
     scored.sort(key=lambda item: item[0])
     chosen = scored[:limit]
@@ -173,7 +170,7 @@ def build_what_changed(
             title=cand.title,
             summary=cand.summary,
             metric=cand.metric,
-            verdict=cand.verdict,
+            verdict=adjusted_verdicts[cand.id],
             evidence_level=cand.evidence_level,
             dollar_impact=cand.dollar_impact,
             q_value=q_val,
