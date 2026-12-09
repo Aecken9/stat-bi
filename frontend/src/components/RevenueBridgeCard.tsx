@@ -218,11 +218,20 @@ function buildWaterfall(
 function useBridge(target: Target, attempt: number): PanelState<ChartResponse> {
   const lens = useDashboardStore((s) => s.lens);
   const filters = useDashboardStore((s) => s.returnFilters ?? s.filters);
+  const comparisonMode = useDashboardStore((s) => s.comparisonMode);
+  const comparisonWindow = useDashboardStore((s) => s.comparisonWindow);
   const mocks = isUsingMocks();
+  const options = {
+    target,
+    ...(comparisonMode ? { comparison_mode: comparisonMode } : {}),
+    ...(comparisonMode === 'custom' && comparisonWindow
+      ? { comparison_window: comparisonWindow }
+      : {}),
+  };
   const live = usePanel<ChartResponse>({
     enabled: !mocks,
     path: '/api/dashboard/chart/revenue_bridge',
-    body: JSON.stringify({ filters, lens, options: { target } }),
+    body: JSON.stringify({ filters, lens, options }),
     attempt,
   });
   // The mock fixture list (API.md) has no bridge entry yet: mock mode reads the Wave 5 example.

@@ -432,7 +432,7 @@ def test_trend_marks_the_latency_step_as_a_related_event(trend):
     (event,) = trend["lens_overlay"]["changepoints"]
     assert (event["kind"], event["date"]) == ("related_event", "2026-08-12")
     assert event["label"] == "related event (mobile checkout latency)"
-    assert "expected_range" not in trend["lens_overlay"]  # W6 L-VIZ
+    assert len(trend["lens_overlay"]["expected_range"]) == 9  # W6 L-VIZ live
     assert trend["comparison_window"] == "Dec 2025 – Nov 2026 · monthly"
     assert trend["evidence_level"] == "descriptive"
     assert "verdict" not in trend

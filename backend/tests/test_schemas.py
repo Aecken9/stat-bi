@@ -986,15 +986,8 @@ def test_revenue_bridge_answers_with_the_pinned_models(api_client):
 
 
 # --- Wave 6 pins (API.md "Wave 6 pins") -----------------------------------------------------
-
-W6_STUB_ENDPOINTS = ("dashboard-channel-economics",)
-
-
-@pytest.mark.parametrize("name", W6_STUB_ENDPOINTS)
-def test_w6_stub_routes_serve_their_fixtures(name):
-    response = call(name)
-    assert response.status_code == 200, response.text
-    assert response.json() == load(name)
+# Every Wave 6 stub route has been replaced by its lane's live implementation (and tested in that
+# lane's own suite); `W6_STUB_ENDPOINTS` is empty, so the fixture-serving test is gone.
 
 
 def test_w6_sql_export_stub_and_error_routes():

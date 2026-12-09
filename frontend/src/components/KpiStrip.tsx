@@ -1,8 +1,12 @@
-import type { CSSProperties, ReactNode } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { components } from '../api/types';
 import type { Notice } from '../state/coverage';
-import { countActiveFilters, useDashboardStore } from '../state/lens';
-import { semanticColors } from '../theme';
+import {
+  countActiveFilters,
+  useDashboardStore,
+  type KpiThresholds,
+} from '../state/lens';
+import { semanticColors, theme } from '../theme';
 import { Term, VerdictPill } from './explain';
 import { BlindspotPanel } from './lens';
 import { EmptyPanel, ErrorPanel } from './PanelMessage';
@@ -19,9 +23,257 @@ import {
 } from './RevenueBridgeFormat';
 
 type Kpi = components['schemas']['Kpi'];
+type SparklinePoint = components['schemas']['SparklinePoint'];
 type SqlTraceEntry = components['schemas']['SqlTraceEntry'];
 type Blindspot = components['schemas']['Blindspot'];
 type StatLabPreset = components['schemas']['StatLabPreset'];
+
+const DEFAULT_KPI_THRESHOLDS: Required<Record<keyof KpiThresholds, number>> = {
+  sessions: 5,
+  conversion: 0.5,
+  revenue: 5,
+  aov: 5,
+  net_margin: 5,
+};
+
+const THRESHOLD_META: {
+  key: keyof KpiThresholds;
+  label: string;
+  unit: string;
+  step: number;
+}[] = [
+  { key: 'sessions', label: 'Sessions', unit: '% / day', step: 0.5 },
+  { key: 'conversion', label: 'Conversion rate', unit: 'pp', step: 0.1 },
+  { key: 'revenue', label: 'Revenue', unit: '% / day', step: 0.5 },
+  { key: 'aov', label: 'AOV (retail)', unit: 'USD', step: 1 },
+  { key: 'net_margin', label: 'Net profit', unit: '% / day', step: 0.5 },
+];
+
+/** True when `dateTo` ends before the last day of its month, so that month's point is partial. */
+function endsMidMonth(dateTo: string | null | undefined): boolean {
+  if (!dateTo || dateTo.length < 10) return false;
+  const year = Number(dateTo.slice(0, 4));
+  const month = Number(dateTo.slice(5, 7));
+  const day = Number(dateTo.slice(8, 10));
+  return day < new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+function KpiSparkline({
+  kpiId,
+  points,
+  unit,
+  isStatistical,
+  partialLast,
+}: {
+  kpiId: string;
+  points: SparklinePoint[];
+  unit: Kpi['unit'];
+  isStatistical: boolean;
+  /** The last month is cut short by the date filter: drawn as a hollow dot and named in the title. */
+  partialLast: boolean;
+}) {
+  if (points.length < 2) return null;
+  const width = 140;
+  const height = 28;
+  const padX = 3;
+  const padY = 4;
+  const values = points.map((p) => p.value);
+  const minVal = Math.min(...values);
+  const maxVal = Math.max(...values);
+  const span = maxVal - minVal || 1;
+  const coords = points.map((pt, i) => {
+    const x = padX + (i / (points.length - 1)) * (width - padX * 2);
+    const y = padY + (1 - (pt.value - minVal) / span) * (height - padY * 2);
+    return { x, y, pt };
+  });
+  const linePath = coords
+    .map((c, idx) => `${idx === 0 ? 'M' : 'L'}${c.x.toFixed(1)},${c.y.toFixed(1)}`)
+    .join(' ');
+  const areaPath = `${linePath} L${coords[coords.length - 1].x.toFixed(1)},${height - 1} L${coords[0].x.toFixed(1)},${height - 1} Z`;
+  const stroke = isStatistical ? theme.colors.adjusted : theme.colors.chartPalette[0];
+  const last = coords[coords.length - 1];
+  const first = points[0];
+  const latest = points[points.length - 1];
+  const summary = `Monthly trend (${first.period} to ${latest.period}): ${formatKpiValue(first.value, unit, true)} → ${formatKpiValue(latest.value, unit, true)}${
+    partialLast ? ` (${latest.period} is a partial month)` : ''
+  }`;
+
+  return (
+    <div
+      className="mt-2"
+      data-testid={`kpi-sparkline-${kpiId}`}
+      title={summary}
+    >
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="h-7 w-full overflow-visible"
+        role="img"
+        aria-label={summary}
+        preserveAspectRatio="none"
+      >
+        <path d={areaPath} fill={stroke} fillOpacity={0.1} />
+        <path
+          d={linePath}
+          fill="none"
+          stroke={stroke}
+          strokeWidth={1.6}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          vectorEffect="non-scaling-stroke"
+        />
+        <circle
+          cx={last.x}
+          cy={last.y}
+          r={2.5}
+          fill={partialLast ? theme.colors.surface : stroke}
+          stroke={stroke}
+          strokeWidth={partialLast ? 1.4 : 0}
+          data-testid={partialLast ? `kpi-sparkline-partial-${kpiId}` : undefined}
+        />
+      </svg>
+    </div>
+  );
+}
+
+function ThresholdPopover() {
+  const kpiThresholds = useDashboardStore((s) => s.kpiThresholds);
+  const setKpiThresholds = useDashboardStore((s) => s.setKpiThresholds);
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [draft, setDraft] = useState<Record<keyof KpiThresholds, string>>(() => ({
+    sessions: String(kpiThresholds?.sessions ?? DEFAULT_KPI_THRESHOLDS.sessions),
+    conversion: String(kpiThresholds?.conversion ?? DEFAULT_KPI_THRESHOLDS.conversion),
+    revenue: String(kpiThresholds?.revenue ?? DEFAULT_KPI_THRESHOLDS.revenue),
+    aov: String(kpiThresholds?.aov ?? DEFAULT_KPI_THRESHOLDS.aov),
+    net_margin: String(kpiThresholds?.net_margin ?? DEFAULT_KPI_THRESHOLDS.net_margin),
+  }));
+
+  useEffect(() => {
+    setDraft({
+      sessions: String(kpiThresholds?.sessions ?? DEFAULT_KPI_THRESHOLDS.sessions),
+      conversion: String(kpiThresholds?.conversion ?? DEFAULT_KPI_THRESHOLDS.conversion),
+      revenue: String(kpiThresholds?.revenue ?? DEFAULT_KPI_THRESHOLDS.revenue),
+      aov: String(kpiThresholds?.aov ?? DEFAULT_KPI_THRESHOLDS.aov),
+      net_margin: String(kpiThresholds?.net_margin ?? DEFAULT_KPI_THRESHOLDS.net_margin),
+    });
+  }, [kpiThresholds]);
+
+  useEffect(() => {
+    if (!open) return;
+    function onPointerDown(e: MouseEvent) {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') setOpen(false);
+    }
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  const hasCustom = kpiThresholds !== null;
+
+  const handleApply = () => {
+    const next: KpiThresholds = {};
+    let anyDiff = false;
+    for (const item of THRESHOLD_META) {
+      const parsed = Number.parseFloat(draft[item.key]);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        if (Math.abs(parsed - DEFAULT_KPI_THRESHOLDS[item.key]) > 1e-9) {
+          next[item.key] = parsed;
+          anyDiff = true;
+        }
+      }
+    }
+    setKpiThresholds(anyDiff ? next : null);
+    setOpen(false);
+  };
+
+  return (
+    <div ref={containerRef} className="relative">
+      <button
+        type="button"
+        data-testid="kpi-thresholds-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((prev) => !prev)}
+        className={`inline-flex items-center gap-1 rounded-sm border px-2.5 py-1 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+          hasCustom
+            ? 'border-accent/40 bg-accent-subtle text-accent-ink'
+            : 'border-border bg-surface text-ink-secondary hover:border-border-strong hover:text-ink'
+        }`}
+      >
+        Thresholds{hasCustom ? ' (custom)' : ''}
+      </button>
+
+      {open && (
+        <div
+          role="dialog"
+          aria-label="Action thresholds"
+          data-testid="kpi-thresholds-popover"
+          className="absolute right-0 top-full z-30 mt-1.5 w-72 rounded-md border border-border bg-surface p-3 shadow-elevated"
+        >
+          <div className="mb-1 text-[13px] font-semibold uppercase tracking-wide text-ink-muted">
+            Smallest change worth acting on
+          </div>
+          <p className="mb-2.5 text-[13px] text-ink-muted">
+            Changes whose 95% CI lies inside ±threshold are marked{' '}
+            <span className="font-medium text-ink-secondary">No meaningful change</span>.
+          </p>
+          <div className="space-y-2">
+            {THRESHOLD_META.map((item) => (
+              <label
+                key={item.key}
+                className="flex items-center justify-between gap-2 text-[13px] text-ink"
+              >
+                <span className="truncate">{item.label}</span>
+                <span className="inline-flex items-center gap-1">
+                  <input
+                    type="number"
+                    min={0.05}
+                    step={item.step}
+                    data-testid={`threshold-input-${item.key}`}
+                    value={draft[item.key]}
+                    onChange={(e) =>
+                      setDraft((prev) => ({ ...prev, [item.key]: e.target.value }))
+                    }
+                    className="w-16 rounded-sm border border-border bg-surface-subtle px-1.5 py-0.5 text-right text-[13px] tabular-nums text-ink"
+                  />
+                  <span className="w-12 text-[13px] text-ink-muted">{item.unit}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+          <div className="mt-3 flex items-center justify-between border-t border-border pt-2">
+            <button
+              type="button"
+              data-testid="kpi-thresholds-reset"
+              onClick={() => {
+                setKpiThresholds(null);
+                setOpen(false);
+              }}
+              className="text-[13px] font-medium text-ink-muted hover:text-ink"
+            >
+              Reset defaults
+            </button>
+            <button
+              type="button"
+              data-testid="kpi-thresholds-apply"
+              onClick={handleApply}
+              className="rounded-sm bg-accent px-2.5 py-1 text-[13px] font-medium text-surface hover:bg-accent-hover"
+            >
+              Apply
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export interface KpiStripProps {
   kpis: Kpi[];
@@ -260,11 +512,19 @@ export function KpiStrip({
   renderBlindspotSlot,
 }: KpiStripProps) {
   const lens = useDashboardStore((s) => s.lens);
+  const comparisonMode = useDashboardStore((s) => s.comparisonMode);
   const isStatistical = lens === 'statistical';
   const resetFilters = useDashboardStore((s) => s.resetFilters);
   const hasFilters = useDashboardStore((s) => countActiveFilters(s.filters) > 0);
+  const partialLastMonth = useDashboardStore((s) => endsMidMonth((s.returnFilters ?? s.filters).date_to));
   const isRefetching = loading && kpis.length > 0;
   const sqlDisabled = loading || Boolean(error) || sql.length === 0;
+  const priorLabel =
+    comparisonMode === 'qoq'
+      ? 'vs. prior quarter'
+      : comparisonMode === 'custom'
+        ? 'vs. prior window'
+        : 'vs. prior month';
 
   return (
     <section
@@ -274,44 +534,47 @@ export function KpiStrip({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+          <h2 className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
             Key Performance Indicators
           </h2>
-          <span className="text-xs text-ink-muted" data-testid="kpi-window">
+          <span className="text-[13px] text-ink-muted" data-testid="kpi-window">
             {stripWindow(kpis) ?? 'Latest period vs. previous'} ·{' '}
             <span className="font-medium text-ink-secondary">
               {isStatistical ? 'Statistical Lens' : 'Traditional BI'}
             </span>
           </span>
           {isRefetching && (
-            <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[11px] font-medium text-accent-ink">
+            <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[13px] font-medium text-accent-ink">
               Updating…
             </span>
           )}
         </div>
 
-        <button
-          type="button"
-          disabled={sqlDisabled}
-          onClick={() => onInspectSql('KPI Summary', sql)}
-          className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-surface px-2.5 py-1 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <svg
-            className="h-3.5 w-3.5 text-ink-muted"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.6"
-            aria-hidden="true"
+        <div className="flex items-center gap-2">
+          {isStatistical && <ThresholdPopover />}
+          <button
+            type="button"
+            disabled={sqlDisabled}
+            onClick={() => onInspectSql('KPI Summary', sql)}
+            className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-surface px-2.5 py-1 text-[13px] font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <path
-              d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-          View SQL
-        </button>
+            <svg
+              className="h-3.5 w-3.5 text-ink-muted"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              aria-hidden="true"
+            >
+              <path
+                d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            View SQL
+          </button>
+        </div>
       </div>
 
       {/* Blindspot Audit Status & KPI-targeted Blindspot Slot (L-FE-LENS hook) */}
@@ -429,21 +692,31 @@ export function KpiStrip({
                     {formatKpiValue(kpi.value, kpi.unit)}
                   </div>
 
-                  <div className="mt-1 tabular-nums text-xs text-ink-muted">
+                  <div className="mt-1 tabular-nums text-[13px] text-ink-muted">
                     Prev: {formatKpiValue(kpi.previous, kpi.unit)}
                   </div>
+
+                  {kpi.sparkline && kpi.sparkline.length >= 2 && (
+                    <KpiSparkline
+                      kpiId={kpi.id}
+                      points={kpi.sparkline}
+                      unit={kpi.unit}
+                      isStatistical={isStatistical}
+                      partialLast={partialLastMonth}
+                    />
+                  )}
 
                   {line && (
                     <div
                       data-testid={`kpi-change-${kpi.id}`}
-                      className="mt-1 tabular-nums text-[11px] text-ink-secondary"
+                      className="mt-1 tabular-nums text-[13px] text-ink-secondary"
                     >
                       {line}
                     </div>
                   )}
 
                   {kpi.median != null && (
-                    <div className="mt-1 tabular-nums text-[11px] text-ink-secondary">
+                    <div className="mt-1 tabular-nums text-[13px] text-ink-secondary">
                       <Term id="median_vs_mean">Median</Term> {fmtUsd(kpi.median)}
                       {kpi.median_previous != null && (
                         <span className="text-ink-muted">
@@ -455,7 +728,7 @@ export function KpiStrip({
                   )}
 
                   {kpi.segment_note && (
-                    <div className="mt-0.5 text-[11px] leading-snug text-ink-muted">
+                    <div className="mt-0.5 text-[13px] leading-snug text-ink-muted">
                       {kpi.segment_note.charAt(0).toUpperCase() + kpi.segment_note.slice(1)}
                     </div>
                   )}
@@ -464,8 +737,8 @@ export function KpiStrip({
                 {isStatistical && verdict ? (
                   <LensFooter kpi={kpi} verdict={verdict} alignRight={index === kpis.length - 1} />
                 ) : (
-                  <div className="mt-3 flex flex-wrap items-center justify-between gap-x-2 border-t border-border pt-2.5 text-[11px] text-ink-muted">
-                    <span>vs. prior month</span>
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-x-2 border-t border-border pt-2.5 text-[13px] text-ink-muted">
+                    <span>{priorLabel}</span>
                     <span className="font-medium text-ink-secondary">Point est.</span>
                   </div>
                 )}

@@ -1,8 +1,11 @@
 export {
   countActiveFilters,
   useDashboardStore,
+  type ComparisonMode,
+  type ComparisonWindowSpec,
   type DashboardStoreState,
   type Filters,
+  type KpiThresholds,
   type Lens,
   type MultiFilterKey,
   type NavSection,

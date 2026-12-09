@@ -13,17 +13,41 @@ export interface TrendPoint {
   conversion_pct: number;
   revenue: number | null;
   aov: number | null;
+  net_margin: number | null;
+}
+
+export interface TrendSmallMultiple {
+  group: string;
+  points: TrendPoint[];
 }
 
 export interface TrendChartData {
   granularity?: string;
   points: TrendPoint[];
+  small_multiples: TrendSmallMultiple[];
 }
 
 export interface TrendConversionCi {
   period: string;
   ci_low: number;
   ci_high: number;
+}
+
+export interface TrendExpectedRangePoint {
+  period: string;
+  metric: string;
+  low: number;
+  high: number;
+}
+
+export interface TrendExpectedRangeMeta {
+  metric: string;
+  max_window: number;
+  min_window: number;
+  ci_level: number;
+  calendar_normalized: boolean;
+  window_counts: Record<string, number>;
+  t_critical: Record<string, number>;
 }
 
 export interface TrendChangepoint {
@@ -40,6 +64,8 @@ export interface TrendChangepoint {
 export interface TrendLensOverlay {
   conversion_ci: TrendConversionCi[];
   changepoints: TrendChangepoint[];
+  expected_range: TrendExpectedRangePoint[];
+  expected_range_meta: TrendExpectedRangeMeta | null;
 }
 
 export interface ChannelQuarter {
@@ -257,12 +283,9 @@ function asNumberArray(value: unknown): number[] {
 /* Parsers (require only plotted fields; non-plotted hover fields nullable)   */
 /* -------------------------------------------------------------------------- */
 
-export function parseTrendData(raw: unknown): TrendChartData {
-  if (!isRecord(raw)) return { points: [] };
-  const granularity = asString(raw.granularity) ?? undefined;
-  const rawPoints = Array.isArray(raw.points) ? raw.points : [];
+function parseTrendPoints(rawPoints: unknown): TrendPoint[] {
+  if (!Array.isArray(rawPoints)) return [];
   const points: TrendPoint[] = [];
-
   for (const item of rawPoints) {
     if (!isRecord(item)) continue;
     const period = asString(item.period);
@@ -276,11 +299,31 @@ export function parseTrendData(raw: unknown): TrendChartData {
         conversion_pct,
         revenue: asFiniteNumber(item.revenue),
         aov: asFiniteNumber(item.aov),
+        net_margin: asFiniteNumber(item.net_margin),
       });
     }
   }
+  return points;
+}
 
-  return { granularity, points };
+export function parseTrendData(raw: unknown): TrendChartData {
+  if (!isRecord(raw)) return { points: [], small_multiples: [] };
+  const granularity = asString(raw.granularity) ?? undefined;
+  const points = parseTrendPoints(raw.points);
+  const small_multiples: TrendSmallMultiple[] = [];
+  if (Array.isArray(raw.small_multiples)) {
+    for (const item of raw.small_multiples) {
+      if (!isRecord(item)) continue;
+      const group = asString(item.group);
+      if (group !== null) {
+        small_multiples.push({
+          group,
+          points: parseTrendPoints(item.points),
+        });
+      }
+    }
+  }
+  return { granularity, points, small_multiples };
 }
 
 export function parseTrendOverlay(raw: unknown): TrendLensOverlay | null {
@@ -331,8 +374,62 @@ export function parseTrendOverlay(raw: unknown): TrendLensOverlay | null {
     }
   }
 
-  if (conversion_ci.length === 0 && changepoints.length === 0) return null;
-  return { conversion_ci, changepoints };
+  const expected_range: TrendExpectedRangePoint[] = [];
+  if (Array.isArray(raw.expected_range)) {
+    for (const item of raw.expected_range) {
+      if (!isRecord(item)) continue;
+      const period = asString(item.period);
+      const metric = asString(item.metric);
+      const low = asFiniteNumber(item.low);
+      const high = asFiniteNumber(item.high);
+      if (period !== null && metric !== null && low !== null && high !== null) {
+        expected_range.push({ period, metric, low, high });
+      }
+    }
+  }
+
+  let expected_range_meta: TrendExpectedRangeMeta | null = null;
+  if (isRecord(raw.expected_range_meta)) {
+    const meta = raw.expected_range_meta;
+    const metric = asString(meta.metric);
+    const max_window = asFiniteNumber(meta.max_window);
+    const min_window = asFiniteNumber(meta.min_window);
+    const ci_level = asFiniteNumber(meta.ci_level);
+    const window_counts: Record<string, number> = {};
+    if (isRecord(meta.window_counts)) {
+      for (const [k, v] of Object.entries(meta.window_counts)) {
+        const n = asFiniteNumber(v);
+        if (n !== null) window_counts[k] = n;
+      }
+    }
+    const t_critical: Record<string, number> = {};
+    if (isRecord(meta.t_critical)) {
+      for (const [k, v] of Object.entries(meta.t_critical)) {
+        const n = asFiniteNumber(v);
+        if (n !== null) t_critical[k] = n;
+      }
+    }
+    if (metric !== null && max_window !== null && min_window !== null && ci_level !== null) {
+      expected_range_meta = {
+        metric,
+        max_window,
+        min_window,
+        ci_level,
+        calendar_normalized: meta.calendar_normalized === true,
+        window_counts,
+        t_critical,
+      };
+    }
+  }
+
+  if (
+    conversion_ci.length === 0 &&
+    changepoints.length === 0 &&
+    expected_range.length === 0
+  ) {
+    return null;
+  }
+  return { conversion_ci, changepoints, expected_range, expected_range_meta };
 }
 
 function parseChannelQuarter(raw: unknown): ChannelQuarter | null {

@@ -38,8 +38,10 @@ from app.services.blindspots import (
     revenue_per_session,
     tied_ranks,
 )
+from app.services.comparison import resolve_comparison_window
 from app.services.distributions import describe
 from app.services.hypothesis import wilson_ci
+from app.services.viz_trend import build_expected_range_overlay
 
 Card = dict[str, Any]
 TAU_FLOOR = 1e-3  # logit-scale SD; the REML optimizer's lower bound is 1e-4
@@ -53,6 +55,9 @@ MIN_LENS_ORDERS = 3  # skewness needs three values
 def trend(
     queries: Queries, filters: Filters, lens: Lens, options: ChartOptions | None = None
 ) -> Chart:
+    metric = options.metric if options and options.metric is not None else "conversion_pct"
+    split_by = options.split_by if options else None
+
     monthly = queries.run(bi_queries.get_monthly_kpis, filters)
     points = [
         {
@@ -62,10 +67,35 @@ def trend(
             "conversion_pct": float(r.conversion_pct),
             "revenue": float(r.revenue),
             "aov": float(r.aov),
+            "net_margin": float(r.net_margin),
         }
         for r in monthly.itertuples()
     ]
-    data = {"granularity": "month", "points": points}
+    data: dict[str, Any] = {"granularity": "month", "points": points}
+    if split_by is not None:
+        split_frame = queries.run(bi_queries.get_monthly_kpis_split, filters, split_by=split_by)
+        multiples: list[dict[str, Any]] = []
+        if not split_frame.empty:
+            for group_val, group_df in split_frame.groupby("group_val", sort=True):
+                multiples.append(
+                    {
+                        "group": str(group_val),
+                        "points": [
+                            {
+                                "period": str(r.period),
+                                "sessions": int(r.sessions),
+                                "orders": int(r.orders),
+                                "conversion_pct": float(r.conversion_pct),
+                                "revenue": float(r.revenue),
+                                "aov": float(r.aov),
+                                "net_margin": float(r.net_margin),
+                            }
+                            for r in group_df.itertuples()
+                        ],
+                    }
+                )
+        data["small_multiples"] = multiples
+
     card: Card = {
         "comparison_window": _trend_window(queries, filters),
         "evidence_level": "descriptive",
@@ -75,7 +105,10 @@ def trend(
     intervals = [(p["period"], wilson_ci(p["orders"], p["sessions"])) for p in points]
     latency, span, since = latency_history(queries, filters)
     shifts = latency_shifts(latency, span, since)
-    overlay = {
+    expected_range, expected_range_meta = build_expected_range_overlay(
+        points, metric=metric, date_from=filters.date_from, date_to=filters.date_to
+    )
+    overlay: dict[str, Any] = {
         "conversion_ci": [
             {"period": period, "ci_low": ci.ci_low_pct, "ci_high": ci.ci_high_pct}
             for period, ci in intervals
@@ -93,7 +126,10 @@ def trend(
             }
             for s in shifts
         ],
+        "expected_range": expected_range,
     }
+    if expected_range_meta is not None:
+        overlay["expected_range_meta"] = expected_range_meta
     return data, overlay, _present(card)
 
 
@@ -115,6 +151,26 @@ def _quarters(queries: Queries, filters: Filters) -> tuple[Period, Period]:
     return quarters
 
 
+def _chart_periods(
+    queries: Queries, filters: Filters, options: ChartOptions | None
+) -> tuple[tuple[Period, Period], str, bool]:
+    """Return ``((previous, current), window_label, is_custom_or_mom)`` for Channel / AOV."""
+    mode = options.comparison_mode if options else None
+    window = options.comparison_window if options else None
+    if mode is None and window is None:
+        quarters = _quarters(queries, filters)
+        return quarters, f"{period_name(quarters[1])} vs {period_name(quarters[0])}", False
+    resolved = resolve_comparison_window(
+        mode, window, *date_range(queries, filters), default_mode="qoq"
+    )
+    curr_label, prev_label = resolved.label.split(" vs ", 1)
+    periods = (
+        Period(prev_label, resolved.previous_from, resolved.previous_to),
+        Period(curr_label, resolved.current_from, resolved.current_to),
+    )
+    return periods, resolved.label, resolved.mode != "qoq"
+
+
 def _funnel_cell(cell: ChannelQuarter) -> dict[str, Any]:
     return {
         "sessions": cell.sessions,
@@ -127,9 +183,21 @@ def _funnel_cell(cell: ChannelQuarter) -> dict[str, Any]:
 def channel(
     queries: Queries, filters: Filters, lens: Lens, options: ChartOptions | None = None
 ) -> Chart:
-    quarters = _quarters(queries, filters)
+    quarters, window_label, use_windows = _chart_periods(queries, filters, options)
     labels = [q.label for q in quarters]
-    funnel = queries.run(bi_queries.get_channel_funnel, filters, periods=labels)
+    if use_windows:
+        funnel = queries.run(
+            bi_queries.get_channel_funnel_windows,
+            filters,
+            quarters[0].start,
+            quarters[0].end,
+            quarters[1].start,
+            quarters[1].end,
+            labels[0],
+            labels[1],
+        )
+    else:
+        funnel = queries.run(bi_queries.get_channel_funnel, filters, periods=labels)
     split = channel_decomposition(funnel, quarters)
     data = {
         "periods": labels,
@@ -140,7 +208,7 @@ def channel(
         "overall": {"q2": _funnel_cell(split.overall[0]), "q3": _funnel_cell(split.overall[1])},
     }
     card: Card = {
-        "comparison_window": f"{period_name(quarters[1])} vs {period_name(quarters[0])}",
+        "comparison_window": window_label,
         "evidence_level": "descriptive",
     }
     if lens == "traditional":
@@ -518,9 +586,31 @@ def _promo_regression_segment(
 def aov(
     queries: Queries, filters: Filters, lens: Lens, options: ChartOptions | None = None
 ) -> Chart:
-    labels = [q.label for q in _quarters(queries, filters)]
+    periods, window_label, use_windows = _chart_periods(queries, filters, options)
+    labels = [q.label for q in periods]
     segment = options.segment if options and options.segment is not None else "all"
-    if segment == "all":
+    if use_windows:
+        summary = queries.run(
+            bi_queries.get_aov_windows,
+            filters,
+            periods[0].start,
+            periods[0].end,
+            periods[1].start,
+            periods[1].end,
+            labels[0],
+            labels[1],
+            segment=segment,
+        )
+        if segment == "all" and len(summary) < len(labels):
+            raise InsufficientDataError(f"no orders match in both {labels[0]} and {labels[1]}")
+        if summary.empty:
+            raise InsufficientDataError(f"no {segment} orders match in {labels[0]} or {labels[1]}")
+        promo = (
+            queries.run(bi_queries.get_promo_summary, filters)
+            if segment == "all"
+            else queries.run(_promo_summary_segment, filters, segment=segment)
+        )
+    elif segment == "all":
         summary = queries.run(bi_queries.get_aov_quarters, filters, periods=labels)
         if len(summary) < len(labels):
             raise InsufficientDataError(f"no orders match in both {labels[0]} and {labels[1]}")
@@ -532,7 +622,7 @@ def aov(
         promo = queries.run(_promo_summary_segment, filters, segment=segment)
     card: Card = {"evidence_level": "descriptive"}
     if len(summary) >= 2:
-        card["comparison_window"] = f"{labels[1]} vs {labels[0]}"
+        card["comparison_window"] = window_label
     data = {
         "quarters": [
             {
@@ -557,7 +647,31 @@ def aov(
     }
     if lens == "traditional" or summary["orders"].min() < MIN_LENS_ORDERS:
         return data, None, card
-    if segment == "all":
+    if use_windows:
+        orders = queries.run(
+            bi_queries.get_order_values_windows,
+            filters,
+            periods[0].start,
+            periods[0].end,
+            periods[1].start,
+            periods[1].end,
+            labels[0],
+            labels[1],
+            segment=segment,
+        )
+        frame = (
+            queries.run(
+                bi_queries.get_regression_frame,
+                filters,
+                outcome="net_margin",
+                predictors=["promo"],
+                controls=["tenure_days", "tier"],
+                family="ols",
+            )
+            if segment == "all"
+            else queries.run(_promo_regression_segment, filters, segment=segment)
+        )
+    elif segment == "all":
         orders = queries.run(bi_queries.get_order_values, filters, periods=labels)
         frame = queries.run(
             bi_queries.get_regression_frame,

@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { components } from '../api/types';
 import {
   DEFAULT_DATASET,
   isValidIsoDate,
@@ -13,6 +14,13 @@ import {
 } from './urlSync';
 
 export type MultiFilterKey = 'channels' | 'regions' | 'devices' | 'tiers';
+export type ComparisonMode = NonNullable<
+  components['schemas']['KpisRequest']['comparison_mode']
+>;
+export type ComparisonWindowSpec = components['schemas']['ComparisonWindowSpec'];
+export type KpiThresholds = components['schemas']['KpiThresholds'];
+
+const MAX_FILTER_HISTORY = 20;
 
 export interface DashboardStoreState {
   lens: Lens;
@@ -27,6 +35,14 @@ export interface DashboardStoreState {
   returnFilters: Filters | null;
   /** Bumped to start the Stat Lab afresh, dropping results that belong to another cohort. */
   statLabSession: number;
+  /** Prior filter snapshots pushed before chart-driven cross-filtering (L-VIZ). */
+  filterHistory: Filters[];
+  /** Global comparison mode override (`null` preserves per-card defaults: MoM KPIs, QoQ Channel/AOV). */
+  comparisonMode: ComparisonMode | null;
+  /** Explicit bounds when `comparisonMode === 'custom'`. */
+  comparisonWindow: ComparisonWindowSpec | null;
+  /** Optional per-KPI action-threshold overrides (L-VIZ stretch). */
+  kpiThresholds: KpiThresholds | null;
 
   setLens: (lens: Lens) => void;
   toggleLens: () => void;
@@ -37,6 +53,23 @@ export interface DashboardStoreState {
   toggleFilterValue: (key: MultiFilterKey, value: string) => void;
   setFilters: (filters: Filters) => void;
   resetFilters: () => void;
+  /** Cross-filter from a chart click/brush, recording prior filters onto the undo stack. */
+  applyChartFilter: (updater: (current: Filters) => Filters) => void;
+  /**
+   * Toggle one value from a chart bar/row/panel (API.md 1a). With nothing selected it selects the
+   * value; otherwise it adds or removes it within the multi-select. Clicking the sole active value
+   * pops the undo stack when the prior snapshot is that click's own selection, else clears the key.
+   */
+  toggleChartFilter: (key: MultiFilterKey, value: string) => void;
+  /** Apply an inclusive calendar date brush from the trend chart onto global filters. */
+  brushDateRange: (dateFrom: string, dateTo: string) => void;
+  /** Restore the previous filter snapshot from the undo stack. */
+  undoFilter: () => void;
+  setComparisonMode: (
+    mode: ComparisonMode | null,
+    window?: ComparisonWindowSpec | null,
+  ) => void;
+  setKpiThresholds: (thresholds: KpiThresholds | null) => void;
   openStatLabWithPreset: (preset: StatLabPreset) => void;
   clearStatLabPreset: () => void;
   hydrateFromUrl: (search: string) => void;
@@ -124,6 +157,10 @@ function editFilters(state: DashboardStoreState, next: Filters): Partial<SyncedS
 export const useDashboardStore = create<DashboardStoreState>((set) => ({
   ...getInitialState(),
   statLabSession: 0,
+  filterHistory: [],
+  comparisonMode: null,
+  comparisonWindow: null,
+  kpiThresholds: null,
 
   setLens: (lens) => set((state) => commit(state, { lens })),
 
@@ -151,26 +188,36 @@ export const useDashboardStore = create<DashboardStoreState>((set) => ({
   setDataset: (dataset) =>
     set((state) => {
       const nextDataset = dataset || DEFAULT_DATASET;
-      return commit(state, {
-        filters: { dataset: nextDataset },
-        statLabPreset: state.filters.dataset !== nextDataset ? null : state.statLabPreset,
-        returnFilters: null,
-      });
+      return {
+        ...commit(state, {
+          filters: { dataset: nextDataset },
+          statLabPreset: state.filters.dataset !== nextDataset ? null : state.statLabPreset,
+          returnFilters: null,
+        }),
+        filterHistory: [],
+        comparisonMode: null,
+        comparisonWindow: null,
+      };
     }),
 
   setDateRange: (dateFrom, dateTo) =>
-    set((state) =>
-      editFilters(state, {
+    set((state) => ({
+      ...editFilters(state, {
         ...state.filters,
         date_from: dateFrom || undefined,
         date_to: dateTo || undefined,
       }),
-    ),
+      filterHistory: [],
+    })),
 
   setFilterValues: (key, values) =>
-    set((state) =>
-      editFilters(state, { ...state.filters, [key]: values.length > 0 ? values : undefined }),
-    ),
+    set((state) => ({
+      ...editFilters(state, {
+        ...state.filters,
+        [key]: values.length > 0 ? values : undefined,
+      }),
+      filterHistory: [],
+    })),
 
   toggleFilterValue: (key, value) =>
     set((state) => {
@@ -178,16 +225,101 @@ export const useDashboardStore = create<DashboardStoreState>((set) => ({
       const nextValues = current.includes(value)
         ? current.filter((item) => item !== value)
         : [...current, value];
-      return editFilters(state, {
+      return {
+        ...editFilters(state, {
+          ...state.filters,
+          [key]: nextValues.length > 0 ? nextValues : undefined,
+        }),
+        filterHistory: [],
+      };
+    }),
+
+  setFilters: (incoming) =>
+    set((state) => ({ ...editFilters(state, incoming), filterHistory: [] })),
+
+  resetFilters: () =>
+    set((state) => ({
+      ...editFilters(state, { dataset: state.filters.dataset || DEFAULT_DATASET }),
+      filterHistory: [],
+    })),
+
+  applyChartFilter: (updater) =>
+    set((state) => {
+      const next = cleanFilters(updater(state.filters));
+      if (sameFilters(next, state.filters)) return state;
+      const nextHistory = [...state.filterHistory, state.filters].slice(-MAX_FILTER_HISTORY);
+      return {
+        ...editFilters(state, next),
+        filterHistory: nextHistory,
+      };
+    }),
+
+  toggleChartFilter: (key, value) =>
+    set((state) => {
+      if (!value) return state;
+      const current = state.filters[key] ?? [];
+      const sole = current.length === 1 && current[0] === value;
+      const nextValues = current.includes(value)
+        ? current.filter((item) => item !== value)
+        : [...current, value];
+      const next = cleanFilters({
         ...state.filters,
         [key]: nextValues.length > 0 ? nextValues : undefined,
       });
+      if (sameFilters(next, state.filters)) return state;
+      if (sole) {
+        // Re-clicking the only active slice undoes the click that selected it (API.md 1a).
+        const previous = state.filterHistory[state.filterHistory.length - 1];
+        if (previous && sameFilters(cleanFilters(previous), next)) {
+          return {
+            ...editFilters(state, previous),
+            filterHistory: state.filterHistory.slice(0, -1),
+          };
+        }
+      }
+      const nextHistory = [...state.filterHistory, state.filters].slice(-MAX_FILTER_HISTORY);
+      return {
+        ...editFilters(state, next),
+        filterHistory: nextHistory,
+      };
     }),
 
-  setFilters: (incoming) => set((state) => editFilters(state, incoming)),
+  brushDateRange: (dateFrom, dateTo) =>
+    set((state) => {
+      if (!isValidIsoDate(dateFrom) || !isValidIsoDate(dateTo) || dateFrom > dateTo) {
+        return state;
+      }
+      const next = cleanFilters({
+        ...state.filters,
+        date_from: dateFrom,
+        date_to: dateTo,
+      });
+      if (sameFilters(next, state.filters)) return state;
+      const nextHistory = [...state.filterHistory, state.filters].slice(-MAX_FILTER_HISTORY);
+      return {
+        ...editFilters(state, next),
+        filterHistory: nextHistory,
+      };
+    }),
 
-  resetFilters: () =>
-    set((state) => editFilters(state, { dataset: state.filters.dataset || DEFAULT_DATASET })),
+  undoFilter: () =>
+    set((state) => {
+      if (state.filterHistory.length === 0) return state;
+      const previous = state.filterHistory[state.filterHistory.length - 1];
+      const remaining = state.filterHistory.slice(0, -1);
+      return {
+        ...editFilters(state, previous),
+        filterHistory: remaining,
+      };
+    }),
+
+  setComparisonMode: (mode, windowSpec = null) =>
+    set(() => ({
+      comparisonMode: mode,
+      comparisonWindow: mode === 'custom' ? windowSpec : null,
+    })),
+
+  setKpiThresholds: (kpiThresholds) => set(() => ({ kpiThresholds })),
 
   openStatLabWithPreset: (preset) =>
     set((state) => {
@@ -218,9 +350,12 @@ export const useDashboardStore = create<DashboardStoreState>((set) => ({
       const known = [state.filters, state.returnFilters];
       const reuse = (filters: Filters) =>
         known.find((other) => other && sameFilters(other, filters)) ?? filters;
+      const filters = reuse(parsed.filters);
       return {
+        // Browser back/forward changed the filters by hand: earlier snapshots no longer apply.
+        ...(sameFilters(filters, state.filters) ? {} : { filterHistory: [] }),
         lens: parsed.lens,
-        filters: reuse(parsed.filters),
+        filters,
         activeNav: parsed.activeNav,
         statLabPreset: parsed.statLabPreset,
         returnFilters: stored ? reuse(stored) : null,
