@@ -2,7 +2,8 @@
 
 The design is pinned in API.md Wave 6 pin 3: weekly treated-minus-control gaps over relative-week
 bins, ATT = mean(post gaps) - mean(pre gaps) with Welch SE and t(G - 1), leads/lags against
-rel_period -1 with SE s_gap * sqrt(2) and t(G - 2), and a slope t-test on the pre gaps.
+rel_period -1 with SE s_gap * sqrt(2) and t(G - 2), and a slope t-test on the pre gaps. With
+fewer than 12 bins the p-value, interval and TOST come from a seeded wild cluster bootstrap-t (W7a).
 """
 
 import datetime as dt
@@ -14,7 +15,7 @@ import pytest
 from scipy import stats
 
 from app.schemas import EventImpactResponse
-from app.services import SEED, InsufficientDataError, did
+from app.services import SEED, InsufficientDataError, did, inference
 
 EVENT = dt.date(2026, 3, 4)  # a Wednesday: bins are not calendar weeks
 SPAN = (dt.date(2025, 1, 1), dt.date(2027, 12, 31))
@@ -193,15 +194,68 @@ def test_diverging_pre_trend_fails_the_check_and_the_assumption():
     assert "Caution" in payload["interpretation"]["executive"]["takeaway"]
 
 
-def test_few_clusters_use_t_g_minus_1_and_fail_enough_clusters():
+def test_enough_clusters_keep_the_t_g_minus_1_interval():
+    rng = np.random.default_rng(SEED)
+    cells = cells_of(panel(rng, step=50, pre_weeks=6, post_weeks=6), 6, 6)
+    est = did.estimate_did(cells)
+    assert (est.n_clusters, est.df, est.bootstrap) == (12, 11, None)
+    assert est.ci_high - est.att == pytest.approx(stats.t.isf(0.025, 11) * est.se)
+    payload = response(est, cells, 6, 6)
+    assert by_name(payload)["Enough clusters for relative-week inference"]["passed"] is True
+    assert "bootstrap" not in payload["verdict"]["method"]
+
+
+def test_few_clusters_use_the_wild_cluster_bootstrap_and_fail_enough_clusters():
     rng = np.random.default_rng(SEED)
     cells = cells_of(panel(rng, step=50, pre_weeks=4, post_weeks=4), 4, 4)
     est = did.estimate_did(cells)
     assert (est.n_clusters, est.df) == (8, 7)
-    q = stats.t.isf(0.025, 7)
-    assert est.ci_high - est.att == pytest.approx(q * est.se)
+    boot = est.bootstrap
+    assert boot is not None and boot.weights == "webb" and boot.n_boot == 9999  # 8 < 10 bins
+    assert boot.seed == SEED
+    # The headline numbers are the bootstrap's; the SE stays the analytic Welch one.
+    assert (est.p_value, est.ci_low, est.ci_high) == (boot.p_value, boot.ci_low, boot.ci_high)
+    assert est.se == pytest.approx(boot.se) and est.att == pytest.approx(boot.estimate)
+    assert est.ci_low < est.att < est.ci_high
+    assert (est.p_value < est.alpha) == (not est.ci_low <= 0 <= est.ci_high)
+    assert est.p_value >= 1 / 10000
+    # Seeded: the same input gives the same bootstrap.
+    assert did.estimate_did(cells).p_value == est.p_value
     payload = response(est, cells, 4, 4)
-    assert by_name(payload)["Enough clusters for relative-week inference"]["passed"] is False
+    check = by_name(payload)["Enough clusters for relative-week inference"]
+    assert check["passed"] is False
+    assert "wild cluster bootstrap" in check["note"] and "not yet available" not in check["note"]
+    assert "wild cluster bootstrap-t" in payload["verdict"]["method"]
+    assert "six-point Webb" in payload["verdict"]["method"]
+    assert payload["p_value"] == est.p_value and payload["ci_low"] == est.ci_low
+    details = payload["interpretation"]["details"]
+    assert details["statistics"]["wild_bootstrap_draws"] == 9999
+    assert "wild cluster bootstrap" in payload["interpretation"]["executive"]["takeaway"]
+
+
+def test_ten_or_eleven_clusters_use_rademacher_weights():
+    rng = np.random.default_rng(SEED)
+    cells = cells_of(panel(rng, step=50, pre_weeks=5, post_weeks=5), 5, 5)
+    est = did.estimate_did(cells)
+    assert est.n_clusters == 10 and est.bootstrap is not None
+    assert est.bootstrap.weights == "rademacher"
+
+
+def test_the_few_cluster_tost_comes_from_the_same_bootstrap():
+    rng = np.random.default_rng(SEED)
+    cells = cells_of(panel(rng, step=0.0, pre_weeks=4, post_weeks=4, noise_sd=5.0), 4, 4)
+    est = did.estimate_did(cells)
+    verdict = did._verdict(est, SPEC, 25.0)  # SPEC's threshold: 25 ms
+    boot = est.bootstrap
+    assert boot is not None
+    expected = inference.wild_cluster_tost_p(
+        est.gaps.to_numpy(float), est.gaps.index.to_numpy() >= 0, 25.0, n_boot=boot.n_boot,
+        seed=boot.seed, weights=boot.weights,
+    )  # fmt: skip
+    assert verdict["tost_p"] == expected
+    # The interval is far inside +/-25 ms, so equivalence is declared.
+    assert -25 < est.ci_low and est.ci_high < 25
+    assert verdict["tost_p"] < 0.025 and verdict["state"] == "no_meaningful_change"
 
 
 def test_two_pre_weeks_cannot_be_checked_so_the_assumption_fails():
@@ -249,8 +303,19 @@ def test_a_huge_effect_never_reports_p_equal_to_zero():
         }
     )
     est = did.estimate_did(cells)
-    assert 0 < est.p_value < 1e-100
+    assert est.bootstrap is not None  # 8 bins: the bootstrap floors p at 1 / (B + 1)
+    assert est.p_value == pytest.approx(1 / 10000)
     assert all(p.p_value is None or p.p_value > 0 for p in est.event_study)
+    rel = list(range(-6, 6))  # 12 bins: analytic t, never exactly zero
+    cells = pd.DataFrame(
+        {
+            "rel_period": rel,
+            "period_start": [EVENT + dt.timedelta(7 * w) for w in rel],
+            "treated_value": [1e6 * (w >= 0) + 1e-9 * (w % 2) for w in rel],
+            "control_value": [0.0] * 12,
+        }
+    )
+    assert 0 < did.estimate_did(cells).p_value < 1e-100
 
 
 def test_monthly_dollar_impact_scales_the_att_and_its_interval():

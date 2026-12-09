@@ -4,6 +4,7 @@ import datetime as dt
 
 import numpy as np
 import pytest
+from scipy import stats
 
 from app.schemas import EventImpactOptions, EventImpactResponse
 from app.services import SEED
@@ -122,6 +123,29 @@ def test_global_date_range_is_replaced_by_the_event_window(api_client, flagship)
     payload = api_client.post(URL, json=body).json()
     assert payload["att"] == pytest.approx(flagship["att"])
     assert assumptions(payload)["Study window replaces the global date range"]["passed"]
+
+
+def test_a_short_window_reports_the_wild_cluster_bootstrap(api_client, novacart):
+    """4 + 4 weeks is 8 relative-week clusters: the p-value and interval are bootstrap ones.
+
+    Before W7a they were t(7): p = 1.7e-8 and the interval [157.21, 185.74] (171.48 +/- 2.365 *
+    6.03). The bootstrap interval is the set of effects its null-imposed wild test does not
+    reject, so p and the interval agree; p cannot go below its 1 / (B + 1) floor.
+    """
+    response = api_client.post(URL, json={**FLAGSHIP, "pre_weeks": 4, "post_weeks": 4})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    EventImpactResponse.model_validate(body)
+    assert (body["n_clusters"], body["df"]) == (8, 7)
+    t_half = stats.t.isf(0.025, 7) * body["se"]
+    assert body["att"] == pytest.approx(171.48, abs=0.01)
+    assert body["se"] == pytest.approx(6.03, abs=0.01)  # the analytic Welch SE is unchanged
+    assert body["ci_high"] - body["att"] != pytest.approx(t_half, rel=1e-3)  # not the t interval
+    assert (body["ci_low"], body["ci_high"]) == pytest.approx((158.38, 186.12), abs=0.01)
+    assert body["p_value"] == pytest.approx(1 / 10000)  # floor: no draw is as extreme as the data
+    assert "wild cluster bootstrap-t" in body["verdict"]["method"]
+    note = assumptions(body)["Enough clusters for relative-week inference"]
+    assert note["passed"] is False and "not yet available" not in note["note"]
 
 
 def test_conversion_dollar_impact_is_att_times_sessions_times_aov(api_client, novacart):
