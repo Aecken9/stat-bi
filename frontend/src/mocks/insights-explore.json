@@ -245,8 +245,8 @@
     {
       "id": "exp-smallcell-alumni-pilot",
       "family": "segment_diff",
-      "title": "Alumni Pilot leads raw conversion (22.2%) on only 18 sessions — shrunk to 14.8%",
-      "summary": "This slice falls below the minimum sample threshold (n = 18 < 30). Small-sample hierarchical adjustment pulls its rate to 14.75% (within-channel average), not significant after FDR (q = 0.288).",
+      "title": "Alumni Pilot leads raw conversion (22.2%) on only 18 sessions — shrunk to 14.9%",
+      "summary": "This slice falls below the minimum sample threshold (n = 18 < 30). Small-sample hierarchical adjustment pulls its rate to 14.92% (toward its channel), not significant after FDR (q = 0.288).",
       "metric": "converted",
       "dimension": "campaign_name",
       "segment": "Alumni Pilot",
@@ -261,7 +261,7 @@
         "threshold": 0.5,
         "p_value": 0.0801,
         "tost_p": 0.80628,
-        "method": "Newcombe hybrid score interval and test (campaign vs the others; clustered by customer (anonymous sessions count alone): design effect 1.005, 2,736 clusters, effective sessions 3,023 vs 204); small campaigns also get within-channel hierarchical shrinkage",
+        "method": "Newcombe hybrid score interval and test (campaign vs the others; clustered by customer (anonymous sessions count alone): design effect 1.001, 2,736 clusters, effective sessions 3,222 vs 18); small campaigns also get within-channel hierarchical shrinkage",
         "basis": "rate"
       },
       "evidence_level": "descriptive",
@@ -271,7 +271,7 @@
       "dollar_impact": null,
       "effect_rank_score": 18.2,
       "small_cell": true,
-      "adjusted_estimate": 14.75,
+      "adjusted_estimate": 14.92,
       "investigate": {
         "module": "hypothesis",
         "params": {

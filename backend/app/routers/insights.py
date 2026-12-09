@@ -1390,14 +1390,14 @@ def _explore_novacart(
                     )
                 except InsufficientDataError:
                     continue
-                p_bin = test.p_value
+                p_camp = test.p_value
                 tost_p = test.tost_p
                 v_res = inf.verdict(
                     test.diff_pp,
                     test.ci_low_pp,
                     test.ci_high_pp,
                     0.5,
-                    p_bin,
+                    p_camp,
                     tost_p,
                     ci_level=1.0 - alpha,
                 )
@@ -1410,7 +1410,7 @@ def _explore_novacart(
                     relative_pct=test.relative_pct,
                     unit="pp",
                     threshold=0.5,
-                    p_value=p_bin,
+                    p_value=p_camp,
                     tost_p=tost_p,
                     method=(
                         f"{test.method}; small campaigns also get within-channel "
@@ -1447,7 +1447,7 @@ def _explore_novacart(
                         segment=cname,
                         verdict=v_camp,
                         evidence_level="descriptive",
-                        p_value=p_bin,
+                        p_value=p_camp,
                         dollar_impact=None,
                         standardized_effect=(
                             abs(test.statistic) if math.isfinite(test.statistic) else 0.0

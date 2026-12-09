@@ -141,7 +141,7 @@ def test_a_short_window_reports_the_wild_cluster_bootstrap(api_client, novacart)
     assert body["att"] == pytest.approx(171.48, abs=0.01)
     assert body["se"] == pytest.approx(6.03, abs=0.01)  # the analytic Welch SE is unchanged
     assert body["ci_high"] - body["att"] != pytest.approx(t_half, rel=1e-3)  # not the t interval
-    assert (body["ci_low"], body["ci_high"]) == pytest.approx((158.38, 186.12), abs=0.01)
+    assert (body["ci_low"], body["ci_high"]) == pytest.approx((158.37, 186.12), abs=0.01)
     assert body["p_value"] == pytest.approx(1 / 10000)  # floor: no draw is as extreme as the data
     assert "wild cluster bootstrap-t" in body["verdict"]["method"]
     note = assumptions(body)["Enough clusters for relative-week inference"]

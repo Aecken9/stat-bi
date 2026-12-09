@@ -1270,3 +1270,32 @@ def test_wild_bootstrap_rejects_non_finite_values():
         wild_cluster_bootstrap_diff([1.0, 2.0, float("nan"), 4.0, 5.0, 7.0], post)
     with pytest.raises(ValueError):
         wild_cluster_tost_p([1.0, 2.0, float("inf"), 4.0, 5.0, 7.0], post, 1.0)
+
+
+def test_wild_tost_agrees_with_the_wild_interval():
+    """p < alpha/2 exactly when the 1 - alpha interval lies inside +/- threshold."""
+    rng = np.random.default_rng(SEED + 11)
+    post = np.arange(8) >= 4
+    inside_seen = outside_seen = 0
+    for i in range(150):
+        y = rng.normal(0, 1, 8) + rng.uniform(-1.5, 1.5) * post
+        threshold = float(rng.uniform(0.3, 3.0))
+        ci = wild_cluster_bootstrap_diff(y, post, n_boot=999, seed=i)
+        p = wild_cluster_tost_p(y, post, threshold, n_boot=999, seed=i)
+        inside = -threshold < ci.ci_low and ci.ci_high < threshold
+        assert (p < 0.025) == inside, (i, p, ci.ci_low, ci.ci_high, threshold)
+        inside_seen += inside
+        outside_seen += not inside
+    assert inside_seen > 20 and outside_seen > 20
+
+
+@pytest.mark.parametrize("alpha", [0.05, 0.4, 0.5, 0.9])
+def test_penalized_tau_stays_inside_its_interval_at_any_alpha(alpha):
+    # No real campaign variation: plain REML sits on the bound, the penalized tau does not.
+    rng = np.random.default_rng(SEED + 2)
+    n = rng.integers(200, 2000, 16)
+    result = hierarchical_shrinkage(
+        rng.binomial(n, 0.12), n, list("ABCD" * 4), alpha=alpha, n_draws=500
+    )
+    assert result.tau_ci_low <= result.tau <= result.tau_ci_high
+    assert result.omega_ci_low <= result.omega <= result.omega_ci_high

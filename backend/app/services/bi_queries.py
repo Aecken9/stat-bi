@@ -872,7 +872,8 @@ def get_campaigns(
     sessions, orders and revenue, so its spend is not lost. Statistics that need trials must
     drop those rows (``sessions > 0``); the default keeps every existing caller unchanged.
 
-    Frame columns (one row per campaign with matching attributed sessions):
+    Frame columns (one row per campaign with matching attributed sessions, plus the idle ones
+    when ``include_idle`` is set):
     - ``campaign_id`` (int)
     - ``campaign_name`` (str)
     - ``channel`` (str)
@@ -1007,7 +1008,7 @@ SELECT
 FROM vw_sessions
 {where_sql}
 GROUP BY campaign_id, customer_id, CASE WHEN customer_id IS NULL THEN session_id END
-ORDER BY campaign_id, customer_id NULLS LAST
+ORDER BY campaign_id, customer_id NULLS LAST, MIN(session_id)
 """
     return _run_query(conn, "Sessions and orders per campaign and customer", sql, params)
 

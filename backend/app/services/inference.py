@@ -642,7 +642,7 @@ class WildClusterBootstrap:
 
     `estimate` and `se` are the analytic difference and its Welch standard error, `t_stat` their
     ratio. `p_value` is the null-imposed bootstrap p-value of `t_stat` (floored at 1 / (B + 1)) and
-    `ci_low`/`ci_high` the set of differences that bootstrap does not reject at `alpha` (test
+    `ci_low`/`ci_high` the set of differences that bootstrap does not reject (p >= `alpha`) (test
     inversion), so the interval excludes 0 exactly when `p_value < alpha`.
     """
 
@@ -687,6 +687,13 @@ def _wild_null_t(y: np.ndarray, post: np.ndarray, theta: float, w: np.ndarray) -
     return _welch_t_rows(centre + w * (y0 - centre), post)
 
 
+def _wild_p(y: np.ndarray, post: np.ndarray, theta: float, t_obs: float, w: np.ndarray) -> float:
+    """Two-sided null-imposed wild p-value of `t_obs` for H0: difference = theta, floored at
+    1 / (B + 1)."""
+    t_star = _wild_null_t(y[None, :], post, theta, w)
+    return (int(np.sum(np.abs(t_star) >= abs(t_obs) - 1e-12)) + 1) / (w.shape[0] + 1)
+
+
 def wild_cluster_bootstrap_diff(
     y: Any,
     post: Any,
@@ -705,7 +712,7 @@ def wild_cluster_bootstrap_diff(
     six-point distribution of Webb (2014) with fewer than `WILD_WEBB_BELOW` clusters, where
     Rademacher offers only 2^G distinct draws. p-value = share of |t*| at least |t|, floored at
     1 / (B + 1). The interval inverts the same test: the differences theta whose p-value
-    exceeds `alpha` (bisection outward from the estimate, the weights fixed so the p-value is a
+    is at least `alpha` (bisection outward from the estimate, the weights fixed so the p-value is a
     deterministic function of theta). Draws come from a `numpy` Generator seeded with `seed`.
     Raises InsufficientDataError with fewer than two clusters on either side or no variation.
     """
@@ -718,7 +725,6 @@ def wild_cluster_bootstrap_diff(
         raise ValueError("n_boot must be at least 99")
     if int(flag.sum()) < 2 or int((~flag).sum()) < 2:
         raise InsufficientDataError("the wild bootstrap needs two clusters on each side")
-    row = values[None, :]
     se2 = values[flag].var(ddof=1) / flag.sum() + values[~flag].var(ddof=1) / (~flag).sum()
     if not se2 > 0:
         raise InsufficientDataError("the clusters do not vary, so the standard error is zero")
@@ -727,20 +733,18 @@ def wild_cluster_bootstrap_diff(
     w, kind = _wild_weights(values.size, n_boot, seed, weights)
 
     def p_at(theta: float) -> float:
-        t_obs = (estimate - theta) / se
-        t_star = _wild_null_t(row, flag, theta, w)
-        return (int(np.sum(np.abs(t_star) >= abs(t_obs) - 1e-12)) + 1) / (n_boot + 1)
+        return _wild_p(values, flag, theta, (estimate - theta) / se, w)
 
     def edge(sign: float) -> float:
         reach = 2.0 * se
         for _ in range(60):  # p -> 0 far out; bound the search anyway
-            if p_at(estimate + sign * reach) <= alpha:
+            if p_at(estimate + sign * reach) < alpha:
                 break
             reach *= 2.0
         inside, outside = 0.0, reach
         for _ in range(50):
             mid = 0.5 * (inside + outside)
-            if p_at(estimate + sign * mid) > alpha:
+            if p_at(estimate + sign * mid) >= alpha:
                 inside = mid
             else:
                 outside = mid
@@ -763,9 +767,11 @@ def wild_cluster_tost_p(
 ) -> float:
     """TOST p-value for |mean(post) - mean(pre)| < `threshold` from the same wild bootstrap.
 
-    The larger of the two one-sided bootstrap p-values, each with its own null imposed
-    (theta = -threshold against greater, theta = +threshold against smaller), floored at
-    1 / (B + 1). Pair it with `wild_cluster_bootstrap_diff` (same `n_boot`, `seed`, `weights`).
+    Inverts the same symmetric |t| test as the interval of `wild_cluster_bootstrap_diff` (pass
+    the same `n_boot`, `seed`, `weights`), at each margin theta = -threshold and +threshold: half
+    its p-value when the estimate is on the inner side of that margin, else one minus that, and
+    the larger of the two. So `p < alpha / 2` exactly when the 1 - alpha interval lies inside
+    +/- threshold (API.md Wave 5 pin 1), up to the draws' discreteness.
     """
     if not threshold > 0:
         raise ValueError("threshold must be positive")
@@ -779,12 +785,14 @@ def wild_cluster_tost_p(
     se = math.sqrt(se2)
     estimate = float(values[flag].mean() - values[~flag].mean())
     w, _ = _wild_weights(values.size, n_boot, seed, weights)
-    row = values[None, :]
-    t_low = (estimate + threshold) / se  # H0: theta <= -threshold, rejected for large t
-    p_low = (int(np.sum(_wild_null_t(row, flag, -threshold, w) >= t_low)) + 1) / (n_boot + 1)
-    t_up = (estimate - threshold) / se  # H0: theta >= +threshold, rejected for small t
-    p_up = (int(np.sum(_wild_null_t(row, flag, threshold, w) <= t_up)) + 1) / (n_boot + 1)
-    return float(min(1.0, max(p_low, p_up)))
+
+    def one_sided(margin: float, inner: bool) -> float:
+        half = 0.5 * _wild_p(values, flag, margin, (estimate - margin) / se, w)
+        return half if inner else 1.0 - half
+
+    low = one_sided(-threshold, estimate > -threshold)
+    high = one_sided(threshold, estimate < threshold)
+    return float(max(low, high))
 
 
 # --- 4. Bootstrap intervals for heavy-tailed means and quantiles -----------------------------
@@ -2353,14 +2361,19 @@ def hierarchical_shrinkage(
     y = special.logit((k + 0.5) / (n + 1))
     s2 = 1 / (k + 0.5) + 1 / (n - k + 0.5)
     tau_hat, omega_hat, peak = _fit_variances(y, s2, member, tau, omega, penalize_tau=True)
+    # Intervals are profiles of the plain REML, so they are cut from (and bracketed at) its own
+    # maximum; at a large alpha the penalized tau can lie outside that cut, so the interval is
+    # then widened to keep the point estimate inside it.
+    plain_tau, plain_omega, peak = tau_hat, omega_hat, peak
     if tau is None:
-        # Intervals are profiles of the plain REML, so they are cut from its own maximum.
-        peak = _fit_variances(y, s2, member, tau, omega)[2]
+        plain_tau, plain_omega, peak = _fit_variances(y, s2, member, tau, omega)
     tau_ci = omega_ci = (None, None)
     if tau is None:
-        tau_ci = _profile_interval(0, tau_hat, peak, y, s2, member, alpha, omega)
+        low, high = _profile_interval(0, plain_tau, peak, y, s2, member, alpha, omega)
+        tau_ci = (min(low, tau_hat), max(high, tau_hat))
     if omega is None:
-        omega_ci = _profile_interval(1, omega_hat, peak, y, s2, member, alpha, tau)
+        low, high = _profile_interval(1, plain_omega, peak, y, s2, member, alpha, tau)
+        omega_ci = (min(low, omega_hat), max(high, omega_hat))
 
     # Posterior of beta = (mu, u_1..u_G, v_1..v_m) given tau and omega.
     g = group_labels.size

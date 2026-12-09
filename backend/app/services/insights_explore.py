@@ -304,11 +304,6 @@ class CampaignConversionTest:
     method: str
 
 
-def _customer_ids(column: pd.Series) -> list[Any]:
-    """Customer ids as plain objects, with None for anonymous sessions."""
-    return [None if pd.isna(v) else int(v) for v in column.tolist()]
-
-
 def campaign_vs_rest_clustered(
     clusters: pd.DataFrame,
     campaign_id: int,
@@ -341,8 +336,9 @@ def campaign_vs_rest_clustered(
             mine["orders"].to_numpy(dtype=float),
             n_a=rest["sessions"].to_numpy(dtype=float),
             n_b=mine["sessions"].to_numpy(dtype=float),
-            cluster_a=_customer_ids(rest["customer_id"]),
-            cluster_b=_customer_ids(mine["customer_id"]),
+            # A missing id (anonymous session) is its own cluster.
+            cluster_a=rest["customer_id"].to_numpy(dtype=object, na_value=None),
+            cluster_b=mine["customer_id"].to_numpy(dtype=object, na_value=None),
             alpha=alpha,
         )
     except InsufficientDataError:

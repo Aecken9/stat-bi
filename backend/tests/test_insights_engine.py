@@ -674,3 +674,14 @@ def test_explore_campaign_findings_are_customer_clustered(api_client):
     assert by_name["Holiday Search"].p_value == pytest.approx(0.9743, abs=1e-3)
     assert by_name["Win-Back Series"].significant_after_fdr is False
     assert data.n_tests == 33 and data.n_significant == 4  # unchanged: no finding flips
+
+
+def test_explore_keeps_campaign_shrinkage_at_a_large_alpha(api_client):
+    """The penalized tau must not make the interval search fail and drop to the pooled rate."""
+    resp = api_client.post(
+        "/api/insights/explore",
+        json={"filters": {"dataset": "novacart"}, "max_findings": 100, "alpha": 0.5},
+    )
+    data = s.ExploreResponse.model_validate(resp.json())
+    alumni = next(f for f in data.findings if f.segment == "Alumni Pilot")
+    assert alumni.adjusted_estimate == pytest.approx(14.92, abs=0.01)  # pooled would be 13.x
