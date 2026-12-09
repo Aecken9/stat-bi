@@ -301,7 +301,7 @@ function BootstrapLegend({
   return (
     <div
       data-testid="bootstrap-legend"
-      className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] tabular-nums text-ink-secondary"
+      className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] tabular-nums text-ink-secondary"
     >
       {observed !== null && (
         <span className="inline-flex items-center gap-1.5 font-medium text-accent-ink">
@@ -414,7 +414,7 @@ function BinaryResultView({
     <div className="space-y-4">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
-          <div className="text-[11px] font-medium text-ink-muted">
+          <div className="text-[13px] font-medium text-ink-muted">
             Difference (B − A)
           </div>
           <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
@@ -426,14 +426,14 @@ function BinaryResultView({
               formatSignedMinus(`${v >= 0 ? '+' : ''}${v.toFixed(2)} pp`),
             )}
           </div>
-          <div className="mt-0.5 tabular-nums text-[11px] text-ink-muted">
+          <div className="mt-0.5 tabular-nums text-[13px] text-ink-muted">
             Relative: {formatSignedMinus(formatPercent(result.relative_lift_pct, 1, true))} (
             <Term id="pp_vs_pct">pp vs. %</Term>)
           </div>
         </div>
 
         <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
-          <div className="text-[11px] font-medium text-ink-muted">
+          <div className="text-[13px] font-medium text-ink-muted">
             Test Statistic &amp; <Term id="p_value">p-Value</Term>
           </div>
           <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
@@ -442,7 +442,7 @@ function BinaryResultView({
           <div className="mt-1 tabular-nums text-xs text-ink-secondary">
             {statLabel} = {formatSignedMinus(formatNum(result.z, 3))}
           </div>
-          <div className="mt-0.5 tabular-nums text-[11px] text-ink-muted">
+          <div className="mt-0.5 tabular-nums text-[13px] text-ink-muted">
             {isFiniteNumber(verdict?.tost_p) && isFiniteNumber(verdict?.threshold) ? (
               <>
                 <Term id="tost">TOST</Term> {formatPStatement('p', verdict.tost_p)} (±
@@ -462,7 +462,7 @@ function BinaryResultView({
         >
           {dollarImpact ? (
             <>
-              <div className="text-[11px] font-medium text-ink-muted">
+              <div className="text-[13px] font-medium text-ink-muted">
                 Est. Monthly Impact
               </div>
               <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
@@ -474,13 +474,13 @@ function BinaryResultView({
                   formatCompactUsd(v, true),
                 )}
               </div>
-              <div className="mt-0.5 text-[11px] text-ink-muted">
+              <div className="mt-0.5 text-[13px] text-ink-muted">
                 If observed change held at this volume
               </div>
             </>
           ) : (
             <>
-              <div className="text-[11px] font-medium text-ink-muted">
+              <div className="text-[13px] font-medium text-ink-muted">
                 <Term id="pp_vs_pct">Relative Change</Term>
               </div>
               <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
@@ -489,7 +489,7 @@ function BinaryResultView({
               <div className="mt-1 tabular-nums text-xs text-ink-secondary">
                 Absolute: {formatSignedMinus(formatPp(result.diff_pp))}
               </div>
-              <div className="mt-0.5 text-[11px] text-ink-muted">
+              <div className="mt-0.5 text-[13px] text-ink-muted">
                 No dollar value for this metric
               </div>
             </>
@@ -502,7 +502,7 @@ function BinaryResultView({
         >
           {powerAtTarget ? (
             <>
-              <div className="text-[11px] font-medium text-ink-muted">
+              <div className="text-[13px] font-medium text-ink-muted">
                 <Term id="power">Power at Target</Term> &amp; <Term id="mde">MDE</Term>
               </div>
               <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
@@ -512,7 +512,7 @@ function BinaryResultView({
                 At ±{formatVerdictUnit(powerAtTarget.target, powerAtTarget.unit)} · 80% MDE:{' '}
                 {formatPp(result.mde_pp, 2, false)}
               </div>
-              <div className="mt-0.5 tabular-nums text-[11px] text-ink-muted">
+              <div className="mt-0.5 tabular-nums text-[13px] text-ink-muted">
                 {isFiniteNumber(powerAtTarget.n_needed)
                   ? `~${formatInt(powerAtTarget.n_needed)}/group for 80% power`
                   : 'Planning power at your action threshold'}
@@ -520,7 +520,7 @@ function BinaryResultView({
             </>
           ) : (
             <>
-              <div className="text-[11px] font-medium text-ink-muted">
+              <div className="text-[13px] font-medium text-ink-muted">
                 <Term id="mde">Minimum Detectable Change</Term>
               </div>
               <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
@@ -529,7 +529,7 @@ function BinaryResultView({
               <div className="mt-1 tabular-nums text-xs text-ink-secondary">
                 80% power at <Term id="alpha">α</Term> = {result.alpha}
               </div>
-              <div className="mt-0.5 text-[11px] text-ink-muted">
+              <div className="mt-0.5 text-[13px] text-ink-muted">
                 Set an action threshold for target power
               </div>
             </>
@@ -590,7 +590,7 @@ function BinaryResultView({
 
       <div className="overflow-x-auto rounded-lg border border-border bg-surface shadow-card">
         <table className="w-full text-left text-xs">
-          <thead className="border-b border-border bg-surface-subtle text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+          <thead className="border-b border-border bg-surface-subtle text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
             <tr>
               <th className="px-4 py-2.5">Group</th>
               <th className="px-4 py-2.5 text-right">{countLabel}</th>
@@ -773,7 +773,7 @@ function ContinuousResultView({
     <div className="space-y-4">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
-          <div className="text-[11px] font-medium text-ink-muted">
+          <div className="text-[13px] font-medium text-ink-muted">
             {estimandLabel}
           </div>
           {isRankTest ? (
@@ -790,7 +790,7 @@ function ContinuousResultView({
                   formatSignedMinus(formatNum(v, 3, true)),
                 )}
               </div>
-              <div className="mt-0.5 text-[11px] text-ink-muted">
+              <div className="mt-0.5 text-[13px] text-ink-muted">
                 Chance a B row tends to exceed A (not medians)
               </div>
             </>
@@ -805,7 +805,7 @@ function ContinuousResultView({
                   formatSignedMinus(formatMetricValue(v, unit, true)),
                 )}
               </div>
-              <div className="mt-0.5 tabular-nums text-[11px] text-ink-muted">
+              <div className="mt-0.5 tabular-nums text-[13px] text-ink-muted">
                 Relative: {formatSignedMinus(formatPercent(result.relative_lift_pct, 1, true))}
               </div>
             </>
@@ -813,7 +813,7 @@ function ContinuousResultView({
         </div>
 
         <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
-          <div className="text-[11px] font-medium text-ink-muted">
+          <div className="text-[13px] font-medium text-ink-muted">
             Test Statistic &amp; <Term id="p_value">p-Value</Term>
           </div>
           <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
@@ -830,7 +830,7 @@ function ContinuousResultView({
                     isFiniteNumber(result.df) ? ` · df = ${result.df.toFixed(1)}` : ''
                   }`}
           </div>
-          <div className="mt-0.5 tabular-nums text-[11px] text-ink-muted">
+          <div className="mt-0.5 tabular-nums text-[13px] text-ink-muted">
             {isFiniteNumber(verdict?.tost_p) && isFiniteNumber(verdict?.threshold) ? (
               <>
                 <Term id="tost">TOST</Term> {formatPStatement('p', verdict.tost_p)} (±
@@ -850,7 +850,7 @@ function ContinuousResultView({
         >
           {dollarImpact ? (
             <>
-              <div className="text-[11px] font-medium text-ink-muted">
+              <div className="text-[13px] font-medium text-ink-muted">
                 Est. Monthly Impact
               </div>
               <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
@@ -862,26 +862,26 @@ function ContinuousResultView({
                   formatCompactUsd(v, true),
                 )}
               </div>
-              <div className="mt-0.5 text-[11px] text-ink-muted">
+              <div className="mt-0.5 text-[13px] text-ink-muted">
                 If observed change held at this volume
               </div>
             </>
           ) : isRankTest ? (
             <>
-              <div className="text-[11px] font-medium text-ink-muted">
+              <div className="text-[13px] font-medium text-ink-muted">
                 Est. Monthly Impact
               </div>
               <div className="mt-1 tabular-nums text-xl font-semibold text-ink">n/a</div>
               <div className="mt-1 text-xs text-ink-secondary">
                 No dollar value for this metric
               </div>
-              <div className="mt-0.5 text-[11px] text-ink-muted">
+              <div className="mt-0.5 text-[13px] text-ink-muted">
                 Rank tests compare ordering, not amounts
               </div>
             </>
           ) : (
             <>
-              <div className="text-[11px] font-medium text-ink-muted">
+              <div className="text-[13px] font-medium text-ink-muted">
                 <Term id="pp_vs_pct">Relative Change</Term>
               </div>
               <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
@@ -890,7 +890,7 @@ function ContinuousResultView({
               <div className="mt-1 tabular-nums text-xs text-ink-secondary">
                 Absolute: {formatSignedMinus(formatMetricValue(result.diff, unit, true))}
               </div>
-              <div className="mt-0.5 text-[11px] text-ink-muted">
+              <div className="mt-0.5 text-[13px] text-ink-muted">
                 No dollar value for this metric
               </div>
             </>
@@ -903,7 +903,7 @@ function ContinuousResultView({
         >
           {powerAtTarget ? (
             <>
-              <div className="text-[11px] font-medium text-ink-muted">
+              <div className="text-[13px] font-medium text-ink-muted">
                 <Term id="power">Power at Target</Term> &amp; <Term id="mde">MDE</Term>
               </div>
               <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
@@ -913,7 +913,7 @@ function ContinuousResultView({
                 At ±{formatVerdictUnit(powerAtTarget.target, powerAtTarget.unit)} · 80% MDE:{' '}
                 {formatMde()}
               </div>
-              <div className="mt-0.5 tabular-nums text-[11px] text-ink-muted">
+              <div className="mt-0.5 tabular-nums text-[13px] text-ink-muted">
                 {isFiniteNumber(powerAtTarget.n_needed)
                   ? `~${formatInt(powerAtTarget.n_needed)}/group for 80% power`
                   : 'Planning power at your action threshold'}
@@ -921,7 +921,7 @@ function ContinuousResultView({
             </>
           ) : (
             <>
-              <div className="text-[11px] font-medium text-ink-muted">
+              <div className="text-[13px] font-medium text-ink-muted">
                 <Term id="mde">Minimum Detectable Change</Term>
               </div>
               <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
@@ -930,7 +930,7 @@ function ContinuousResultView({
               <div className="mt-1 tabular-nums text-xs text-ink-secondary">
                 80% power at <Term id="alpha">α</Term> = {result.alpha}
               </div>
-              <div className="mt-0.5 text-[11px] text-ink-muted">
+              <div className="mt-0.5 text-[13px] text-ink-muted">
                 {isRankTest
                   ? 'Rank-biserial effect size at 80% power'
                   : 'Set an action threshold for target power'}
@@ -949,7 +949,7 @@ function ContinuousResultView({
             <Term id="confidence_interval">{ciLevel} CIs</Term>
           </h4>
           {isRankTest && (
-            <p className="mt-0.5 text-[11px] text-ink-muted">
+            <p className="mt-0.5 text-[13px] text-ink-muted">
               Shown for context; Mann–Whitney tests rank ordering (whether values tend to
               be larger), not medians.
             </p>
@@ -1014,7 +1014,7 @@ function ContinuousResultView({
 
       <div className="overflow-x-auto rounded-lg border border-border bg-surface shadow-card">
         <table className="w-full text-left text-xs">
-          <thead className="border-b border-border bg-surface-subtle text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+          <thead className="border-b border-border bg-surface-subtle text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
             <tr>
               <th className="px-4 py-2.5">Group</th>
               <th className="px-4 py-2.5 text-right">n</th>
@@ -1216,7 +1216,7 @@ function MultiGroupResultView({
     <div className="space-y-4">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
-          <div className="text-[11px] font-medium text-ink-muted">Pooled Rate</div>
+          <div className="text-[13px] font-medium text-ink-muted">Pooled Rate</div>
           <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
             {formatPercent(result.pooled_rate_pct, 2)}
           </div>
@@ -1226,7 +1226,7 @@ function MultiGroupResultView({
         </div>
 
         <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
-          <div className="text-[11px] font-medium text-ink-muted">
+          <div className="text-[13px] font-medium text-ink-muted">
             Surviving <Term id="bh_fdr">BH-FDR</Term>
           </div>
           <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
@@ -1238,7 +1238,7 @@ function MultiGroupResultView({
         </div>
 
         <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
-          <div className="text-[11px] font-medium text-ink-muted">
+          <div className="text-[13px] font-medium text-ink-muted">
             Minimum <Term id="bh_fdr">q-Value</Term>
           </div>
           <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
@@ -1250,7 +1250,7 @@ function MultiGroupResultView({
         </div>
 
         <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
-          <div className="text-[11px] font-medium text-ink-muted">
+          <div className="text-[13px] font-medium text-ink-muted">
             Rate Adjustment
           </div>
           <div className="mt-1 text-sm font-semibold text-ink">
@@ -1288,7 +1288,7 @@ function MultiGroupResultView({
 
       <div className="overflow-x-auto rounded-lg border border-border bg-surface shadow-card">
         <table className="w-full text-left text-xs">
-          <thead className="border-b border-border bg-surface-subtle text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+          <thead className="border-b border-border bg-surface-subtle text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
             <tr>
               <th className="px-4 py-2.5">Group</th>
               <th className="px-4 py-2.5 text-right">n</th>
@@ -1336,7 +1336,7 @@ function MultiGroupResultView({
                 </td>
                 <td className="px-4 py-2 text-right">
                   <span
-                    className={`inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[11px] font-medium ${
+                    className={`inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[13px] font-medium ${
                       g.significant
                         ? 'border-signal/25 bg-signal-subtle text-signal'
                         : 'border-border-strong bg-noise-subtle text-noise'
@@ -1627,7 +1627,7 @@ export function HypothesisModule({
                 <span className="inline-flex items-center gap-1.5">
                   <label
                     htmlFor="hypothesis-metric"
-                    className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                    className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted"
                   >
                     Metric
                   </label>
@@ -1637,7 +1637,7 @@ export function HypothesisModule({
                   />
                 </span>
                 {activeMetricHint && (
-                  <span className="text-[10px] text-ink-muted">
+                  <span className="text-[13px] text-ink-muted">
                     {activeMetricHint}
                   </span>
                 )}
@@ -1661,7 +1661,7 @@ export function HypothesisModule({
               <div className="flex items-center gap-1.5">
                 <label
                   htmlFor="hypothesis-group-by"
-                  className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                  className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted"
                 >
                   Group By
                 </label>
@@ -1695,7 +1695,7 @@ export function HypothesisModule({
 
             <div>
               <div className="flex items-center gap-1.5">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                <span className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
                   Comparison Scope
                 </span>
                 <ConceptButton
@@ -1745,7 +1745,7 @@ export function HypothesisModule({
                   <div className="flex items-center gap-1.5">
                     <label
                       htmlFor="hypothesis-group-a"
-                      className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                      className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted"
                     >
                       {formIsBeforeAfter ? 'Period A (Earlier)' : 'Group A'}
                     </label>
@@ -1772,7 +1772,7 @@ export function HypothesisModule({
                   <div className="flex items-center gap-1.5">
                     <label
                       htmlFor="hypothesis-group-b"
-                      className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                      className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted"
                     >
                       {formIsBeforeAfter ? 'Period B (Later)' : 'Group B'}
                     </label>
@@ -1806,7 +1806,7 @@ export function HypothesisModule({
                 <div className="flex items-center gap-1.5">
                   <label
                     htmlFor="hypothesis-continuous-method"
-                    className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                    className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted"
                   >
                     Method
                   </label>
@@ -1838,7 +1838,7 @@ export function HypothesisModule({
                 <div className="flex items-center gap-1.5">
                   <label
                     htmlFor="hypothesis-threshold"
-                    className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                    className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted"
                   >
                     <Term id="tost">Action Threshold</Term>
                   </label>
@@ -1863,7 +1863,7 @@ export function HypothesisModule({
                     className="w-full rounded-md border border-border bg-surface-subtle py-2 pl-3 pr-11 text-xs font-medium tabular-nums text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
                   />
                   {!thresholdDisabled && (
-                    <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-medium text-ink-muted">
+                    <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[13px] font-medium text-ink-muted">
                       {thresholdUnit}
                     </span>
                   )}
@@ -1876,7 +1876,7 @@ export function HypothesisModule({
                 <div className="flex items-center gap-1.5">
                   <label
                     htmlFor="hypothesis-cluster-by"
-                    className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                    className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted"
                   >
                     Cluster By
                   </label>
@@ -1902,7 +1902,7 @@ export function HypothesisModule({
               <div className="flex items-center gap-1.5">
                 <label
                   htmlFor="hypothesis-alpha"
-                  className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                  className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted"
                 >
                   Alpha <span className="normal-case">(α)</span>
                 </label>
@@ -1954,7 +1954,7 @@ export function HypothesisModule({
         )}
 
         {hasValidVocabulary && awaitingGroups && (
-          <p className="mt-2.5 text-[11px] text-ink-muted" aria-live="polite">
+          <p className="mt-2.5 text-[13px] text-ink-muted" aria-live="polite">
             Loading group values from the dataset overview…
           </p>
         )}
@@ -1967,7 +1967,7 @@ export function HypothesisModule({
         )}
 
         {hasValidVocabulary && !sameGroupSelected && !tooFewGroups && (
-          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border pt-2.5 text-[11px] text-ink-muted">
+          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border pt-2.5 text-[13px] text-ink-muted">
             <span className="inline-flex items-center gap-1">
               Design:{' '}
               <span className="font-medium text-ink-secondary">
@@ -2081,7 +2081,7 @@ export function HypothesisModule({
 
                 <span
                   data-testid="hypothesis-design-badge"
-                  className="inline-flex items-center rounded-sm border border-border bg-surface-subtle px-2 py-0.5 text-[11px] font-medium text-ink-secondary"
+                  className="inline-flex items-center rounded-sm border border-border bg-surface-subtle px-2 py-0.5 text-[13px] font-medium text-ink-secondary"
                 >
                   {designDisplayLabel(response.design)}
                 </span>
@@ -2090,14 +2090,14 @@ export function HypothesisModule({
                   level={response.interpretation.evidence_level ?? 'descriptive'}
                 />
 
-                <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[11px] font-semibold text-accent-ink">
+                <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[13px] font-semibold text-accent-ink">
                   {testDisplayName(narrowed.test, response.clustered_by)}
                 </span>
 
                 {'significant' in narrowed && (
                   <span
                     data-testid="hypothesis-cluster-badge"
-                    className="rounded-sm border border-border bg-surface px-2 py-0.5 text-[11px] text-ink-muted"
+                    className="rounded-sm border border-border bg-surface px-2 py-0.5 text-[13px] text-ink-muted"
                   >
                     {response.clustered_by
                       ? `Clustered by ${response.clustered_by}`
@@ -2111,7 +2111,7 @@ export function HypothesisModule({
               </p>
             </div>
             {loading && (
-              <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[11px] font-medium text-accent-ink">
+              <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[13px] font-medium text-accent-ink">
                 Updating…
               </span>
             )}

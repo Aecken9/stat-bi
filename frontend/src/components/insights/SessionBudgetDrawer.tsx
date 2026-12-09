@@ -127,7 +127,7 @@ export function SessionBudgetDrawer({ onInspectSql }: SessionBudgetDrawerProps) 
           <div className="flex items-start justify-between gap-4 border-b border-border px-6 py-4">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="rounded-sm bg-accent-subtle px-1.5 py-0.5 font-mono text-[11px] font-medium text-accent-ink">
+                <span className="rounded-sm bg-accent-subtle px-1.5 py-0.5 font-mono text-[13px] font-medium text-accent-ink">
                   BH-FDR Budget
                 </span>
                 <span className="text-xs text-ink-muted">
@@ -176,7 +176,7 @@ export function SessionBudgetDrawer({ onInspectSql }: SessionBudgetDrawerProps) 
             {/* Summary Metrics */}
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div className="rounded-md border border-border bg-surface-subtle p-3">
-                <div className="text-[11px] font-medium text-ink-muted">
+                <div className="text-[13px] font-medium text-ink-muted">
                   Hypotheses tested
                 </div>
                 <div
@@ -187,7 +187,7 @@ export function SessionBudgetDrawer({ onInspectSql }: SessionBudgetDrawerProps) 
                 </div>
               </div>
               <div className="rounded-md border border-border bg-surface-subtle p-3">
-                <div className="text-[11px] font-medium text-ink-muted">
+                <div className="text-[13px] font-medium text-ink-muted">
                   Raw p &lt; {alpha}
                 </div>
                 <div className="mt-1 tabular-nums text-lg font-semibold text-ink">
@@ -195,7 +195,7 @@ export function SessionBudgetDrawer({ onInspectSql }: SessionBudgetDrawerProps) 
                 </div>
               </div>
               <div className="rounded-md border border-border bg-surface-subtle p-3">
-                <div className="text-[11px] font-medium text-ink-muted">
+                <div className="text-[13px] font-medium text-ink-muted">
                   FDR q &lt; {alpha}
                 </div>
                 <div className="mt-1 tabular-nums text-lg font-semibold text-accent-ink">
@@ -203,7 +203,7 @@ export function SessionBudgetDrawer({ onInspectSql }: SessionBudgetDrawerProps) 
                 </div>
               </div>
               <div className="rounded-md border border-border bg-surface-subtle p-3">
-                <div className="text-[11px] font-medium text-ink-muted">
+                <div className="text-[13px] font-medium text-ink-muted">
                   Flipped by FDR
                 </div>
                 <div
@@ -331,7 +331,7 @@ export function SessionBudgetDrawer({ onInspectSql }: SessionBudgetDrawerProps) 
                           <div className="truncate font-medium text-ink" title={entry.label}>
                             {entry.label}
                           </div>
-                          <div className="font-mono text-[11px] text-ink-muted">
+                          <div className="font-mono text-[13px] text-ink-muted">
                             {entry.metric}
                           </div>
                         </td>
@@ -352,16 +352,16 @@ export function SessionBudgetDrawer({ onInspectSql }: SessionBudgetDrawerProps) 
                                 color: semanticColors.caution.fg,
                                 borderColor: semanticColors.caution.border,
                               }}
-                              className="inline-flex rounded-sm border px-1.5 py-0.5 text-[11px] font-semibold"
+                              className="inline-flex rounded-sm border px-1.5 py-0.5 text-[13px] font-semibold"
                             >
                               Flipped by FDR
                             </span>
                           ) : entry.fdr_significant ? (
-                            <span className="inline-flex rounded-sm bg-accent-subtle px-1.5 py-0.5 text-[11px] font-semibold text-accent-ink">
+                            <span className="inline-flex rounded-sm bg-accent-subtle px-1.5 py-0.5 text-[13px] font-semibold text-accent-ink">
                               FDR clear
                             </span>
                           ) : (
-                            <span className="inline-flex rounded-sm bg-surface-muted px-1.5 py-0.5 text-[11px] font-medium text-ink-muted">
+                            <span className="inline-flex rounded-sm bg-surface-muted px-1.5 py-0.5 text-[13px] font-medium text-ink-muted">
                               Not clear
                             </span>
                           )}
@@ -374,7 +374,7 @@ export function SessionBudgetDrawer({ onInspectSql }: SessionBudgetDrawerProps) 
                               setDrawerOpen(false);
                               onInspectSql(`Session test · ${entry.label}`, entry.sql);
                             }}
-                            className="rounded-sm border border-border bg-surface-subtle px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:border-border-strong hover:text-ink disabled:opacity-40"
+                            className="rounded-sm border border-border bg-surface-subtle px-2 py-0.5 text-[13px] font-medium text-ink-secondary hover:border-border-strong hover:text-ink disabled:opacity-40"
                           >
                             SQL
                           </button>
@@ -395,7 +395,7 @@ export function SessionBudgetDrawer({ onInspectSql }: SessionBudgetDrawerProps) 
                 <div className="text-xs font-semibold text-ink-secondary">
                   Logged session resets
                 </div>
-                <ul className="mt-1.5 space-y-1 font-mono text-[11px] text-ink-muted">
+                <ul className="mt-1.5 space-y-1 font-mono text-[13px] text-ink-muted">
                   {resetLog.slice(0, 5).map((item, idx) => (
                     <li key={`${item.resetAt}-${idx}`}>
                       Reset at {new Date(item.resetAt).toLocaleTimeString()} · cleared{' '}

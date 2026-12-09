@@ -50,14 +50,14 @@ export function ConceptCard({ id, onClose, className = '' }: ConceptCardProps) {
 
       {entry.diagram && <ConceptDiagram id={entry.diagram} />}
 
-      <ul className="space-y-1 pl-4 text-[11px] leading-snug text-ink-secondary list-disc">
+      <ul className="space-y-1 pl-4 text-[13px] leading-snug text-ink-secondary list-disc">
         {entry.keyPoints.map((point) => (
           <li key={point}>{point}</li>
         ))}
       </ul>
 
       <div
-        className="rounded-md border px-3 py-2 text-[11px] leading-relaxed"
+        className="rounded-md border px-3 py-2 text-[13px] leading-relaxed"
         style={{
           backgroundColor: semanticColors.adjusted.bg,
           borderColor: semanticColors.adjusted.border,
@@ -78,7 +78,7 @@ export function ConceptCard({ id, onClose, className = '' }: ConceptCardProps) {
           data-testid="concept-verdict-guide"
           className="space-y-1.5 rounded-md border border-border bg-surface-subtle p-2.5"
         >
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
+          <div className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
             Verdict guide (hover or focus any pill)
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -96,7 +96,7 @@ export function ConceptCard({ id, onClose, className = '' }: ConceptCardProps) {
           data-testid="concept-evidence-guide"
           className="space-y-1.5 rounded-md border border-border bg-surface-subtle p-2.5"
         >
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
+          <div className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
             Evidence strength (strongest → weakest)
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -110,7 +110,7 @@ export function ConceptCard({ id, onClose, className = '' }: ConceptCardProps) {
 
       {entry.relatedTerms && entry.relatedTerms.length > 0 && (
         <div className="space-y-1.5 border-t border-border pt-2">
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
+          <div className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
             Key terms (click to preview)
           </div>
           <div className="flex flex-wrap gap-1">
@@ -134,7 +134,7 @@ export function ConceptCard({ id, onClose, className = '' }: ConceptCardProps) {
                         }
                       : undefined
                   }
-                  className={`rounded-sm border px-2 py-0.5 text-[10px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                  className={`rounded-sm border px-2 py-0.5 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                     active
                       ? ''
                       : 'border-border bg-surface text-ink-secondary hover:border-border-strong hover:text-ink'
@@ -146,11 +146,11 @@ export function ConceptCard({ id, onClose, className = '' }: ConceptCardProps) {
             })}
           </div>
           {selectedTerm && (
-            <div className="rounded-md border border-border bg-surface-subtle px-2.5 py-2 text-[11px]">
+            <div className="rounded-md border border-border bg-surface-subtle px-2.5 py-2 text-[13px]">
               <div className="font-semibold text-ink">{selectedTerm.label}</div>
               <p className="mt-0.5 text-ink-secondary">{selectedTerm.plain}</p>
               {selectedTerm.technical && (
-                <div className="mt-1 text-[10px] text-ink-muted">
+                <div className="mt-1 text-[13px] text-ink-muted">
                   Technical name: {selectedTerm.technical}
                 </div>
               )}
@@ -204,8 +204,8 @@ export function ConceptButton({
   const ariaLabel = label ?? `Explain: ${entry.title}`;
   const sizeClasses =
     size === 'md'
-      ? 'h-5 w-5 text-[11px]'
-      : 'h-4 w-4 text-[10px]';
+      ? 'h-5 w-5 text-[13px]'
+      : 'h-4 w-4 text-[13px]';
 
   return (
     <>

@@ -342,14 +342,14 @@ function FilterDropdown({
           className="absolute left-0 top-full z-30 mt-1.5 w-56 rounded-md border border-border bg-surface p-2 shadow-elevated"
         >
           <div className="mb-1.5 flex items-center justify-between border-b border-border px-1.5 pb-1.5">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-ink-muted">
+            <span className="text-[13px] font-semibold uppercase tracking-wide text-ink-muted">
               {label}
             </span>
             {hasSelection && (
               <button
                 type="button"
                 onClick={onClear}
-                className="text-[11px] font-medium text-accent hover:text-accent-hover focus-visible:outline-none focus-visible:underline"
+                className="text-[13px] font-medium text-accent hover:text-accent-hover focus-visible:outline-none focus-visible:underline"
               >
                 Clear ({selected.length})
               </button>
@@ -552,13 +552,13 @@ export function HeaderBar({
       {/* Primary Bar: Title, Dataset Switcher, Lens Toggle */}
       {/* One row from lg up, so switching lens or view never reflows the page. */}
       <div className="flex min-h-header flex-wrap items-center justify-between gap-3 px-4 py-3 lg:flex-nowrap xl:gap-4 xl:px-6">
-        <div className="min-w-[7.5rem] flex-1">
+        <div className="min-w-[9rem] flex-1">
           <div className="flex items-center gap-2.5">
-            <h1 className="truncate text-base font-semibold tracking-tight text-ink">
+            <h1 className="text-base font-semibold leading-tight tracking-tight text-ink">
               {pageTitle}
             </h1>
             {activeNav === 'dashboard' && lens === 'statistical' && (
-              <span className="hidden shrink-0 items-center gap-1 rounded-full border border-accent/25 bg-accent-subtle px-2 py-0.5 text-[11px] font-medium text-accent-ink xl:inline-flex">
+              <span className="hidden shrink-0 items-center gap-1 rounded-full border border-accent/25 bg-accent-subtle px-2 py-0.5 text-[13px] font-medium text-accent-ink 2xl:inline-flex">
                 <span
                   className="h-1.5 w-1.5 rounded-full bg-accent"
                   aria-hidden="true"
@@ -567,7 +567,7 @@ export function HeaderBar({
               </span>
             )}
           </div>
-          <p className="truncate text-xs text-ink-muted">{pageSubtitle}</p>
+          <p className="line-clamp-2 text-xs text-ink-muted">{pageSubtitle}</p>
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2 xl:gap-3">

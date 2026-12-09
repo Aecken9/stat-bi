@@ -14,6 +14,24 @@
     background-color: rgb(var(--sl-bg-canvas));
     color: rgb(var(--sl-text-primary));
   }
+
+  /* Baseline focus ring for every control; components that draw their own ring override it. */
+  :focus-visible {
+    outline: 2px solid rgb(var(--sl-accent));
+    outline-offset: 2px;
+  }
+}
+
+/* Respect the system "reduce motion" setting: no pulsing skeletons, spinners or slides. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 .tabular-nums {

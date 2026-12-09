@@ -297,3 +297,26 @@ test('Escape leaves editor first without losing query, warns on extra params, an
   await page.keyboard.press('Escape');
   await expect(modal).toBeHidden();
 });
+
+test('SQL typed while the schema is still loading is not replaced by the starter query', async ({
+  page,
+}) => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route('**/api/sql/schema/**', async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.goto('/');
+  await page.getByTestId('open-sql-workbench').click();
+  const editorContent = page.getByTestId('sql-codemirror-editor').locator('.cm-content');
+  await editorContent.click();
+  await page.keyboard.type('SELECT 42 AS answer');
+  release();
+  await expect(
+    page.getByTestId('sql-schema-panel').getByTestId('schema-object-vw_channel_funnel'),
+  ).toBeVisible();
+  await expect(editorContent).toHaveText('SELECT 42 AS answer');
+});

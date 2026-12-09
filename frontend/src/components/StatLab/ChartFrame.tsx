@@ -60,7 +60,7 @@ export function ChartFrame({
     <div
       ref={containerRef}
       className={`min-w-0 w-full overflow-hidden ${className}`}
-      style={{ height: `${heightPx}px` }}
+      style={measuredWidth > 0 ? undefined : { height: `${heightPx}px` }}
     >
       {measuredWidth > 0 ? (
         <PlotlyChart

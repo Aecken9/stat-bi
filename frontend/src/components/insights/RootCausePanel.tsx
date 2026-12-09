@@ -4,6 +4,7 @@ import { describeError } from '../../api/errors';
 import type { components } from '../../api/types';
 import { PlotlyChart } from '../../charts/PlotlyChart';
 import { createPlotlyLayout } from '../../charts/layout';
+import { useAnnounce } from '../../state/announce';
 import { useSessionBudgetStore } from '../../state/sessionBudget';
 import { DEFAULT_DATASET } from '../../state/urlSync';
 import { semanticColors, theme } from '../../theme';
@@ -138,6 +139,12 @@ export function RootCausePanel({
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  useAnnounce(
+    !loading && data
+      ? `Root cause updated: ${data.dimensions.length} breakdowns for ${data.metric}.`
+      : null,
+    data,
+  );
 
   const recordTests = useSessionBudgetStore((s) => s.recordTests);
 
@@ -400,7 +407,7 @@ export function RootCausePanel({
                       />
                       <EvidenceBadge level={dim.evidence_level} size="sm" />
                       {dim.small_cells > 0 && (
-                        <span className="rounded-sm border border-border bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-muted">
+                        <span className="rounded-sm border border-border bg-surface-muted px-2 py-0.5 text-[13px] font-medium text-ink-muted">
                           {dim.small_cells} small{' '}
                           {dim.small_cells === 1 ? 'cell' : 'cells'} dimmed
                         </span>
@@ -449,7 +456,7 @@ export function RootCausePanel({
                             {formatSignedEstimate(dim.rate_effect, data.unit)}
                           </div>
                           {dim.rate_effect_ci && (
-                            <div className="mt-0.5 tabular-nums text-[11px] text-ink-muted">
+                            <div className="mt-0.5 tabular-nums text-[13px] text-ink-muted">
                               95% CI{' '}
                               {formatSignedInterval(
                                 dim.rate_effect_ci[0],
@@ -474,7 +481,7 @@ export function RootCausePanel({
                             {formatSignedEstimate(dim.mix_effect, data.unit)}
                           </div>
                           {dim.mix_effect_ci && (
-                            <div className="mt-0.5 tabular-nums text-[11px] text-ink-muted">
+                            <div className="mt-0.5 tabular-nums text-[13px] text-ink-muted">
                               95% CI{' '}
                               {formatSignedInterval(
                                 dim.mix_effect_ci[0],
@@ -561,7 +568,7 @@ export function RootCausePanel({
                               key={drv.segment}
                               className={
                                 drv.small_cell
-                                  ? 'bg-surface-muted/60 text-ink-muted opacity-75'
+                                  ? 'bg-surface-muted/60 text-ink-muted italic'
                                   : undefined
                               }
                             >
@@ -569,7 +576,7 @@ export function RootCausePanel({
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <span>{drv.segment}</span>
                                   {drv.small_cell && (
-                                    <span className="rounded-sm border border-border bg-surface px-1.5 py-0.5 text-[10px] font-medium text-ink-muted">
+                                    <span className="rounded-sm border border-border bg-surface px-1.5 py-0.5 text-[13px] font-medium text-ink-muted">
                                       Small cell
                                       {drv.adjusted_value !== null &&
                                       drv.adjusted_value !== undefined
@@ -603,7 +610,7 @@ export function RootCausePanel({
                                   {formatSignedEstimate(drv.change, data.unit)}
                                 </span>
                                 {drv.change_ci && (
-                                  <span className="ml-1 text-[11px] text-ink-muted">
+                                  <span className="ml-1 text-[13px] text-ink-muted">
                                     {formatSignedInterval(
                                       drv.change_ci[0],
                                       drv.change_ci[1],

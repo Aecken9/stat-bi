@@ -88,7 +88,7 @@ export function EvidenceBadge({
   const sizeClasses =
     size === 'md'
       ? 'px-2.5 py-1 text-xs gap-1.5'
-      : 'px-2 py-0.5 text-[11px] gap-1.5';
+      : 'px-2 py-0.5 text-[13px] gap-1.5';
 
   return (
     <>
@@ -150,13 +150,13 @@ export function EvidenceBadge({
           >
             <div className="flex items-center justify-between gap-2">
               <span className="font-semibold text-ink">{meta.label}</span>
-              <span className="font-mono text-[10px] text-ink-muted">
+              <span className="font-mono text-[13px] text-ink-muted">
                 Strength {meta.bars}/4
               </span>
             </div>
-            <p className="mt-1 text-[11px] text-ink-secondary">{meta.hover}</p>
+            <p className="mt-1 text-[13px] text-ink-secondary">{meta.hover}</p>
             {detail && (
-              <p className="mt-1.5 border-t border-border pt-1.5 text-[11px] text-ink-muted">
+              <p className="mt-1.5 border-t border-border pt-1.5 text-[13px] text-ink-muted">
                 {detail}
               </p>
             )}

@@ -88,7 +88,7 @@ export function CardWindow({
   return (
     <div
       data-comparison-window={chartId}
-      className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-ink-muted"
+      className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-ink-muted"
     >
       {window && (
         <span className="tabular-nums">
