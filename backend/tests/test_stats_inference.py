@@ -1262,3 +1262,11 @@ def test_wild_bootstrap_refuses_too_few_or_constant_clusters():
         wild_cluster_bootstrap_diff([1.0] * 6, [False] * 3 + [True] * 3)
     with pytest.raises(ValueError):
         wild_cluster_bootstrap_diff([1.0, 2.0, 3.0, 4.0], [False, False, True])
+
+
+def test_wild_bootstrap_rejects_non_finite_values():
+    post = [False, False, False, True, True, True]
+    with pytest.raises(ValueError):
+        wild_cluster_bootstrap_diff([1.0, 2.0, float("nan"), 4.0, 5.0, 7.0], post)
+    with pytest.raises(ValueError):
+        wild_cluster_tost_p([1.0, 2.0, float("inf"), 4.0, 5.0, 7.0], post, 1.0)
