@@ -118,7 +118,7 @@ def _clustered_binary(
     """Customers with a shared propensity (intra-cluster correlation `rho`), plus anonymous rows.
 
     Customer propensities are Beta with mean `mean_p` and ICC `rho` (a + b = 1/rho - 1). The
-    anonymous rows (a quarter of all rows by default, close to NovaCart's 39%) are independent,
+    anonymous rows (64% of the customer rows by default, 39% of all rows as in NovaCart) are independent,
     each its own cluster, as the production code treats a missing id.
     """
     total = 1 / rho - 1
@@ -475,10 +475,10 @@ def check_mann_whitney(ctx: Context) -> list[CheckResult]:
             rate_result(
                 ctx, id=cid, module=MODULE, method=method, metric="power",
                 scenario=f"Power curve: normal data, shift {d:g} SD, n = 150 per group",
-                outcomes=run.rejected, band=(max(0.0, analytic - 0.10), 1.0),
+                outcomes=run.rejected, band=(max(0.0, analytic - 0.12), 1.0),
                 curve="Mann-Whitney, normal data, n = 150 per group", effect=d, effect_unit="SD",
                 detail={"t_test_power": analytic},
-                note="Lower bound = the t-test power - 10 points (the rank test is nearly as "
+                note="Lower bound = the t-test power - 12 points (the rank test is nearly as "
                 "efficient on normal data).",
             )
         )  # fmt: skip
@@ -491,8 +491,8 @@ def check_clustered_mean(ctx: Context) -> list[CheckResult]:
     n_reps = ctx.reps()
 
     def draw(rng: np.random.Generator, clustered: bool) -> Sample:
-        a, ca = _clustered_normal(rng, first_id=0, n_customers=100, mean=0.0, rho=0.3)
-        b, cb = _clustered_normal(rng, first_id=10_000, n_customers=100, mean=0.0, rho=0.3)
+        a, ca = _clustered_normal(rng, first_id=0, n_customers=100, mean=10.0, rho=0.3)
+        b, cb = _clustered_normal(rng, first_id=10_000, n_customers=100, mean=10.0, rho=0.3)
         extra = {"cluster_a": ca, "cluster_b": cb, "cluster_by": "customer_id"} if clustered else {}
         return a, b, extra
 

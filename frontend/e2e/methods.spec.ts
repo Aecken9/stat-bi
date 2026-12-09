@@ -1,0 +1,89 @@
+// Methods validation page (L-VALIDATE): it renders the committed simulation results.
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { expect, kpiStrip, test } from './test';
+
+interface Check {
+  id: string;
+  module: string;
+  role: 'guarantee' | 'contrast';
+  pass: boolean;
+  curve?: string;
+}
+interface Results {
+  summary: { guarantees: number; guarantees_passed: number; checks: number };
+  checks: Check[];
+}
+
+const results: Results = JSON.parse(
+  readFileSync(
+    fileURLToPath(new URL('../src/methods/validation-results.json', import.meta.url)),
+    'utf8',
+  ),
+);
+
+const slug = (name: string) =>
+  name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+
+test('Methods page shows every module with its simulation results', async ({ page }) => {
+  await page.goto('/');
+  await expect(kpiStrip(page).locator('[data-kpi-id]')).toHaveCount(5);
+
+  await page.getByRole('button', { name: /^Methods/ }).click();
+  const view = page.getByTestId('methods-view');
+  await expect(view).toBeVisible();
+  await expect(view.getByRole('heading', { name: 'Methods validation', level: 2 })).toBeVisible();
+  // The dashboard it replaced is gone while the page is open.
+  await expect(kpiStrip(page)).toHaveCount(0);
+
+  // The headline count is the committed one.
+  const { guarantees, guarantees_passed: passed } = results.summary;
+  await expect(page.getByTestId('methods-summary-count')).toHaveText(
+    `${passed} of ${guarantees} checks within target`,
+  );
+
+  // Every module has its own section and one row (and one status pill) per check.
+  const modules = [...new Set(results.checks.map((c) => c.module))];
+  expect(modules.length).toBeGreaterThanOrEqual(8);
+  for (const name of modules) {
+    const section = page.getByTestId(`methods-module-${slug(name)}`);
+    await expect(section, name).toBeVisible();
+    await expect(section.getByRole('heading', { name, level: 3 })).toBeVisible();
+    const expected = results.checks.filter((c) => c.module === name).length;
+    await expect(section.locator('tbody tr'), name).toHaveCount(expected);
+    await expect(section.locator('[data-status]'), name).toHaveCount(expected);
+  }
+
+  // A failing guarantee is marked as outside target, never hidden.
+  const failing = results.checks.filter((c) => c.role === 'guarantee' && !c.pass);
+  await expect(view.locator('[data-status="fail"]')).toHaveCount(failing.length);
+  for (const check of failing) {
+    await expect(view.locator(`[data-check-id="${check.id}"] [data-status="fail"]`)).toBeVisible();
+  }
+
+  // Power curves render as Plotly charts, one per named curve.
+  const curves = new Set(results.checks.filter((c) => c.curve).map((c) => c.curve));
+  await expect(page.getByTestId('power-curves').locator('.js-plotly-plot')).toHaveCount(
+    curves.size,
+  );
+});
+
+test('leaving the Methods page returns to the dashboard, still on the Traditional lens', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await expect(kpiStrip(page).locator('[data-kpi-id]')).toHaveCount(5);
+  await page.getByRole('button', { name: /^Methods/ }).click();
+  await expect(page.getByTestId('methods-view')).toBeVisible();
+
+  await page.getByRole('button', { name: /^Dashboard/ }).click();
+  await expect(page.getByTestId('methods-view')).toHaveCount(0);
+  await expect(kpiStrip(page).locator('[data-kpi-id]')).toHaveCount(5);
+  await expect(page.getByRole('button', { name: /^Dashboard/ })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
+});

@@ -56,7 +56,7 @@ def check_expected_range(ctx: Context) -> list[CheckResult]:
         for r in range(n_reps):
             rng = rep_rng(cid, r)
             series = make(rng)
-            metric = "revenue" if cid != "band-rate" else "conversion_pct"
+            metric = "conversion_pct" if cid == "band-rate" else "revenue"
             points = [{"period": p, metric: v} for p, v in zip(periods, series, strict=True)]
             values.append(_band_coverage(points, dict(zip(periods, series, strict=True)), metric))
         return values

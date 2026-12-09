@@ -2,8 +2,8 @@
 """Detectors: Simpson's paradox, level shifts (changepoints) and the Explore scan's BH-FDR.
 
 Each check feeds simulated data to the function the product runs: `blindspots.simpson` (the
-Simpson card), `blindspots.latency_shifts` (STL + block-bootstrap CUSUM, the Time Series studio and
-the Lens changepoint), `insights_explore.analytic_level_shift` (the Explore changepoint scan) and
+Simpson card), `timeseries.stl_decompose` + `cusum_changepoints` (STL + block-bootstrap CUSUM, as
+`blindspots.latency_shifts` runs them for the Time Series studio and the Lens changepoint), `insights_explore.analytic_level_shift` (the Explore changepoint scan) and
 `insights_explore.segment_vs_rest_candidates` + `finalize_explore_response` (the Explore scan with
 one global Benjamini-Hochberg pass).
 """
@@ -20,13 +20,14 @@ from scipy.signal import lfilter
 
 from app.schemas import Filters
 from app.services import InsufficientDataError
-from app.services.blindspots import Period, latency_shifts, simpson
+from app.services.blindspots import Period, simpson
 from app.services.hypothesis import bh_fdr
 from app.services.insights_explore import (
     analytic_level_shift,
     finalize_explore_response,
     segment_vs_rest_candidates,
 )
+from app.services.timeseries import FREQUENCIES, cusum_changepoints, stl_decompose
 from app.validation.core import (
     CheckFn,
     CheckResult,
@@ -163,9 +164,23 @@ def _series(
     return pd.Series(values, index=pd.date_range("2026-01-01", periods=N_DAYS, freq="D"))
 
 
-def _stl_cusum_shifts(series: pd.Series) -> list[dt.date]:
-    frame = pd.DataFrame({"date": series.index.date, "device": "d", "value": series.to_numpy()})
-    return [s.date for s in latency_shifts(frame)]
+def _stl_cusum_shifts(series: pd.Series, seed: int) -> list[dt.date]:
+    """The stages `blindspots.latency_shifts` runs (STL, then block-bootstrap CUSUM on the
+    seasonally adjusted series, with the same period, block and segment settings), with the
+    bootstrap seeded per replicate: `latency_shifts` itself takes no seed, so it would reuse one
+    permutation stream for every replicate."""
+    period, _, block, min_segment = FREQUENCIES["D"]
+    try:
+        stl = stl_decompose(series, period)
+        if len(stl.points) < 2 * min_segment:
+            return []
+        result = cusum_changepoints(
+            stl.resid, level=stl.deseasonalized, block_length=block, min_segment=min_segment,
+            seed=seed,
+        )  # fmt: skip
+    except InsufficientDataError:
+        return []
+    return [s.date for s in result.changepoints if s.magnitude != 0]
 
 
 def _explore_alarm(series: pd.Series, seed: int) -> list[dt.date]:
@@ -185,7 +200,7 @@ def check_changepoint_stl(ctx: Context) -> list[CheckResult]:
     """STL + moving-block-bootstrap CUSUM (Time Series studio, Lens changepoint)."""
     return _changepoint_rows(
         ctx, prefix="cp-stl", method="STL + block-bootstrap CUSUM",
-        detect=lambda series, seed: _stl_cusum_shifts(series), speed="slow",
+        detect=_stl_cusum_shifts, speed="slow",
     )  # fmt: skip
 
 
@@ -266,7 +281,7 @@ def _agg_binary(rng: np.random.Generator, truth: np.ndarray) -> pd.DataFrame:
 
 def _agg_numeric(rng: np.random.Generator, truth: np.ndarray) -> pd.DataFrame:
     n = SEGMENT_N
-    cells = [rng.normal(0.28 * t, 1.0, n) for t in truth]  # 0.28 SD: about 90% power at BH's cut
+    cells = [rng.normal(0.17 * t, 1.0, n) for t in truth]  # 0.17 SD: z about 3.4 per segment
     return pd.DataFrame(
         {"segment": [f"s{i:02d}" for i in range(N_SEGMENTS)], "n": n,
          "total_val": [c.sum() for c in cells], "mean_val": [c.mean() for c in cells],
@@ -311,7 +326,7 @@ def check_explore_fdr(ctx: Context) -> list[CheckResult]:
             "explore-fdr-mean",
             False,
             _agg_numeric,
-            "40 segments of 800 rows; 8 differ by +/-0.28 SD (numeric metric)",
+            "40 segments of 800 rows; 8 differ by +/-0.17 SD (numeric metric)",
         ),
     ):
         fdp, power = [], []

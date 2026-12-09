@@ -206,7 +206,7 @@ def _daily(
     rows = []
     for arm in ("treated", "control"):
         eps = rng.normal(0, 1, weeks + 30)
-        weekly = lfilter([1.0], [1.0, -phi], eps)[30:] if phi else eps[30:]
+        weekly = lfilter([1.0], [1.0, -phi], eps)[30:] * np.sqrt(1 - phi**2) if phi else eps[30:]
         value = BASELINE + np.tile(DOW, weeks) + common + SHOCK_SD * weekly[week_index]
         value = value + rng.normal(0, DAILY_SD, days)
         if arm == "treated":
