@@ -26,6 +26,7 @@ const VALID_STATLAB_MODULES = new Set<StatLabPreset['module']>([
   'regression',
   'timeseries',
   'distribution',
+  'event_impact',
 ]);
 
 const OWNED_QUERY_KEYS = [

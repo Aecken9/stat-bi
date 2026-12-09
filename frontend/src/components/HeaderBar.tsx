@@ -23,6 +23,7 @@ export interface HeaderBarProps {
   dateBounds?: { min?: string | null; max?: string | null };
   isLoadingOptions?: boolean;
   onOpenUpload?: () => void;
+  onOpenSqlWorkbench?: () => void;
 }
 
 interface FilterDropdownProps {
@@ -389,6 +390,7 @@ export function HeaderBar({
   dateBounds,
   isLoadingOptions = false,
   onOpenUpload,
+  onOpenSqlWorkbench,
 }: HeaderBarProps) {
   const lens = useDashboardStore((s) => s.lens);
   const filters = useDashboardStore((s) => s.filters);
@@ -627,6 +629,31 @@ export function HeaderBar({
                 />
               </svg>
               Upload CSV
+            </button>
+          )}
+
+          {onOpenSqlWorkbench && (
+            <button
+              type="button"
+              data-testid="open-sql-workbench"
+              onClick={onOpenSqlWorkbench}
+              className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:bg-accent-subtle hover:text-accent-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <svg
+                className="h-3.5 w-3.5 shrink-0"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                aria-hidden="true"
+              >
+                <path
+                  d="M2.5 4.5L6 8l-3.5 3.5M7.5 11.5h6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              SQL
             </button>
           )}
 

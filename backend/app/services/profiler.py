@@ -20,6 +20,7 @@ from app.schemas import (
     CategoryCount,
     ColumnHistogram,
     DateCard,
+    EventImpactOptions,
     NumericCard,
     NumericSummary,
     OverviewCheck,
@@ -407,6 +408,121 @@ def novacart_options(group_values: Mapping[str, Sequence[str]]) -> StatLabOption
             },
             "timeseries": {"metrics": list(bi_queries.TIMESERIES_METRICS)},
             "distribution": {"metrics": list(bi_queries.DISTRIBUTION_METRICS)},
+        }
+    )
+
+
+# --- Event Impact options (L-DID; API.md Wave 6 pin 3) --------------------------------------
+
+EVENT_IMPACT_WEEKS = 8  # default pre and post window
+_EVENT_IMPACT_NOVACART_METRICS: dict[str, tuple[str, str, str]] = {
+    "checkout_latency_ms": ("Checkout latency (ms)", "continuous", "session"),
+    "converted": ("Conversion rate", "binary", "session"),
+    "gross_revenue": ("Order value (USD)", "continuous", "order"),
+    "net_margin": ("Net margin (USD)", "continuous", "order"),
+    "sessions": ("Sessions per day", "continuous", "session"),
+    "orders": ("Orders per day", "continuous", "order"),
+}
+
+
+def _event_impact_params(
+    metric: str, event_date: dt.date, segment_by: str, treated: str, control: str, weeks: int
+) -> dict[str, Any]:
+    return {
+        "metric": metric,
+        "event_date": event_date.isoformat(),
+        "segment_by": segment_by,
+        "treated": treated,
+        "control": control,
+        "pre_weeks": weeks,
+        "post_weeks": weeks,
+        "freq": "W",
+        "alpha": 0.05,
+    }
+
+
+def novacart_event_impact_options(
+    group_values: Mapping[str, Sequence[str]], date_min: dt.date | None, date_max: dt.date | None
+) -> EventImpactOptions:
+    """NovaCart's Event Impact vocabulary; the preset is the Aug 12 mobile latency step."""
+    segments = tuple(bi_queries.EVENT_IMPACT_SEGMENTS)
+    params = _event_impact_params(
+        "checkout_latency_ms", dt.date(2026, 8, 12), "device", "mobile", "desktop",
+        EVENT_IMPACT_WEEKS,
+    )  # fmt: skip
+    return EventImpactOptions.model_validate(
+        {
+            "metrics": [
+                {"name": name, "label": label, "kind": kind, "grain": grain}
+                for name, (label, kind, grain) in _EVENT_IMPACT_NOVACART_METRICS.items()
+            ],
+            "segment_by": [
+                {"name": name, "grains": ["session", "order"], "values": list(group_values[name])}
+                for name in segments
+            ],
+            "date_min": date_min,
+            "date_max": date_max,
+            "default_preset": {
+                "module": "event_impact",
+                "params": params,
+                "filters": {"dataset": "novacart"},
+            },
+        }
+    )
+
+
+def upload_event_impact_options(
+    dataset_id: str,
+    profile: TableProfile,
+    group_values: Mapping[str, Sequence[str]],
+    date_min: dt.date | None,
+    date_max: dt.date | None,
+) -> EventImpactOptions | None:
+    """An upload's Event Impact vocabulary: None without a date column or a groupable column.
+
+    Metrics are the time-series ones (`rows` per day, then each numeric column's mean). The
+    preset splits the date range in the middle and compares the first two values of the first
+    groupable column, when both halves hold at least two weeks.
+    """
+    groups = [c for c in profile.groupable if len(group_values.get(c.name, ())) >= 2]
+    metrics = timeseries_metrics(profile)
+    if profile.date_column is None or not groups or not metrics:
+        return None
+    preset = None
+    if date_min is not None and date_max is not None:
+        half = (date_max - date_min).days // 2
+        weeks = min(EVENT_IMPACT_WEEKS, half // 7)
+        if weeks >= 2:
+            first = groups[0]
+            values = list(group_values[first.name])
+            numeric = [name for name, column in metrics.items() if column is not None]
+            params = _event_impact_params(
+                numeric[0] if numeric else ROWS_METRIC, date_min + dt.timedelta(days=half),
+                first.name, values[0], values[1], weeks,
+            )  # fmt: skip
+            preset = {
+                "module": "event_impact",
+                "params": params,
+                "filters": {"dataset": dataset_id},
+            }
+    return EventImpactOptions.model_validate(
+        {
+            "metrics": [
+                {
+                    "name": name,
+                    "label": "Rows per day" if column is None else name,
+                    "kind": "binary" if column is not None and column.binary else "continuous",
+                    "grain": "row",
+                }
+                for name, column in metrics.items()
+            ],
+            "segment_by": [
+                {"name": c.name, "grains": ["row"], "values": list(group_values[c.name])}
+                for c in groups
+            ],
+            "date_min": date_min,
+            "date_max": date_max,
+            "default_preset": preset,
         }
     )
 

@@ -13,6 +13,10 @@ import { HeaderBar } from './components/HeaderBar';
 import { KpiStrip } from './components/KpiStrip';
 import { ErrorPanel } from './components/PanelMessage';
 import { SqlDrawer } from './components/SqlDrawer';
+import {
+  SqlWorkbenchModal,
+  type SqlWorkbenchInitialQuery,
+} from './components/SqlWorkbench';
 import { StatLabWorkbench } from './components/StatLab';
 import { toModuleError } from './components/StatLab/format';
 import type { ModuleErrorState, StatLabPreset } from './components/StatLab/types';
@@ -38,7 +42,7 @@ type SqlTraceEntry = components['schemas']['SqlTraceEntry'];
 
 const NAV_ITEMS: { id: NavSection; label: string; description: string }[] = [
   { id: 'dashboard', label: 'Dashboard', description: 'Executive BI & Lens' },
-  { id: 'statlab', label: 'Stat Lab', description: '4 modeling studios' },
+  { id: 'statlab', label: 'Stat Lab', description: '5 modeling studios' },
   { id: 'data', label: 'Data', description: 'NovaCart & BYO CSV' },
 ];
 
@@ -188,6 +192,16 @@ export default function App() {
     open: false,
     title: '',
     traces: [],
+  });
+
+  const [sqlWorkbenchState, setSqlWorkbenchState] = useState<{
+    open: boolean;
+    sessionKey: number;
+    initial: SqlWorkbenchInitialQuery;
+  }>({
+    open: false,
+    sessionKey: 0,
+    initial: { dataset: DEFAULT_DATASET },
   });
 
   // Sync browser back/forward history changes (including Stat Lab presets) into zustand store.
@@ -386,6 +400,35 @@ export default function App() {
     setSqlDrawerState((prev) => ({ ...prev, open: false }));
   }, []);
 
+  const handleOpenSqlWorkbench = useCallback(() => {
+    setSqlWorkbenchState((prev) => ({
+      open: true,
+      sessionKey: prev.sessionKey + 1,
+      initial: { dataset: filters.dataset },
+    }));
+  }, [filters.dataset]);
+
+  const handleOpenTraceInWorkbench = useCallback(
+    (entry: SqlTraceEntry) => {
+      setSqlDrawerState((prev) => ({ ...prev, open: false }));
+      setSqlWorkbenchState((prev) => ({
+        open: true,
+        sessionKey: prev.sessionKey + 1,
+        initial: {
+          dataset: filters.dataset,
+          sql: entry.sql,
+          params: entry.params,
+          label: entry.label,
+        },
+      }));
+    },
+    [filters.dataset],
+  );
+
+  const handleCloseSqlWorkbench = useCallback(() => {
+    setSqlWorkbenchState((prev) => ({ ...prev, open: false }));
+  }, []);
+
   const handleUploadSuccess = useCallback(
     (res: DatasetUploadResponse, fileName: string) => {
       setUploadModalOpen(false);
@@ -557,6 +600,7 @@ export default function App() {
           dateBounds={dateBounds}
           isLoadingOptions={!isUploadDataset && loadingFilterOptions}
           onOpenUpload={() => setUploadModalOpen(true)}
+          onOpenSqlWorkbench={handleOpenSqlWorkbench}
         />
 
         {/* Guided Tour Banner Slot (L-TOUR) */}
@@ -745,6 +789,15 @@ export default function App() {
         title={sqlDrawerState.title}
         traces={sqlDrawerState.traces}
         onClose={handleCloseSql}
+        onOpenInWorkbench={handleOpenTraceInWorkbench}
+      />
+
+      <SqlWorkbenchModal
+        open={sqlWorkbenchState.open}
+        sessionKey={sqlWorkbenchState.sessionKey}
+        datasets={datasets}
+        initial={sqlWorkbenchState.initial}
+        onClose={handleCloseSqlWorkbench}
       />
     </div>
   );

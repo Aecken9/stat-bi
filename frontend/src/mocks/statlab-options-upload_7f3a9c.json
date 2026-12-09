@@ -29,5 +29,19 @@
     ]
   },
   "timeseries": {"metrics": ["rows", "deal_value", "touchpoints"]},
-  "distribution": {"metrics": ["deal_value", "touchpoints"]}
+  "distribution": {"metrics": ["deal_value", "touchpoints"]},
+  "event_impact": {
+    "metrics": [
+      {"name": "rows", "label": "Rows per day", "kind": "continuous", "grain": "row"},
+      {"name": "deal_value", "label": "deal_value", "kind": "continuous", "grain": "row"},
+      {"name": "touchpoints", "label": "touchpoints", "kind": "continuous", "grain": "row"}
+    ],
+    "segment_by": [
+      {"name": "source", "grains": ["row"], "values": ["Webinar", "Paid Search", "Referral", "Trade Show", "Cold Email", "Partner"]},
+      {"name": "region", "grains": ["row"], "values": ["Northeast", "West", "Southeast", "Midwest", "Southwest", "Pacific NW"]}
+    ],
+    "date_min": "2025-12-01",
+    "date_max": "2026-11-30",
+    "default_preset": {"module": "event_impact", "params": {"metric": "deal_value", "event_date": "2026-06-01", "segment_by": "source", "treated": "Webinar", "control": "Paid Search", "pre_weeks": 8, "post_weeks": 8, "freq": "W", "alpha": 0.05}, "filters": {"dataset": "upload_7f3a9c"}}
+  }
 }
