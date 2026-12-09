@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type KeyboardEvent } from 'react';
 import type { TermId } from '../../explain/glossary';
+import { useAnnounce } from '../../state/announce';
 import { Term } from '../explain';
 import { formatStatKey, formatStatValue } from './format';
 import type { Interpretation, SqlTraceEntry } from './types';
@@ -80,6 +81,7 @@ export function InterpretationCard({
   onInspectSql,
 }: InterpretationCardProps) {
   const [activeTab, setActiveTab] = useState<InterpretationTab>('executive');
+  useAnnounce(`Result ready: ${interpretation.executive.headline}`, interpretation);
   const execTabRef = useRef<HTMLButtonElement>(null);
   const detailsTabRef = useRef<HTMLButtonElement>(null);
   const baseId = useId();
@@ -119,7 +121,7 @@ export function InterpretationCard({
             Interpretation
           </span>
           {failedCount > 0 && (
-            <span className="inline-flex items-center gap-1 rounded-sm border border-warning/30 bg-warning-subtle px-2 py-0.5 text-[11px] font-medium text-warning">
+            <span className="inline-flex items-center gap-1 rounded-sm border border-warning/30 bg-warning-subtle px-2 py-0.5 text-[13px] font-medium text-warning">
               <span aria-hidden="true">▲</span>
               {failedCount} assumption {failedCount === 1 ? 'caveat' : 'caveats'}
             </span>
@@ -189,7 +191,7 @@ export function InterpretationCard({
               <path d="M5 4L2 8l3 4M11 4l3 4-3 4M9.5 3l-3 10" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
             <span>View SQL</span>
-            <span className="tabular-nums rounded-sm bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+            <span className="tabular-nums rounded-sm bg-surface-muted px-1.5 py-0.5 font-mono text-[13px] text-ink-muted">
               {sql.length}
             </span>
           </button>
@@ -210,7 +212,7 @@ export function InterpretationCard({
             {interpretation.executive.takeaway}
           </p>
           <div className="rounded-md border border-accent/20 bg-accent-subtle/70 px-4 py-3">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-accent-ink">
+            <div className="text-[13px] font-semibold uppercase tracking-wider text-accent-ink">
               Recommended Action
             </div>
             <p className="mt-1 text-sm font-medium text-ink">
@@ -226,7 +228,7 @@ export function InterpretationCard({
           className="space-y-4 p-5"
         >
           <div className="min-w-0">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+            <div className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
               Method / Test
             </div>
             <div className="mt-0.5 break-words text-sm font-semibold text-ink">
@@ -236,7 +238,7 @@ export function InterpretationCard({
 
           {statEntries.length > 0 && (
             <div>
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+              <div className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
                 Test Statistics
               </div>
               <dl className="mt-2 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
@@ -245,7 +247,7 @@ export function InterpretationCard({
                     key={key}
                     className="rounded-md border border-border bg-surface-subtle px-3 py-2"
                   >
-                    <dt className="text-[11px] leading-snug text-ink-muted">
+                    <dt className="text-[13px] leading-snug text-ink-muted">
                       {renderStatTermLabel(key)}
                     </dt>
                     <dd className="mt-0.5 tabular-nums font-mono text-xs font-semibold text-ink">
@@ -259,7 +261,7 @@ export function InterpretationCard({
 
           {assumptions.length > 0 && (
             <div>
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+              <div className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
                 Assumption Checks
               </div>
               <ul className="mt-2 space-y-2">
@@ -269,7 +271,7 @@ export function InterpretationCard({
                     className="flex flex-wrap items-start gap-2.5 rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs"
                   >
                     <span
-                      className={`mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[11px] font-semibold ${
+                      className={`mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[13px] font-semibold ${
                         check.passed
                           ? 'border-signal/25 bg-signal-subtle text-signal'
                           : 'border-critical/25 bg-critical-subtle text-critical'

@@ -101,7 +101,8 @@ export default function SqlWorkbenchInner({
   // Auto-clear export confirmation banner after a few seconds.
   useEffect(() => {
     if (!exportNotice) return;
-    const timer = window.setTimeout(() => setExportNotice(null), 4000);
+    // A warning about missing rows stays long enough to read.
+    const timer = window.setTimeout(() => setExportNotice(null), /cap/.test(exportNotice) ? 15000 : 4000);
     return () => window.clearTimeout(timer);
   }, [exportNotice]);
 
@@ -118,9 +119,13 @@ export default function SqlWorkbenchInner({
         setSchemaLoading(false);
         if (needsDefaultQueryRef.current) {
           needsDefaultQueryRef.current = false;
-          const starter = defaultQueryForSchema(res);
-          lastDefaultSqlRef.current = starter;
-          setSql(starter);
+          // SQL typed while the schema was loading is the user's: never overwrite it.
+          const typed = latestStateRef.current.sql;
+          if (!typed.trim() || typed === lastDefaultSqlRef.current) {
+            const starter = defaultQueryForSchema(res);
+            lastDefaultSqlRef.current = starter;
+            setSql(starter);
+          }
         }
       })
       .catch((err: unknown) => {
@@ -302,10 +307,17 @@ export default function SqlWorkbenchInner({
         controller.signal,
       );
       if (controller.signal.aborted) return;
+      const capNote = !outcome.truncated
+        ? ''
+        : outcome.capInferred
+          ? ', may have been capped, so rows could be missing'
+          : ', stopped at the export cap, so rows are missing';
       const countSuffix =
         typeof outcome.rowCount === 'number'
-          ? ` (${outcome.rowCount.toLocaleString()} rows${outcome.truncated ? ', export cap reached' : ''})`
-          : '';
+          ? ` (${outcome.rowCount.toLocaleString()} rows${capNote})`
+          : outcome.truncated === false
+            ? ''
+            : ' (row count unavailable: the file may have been capped at 1,000,000 rows)';
       setExportNotice(`Downloaded ${outcome.filename}${countSuffix}`);
     } catch (err: unknown) {
       if (isAbortError(err) || controller.signal.aborted) return;
@@ -347,7 +359,7 @@ export default function SqlWorkbenchInner({
       {initial.label && (
         <div
           data-testid="sql-trace-origin"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-accent-subtle/50 px-4 py-1 text-[11px] text-accent-ink"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-accent-subtle/50 px-4 py-1 text-[13px] text-accent-ink"
         >
           <span className="truncate">
             Loaded from SQL Inspector: <strong>{initial.label}</strong>

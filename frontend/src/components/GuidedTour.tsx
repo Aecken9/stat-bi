@@ -117,6 +117,8 @@ export function GuidedTour() {
   const launcher = (
     <div
       data-testid="tour-launcher-bar"
+      role="region"
+      aria-label="Guided tour invitation"
       className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-accent-subtle px-6 py-2 text-xs"
     >
       <span className="text-ink-secondary">

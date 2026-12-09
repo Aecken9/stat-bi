@@ -131,7 +131,7 @@ export function VerdictPill({
   const sizeClasses =
     size === 'md'
       ? 'px-2.5 py-1 text-xs gap-1.5'
-      : 'px-2 py-0.5 text-[11px] gap-1';
+      : 'px-2 py-0.5 text-[13px] gap-1';
 
   const dirAccessibleText =
     state === 'clear_change' || state === 'inconclusive'
@@ -157,7 +157,7 @@ export function VerdictPill({
         }}
         className={`inline-flex items-center rounded-full font-semibold leading-tight transition-opacity hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 ${sizeClasses} ${className}`}
       >
-        <span aria-hidden="true" className="text-[9px] leading-none">
+        <span aria-hidden="true" className="text-[13px] leading-none">
           {arrow}
         </span>
         <span>{displayLabel}</span>
@@ -187,9 +187,9 @@ export function VerdictPill({
             className="z-[60] rounded-md border px-3 py-2 text-left text-xs leading-relaxed text-ink"
           >
             <div className="font-semibold text-ink">{displayLabel}</div>
-            <p className="mt-1 text-[11px] text-ink-secondary">{copy.hover}</p>
+            <p className="mt-1 text-[13px] text-ink-secondary">{copy.hover}</p>
             {detail && (
-              <p className="mt-1.5 border-t border-border pt-1.5 text-[11px] tabular-nums text-ink-muted">
+              <p className="mt-1.5 border-t border-border pt-1.5 text-[13px] tabular-nums text-ink-muted">
                 {detail}
               </p>
             )}

@@ -370,7 +370,7 @@ export function ColumnCard({
                 {card.column}
               </h3>
               <span
-                className={`rounded-sm border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${roleMeta.classes}`}
+                className={`rounded-sm border px-1.5 py-0.5 text-[13px] font-semibold uppercase tracking-wide ${roleMeta.classes}`}
               >
                 {roleMeta.label}
               </span>
@@ -402,7 +402,7 @@ export function ColumnCard({
           </div>
 
           {isStatistical && checks.length > 0 && (
-            <span className="tabular-nums rounded-full bg-accent-subtle px-2 py-0.5 text-[11px] font-semibold text-accent-ink">
+            <span className="tabular-nums rounded-full bg-accent-subtle px-2 py-0.5 text-[13px] font-semibold text-accent-ink">
               {checks.length} {checks.length === 1 ? 'check' : 'checks'}
             </span>
           )}
@@ -412,7 +412,7 @@ export function ColumnCard({
         {card.role === 'numeric' && (
           <div className="grid grid-cols-3 gap-2 rounded-md border border-border bg-surface-subtle p-2.5 text-xs xl:grid-cols-6">
             <div>
-              <div className="text-[10px] uppercase text-ink-muted">
+              <div className="text-[13px] uppercase text-ink-muted">
                 <Term id="median_vs_mean">Mean</Term>
               </div>
               <div className="tabular-nums font-semibold text-ink">
@@ -420,7 +420,7 @@ export function ColumnCard({
               </div>
             </div>
             <div>
-              <div className="text-[10px] uppercase text-ink-muted">
+              <div className="text-[13px] uppercase text-ink-muted">
                 <Term id="median_vs_mean">Median</Term>
               </div>
               <div className="tabular-nums font-semibold text-signal">
@@ -428,25 +428,25 @@ export function ColumnCard({
               </div>
             </div>
             <div>
-              <div className="text-[10px] uppercase text-ink-muted">SD</div>
+              <div className="text-[13px] uppercase text-ink-muted">SD</div>
               <div className="tabular-nums font-medium text-ink-secondary">
                 {formatNumber(card.summary.sd)}
               </div>
             </div>
             <div>
-              <div className="text-[10px] uppercase text-ink-muted">Min</div>
+              <div className="text-[13px] uppercase text-ink-muted">Min</div>
               <div className="tabular-nums font-medium text-ink-secondary">
                 {formatNumber(card.summary.min)}
               </div>
             </div>
             <div>
-              <div className="text-[10px] uppercase text-ink-muted">Max</div>
+              <div className="text-[13px] uppercase text-ink-muted">Max</div>
               <div className="tabular-nums font-medium text-ink-secondary">
                 {formatNumber(card.summary.max)}
               </div>
             </div>
             <div>
-              <div className="text-[10px] uppercase text-ink-muted">
+              <div className="text-[13px] uppercase text-ink-muted">
                 <Term id="skewness">Skew</Term>
               </div>
               <div
@@ -468,7 +468,7 @@ export function ColumnCard({
         {card.role === 'numeric' &&
           numericPlot &&
           (isStatistical || numericPlot.tailFrom !== null) && (
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px]">
               {isStatistical && (
                 <>
                   <span className="inline-flex items-center gap-1.5 tabular-nums font-medium text-signal">
@@ -496,7 +496,7 @@ export function ColumnCard({
           )}
 
         {isStatistical && hasSmallValues(card) && (
-          <p className="text-[11px] text-warning">Amber bar = fewer than {SMALL_N} rows</p>
+          <p className="text-[13px] text-warning">Amber bar = fewer than {SMALL_N} rows</p>
         )}
 
         {/* Chart body */}

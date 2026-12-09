@@ -4,8 +4,10 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from 'react';
+import { useAnnounce } from '../../state/announce';
 import { TypeIcon } from './TypeIcon';
 import type { SqlQueryResponse, SqlResultColumn } from './types';
 
@@ -23,6 +25,9 @@ interface SortState {
 }
 
 const PAGE_SIZE_OPTIONS = [100, 250, 500] as const;
+const MIN_COL_WIDTH = 72;
+const MAX_COL_WIDTH = 640;
+const KEY_RESIZE_STEP = 16;
 const INTEGER_FORMATTER = new Intl.NumberFormat('en-US', {
   maximumFractionDigits: 0,
 });
@@ -180,6 +185,12 @@ export function ResultsGrid({
   const [pageSize, setPageSize] = useState<number>(100);
   const [page, setPage] = useState<number>(0);
   const [colWidths, setColWidths] = useState<Record<number, number>>({});
+  useAnnounce(
+    result
+      ? `Query returned ${result.row_count.toLocaleString()} ${result.row_count === 1 ? 'row' : 'rows'}${result.truncated ? ', truncated' : ''}.`
+      : null,
+    result,
+  );
 
   // Reset sorting, page, and column widths when a new query result arrives.
   useEffect(() => {
@@ -219,7 +230,7 @@ export function ResultsGrid({
         const active = resizeRef.current;
         if (!active) return;
         const delta = moveEvent.clientX - active.startX;
-        const next = Math.max(72, Math.min(640, active.startWidth + delta));
+        const next = Math.max(MIN_COL_WIDTH, Math.min(MAX_COL_WIDTH, active.startWidth + delta));
         setColWidths((prev) => ({ ...prev, [active.colIdx]: next }));
       };
 
@@ -234,6 +245,24 @@ export function ResultsGrid({
     },
     [colWidths, result],
   );
+
+  // Keyboard resizing: arrows move the edge 16 px (Shift: 64 px), Home/End hit the limits and
+  // Enter restores the default width.
+  const handleResizeKeyDown = (colIdx: number, event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!result) return;
+    const current = colWidths[colIdx] ?? defaultColWidth(result.columns[colIdx]);
+    const step = event.shiftKey ? KEY_RESIZE_STEP * 4 : KEY_RESIZE_STEP;
+    let next: number | null = null;
+    if (event.key === 'ArrowRight') next = current + step;
+    else if (event.key === 'ArrowLeft') next = current - step;
+    else if (event.key === 'Home') next = MIN_COL_WIDTH;
+    else if (event.key === 'End') next = MAX_COL_WIDTH;
+    else if (event.key === 'Enter') next = defaultColWidth(result.columns[colIdx]);
+    if (next === null) return;
+    event.preventDefault();
+    const clamped = Math.max(MIN_COL_WIDTH, Math.min(MAX_COL_WIDTH, next));
+    setColWidths((prev) => ({ ...prev, [colIdx]: clamped }));
+  };
 
   const toggleSort = (colIdx: number) => {
     setPage(0);
@@ -305,7 +334,7 @@ export function ResultsGrid({
             </p>
             <p className="text-xs text-ink-muted">
               Press{' '}
-              <kbd className="rounded-sm border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-[11px] text-ink">
+              <kbd className="rounded-sm border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-[13px] text-ink">
                 Ctrl+Enter
               </kbd>{' '}
               or click <strong>Run</strong>. Results are read-only and sortable.
@@ -322,7 +351,7 @@ export function ResultsGrid({
               <tr>
                 <th
                   scope="col"
-                  className="sticky left-0 z-30 w-12 border-r border-border bg-surface-subtle px-2.5 py-2 text-right font-mono text-[11px] font-semibold text-ink-muted"
+                  className="sticky left-0 z-30 w-12 border-r border-border bg-surface-subtle px-2.5 py-2 text-right font-mono text-[13px] font-semibold text-ink-muted"
                 >
                   #
                 </th>
@@ -357,7 +386,7 @@ export function ResultsGrid({
                         {isSorted && (
                           <span
                             aria-hidden="true"
-                            className="shrink-0 font-mono text-[11px] font-bold text-accent"
+                            className="shrink-0 font-mono text-[13px] font-bold text-accent"
                           >
                             {sort.direction === 'asc' ? '↑' : '↓'}
                           </span>
@@ -369,8 +398,16 @@ export function ResultsGrid({
                         role="separator"
                         aria-orientation="vertical"
                         aria-label={`Resize column ${col.name}`}
+                        aria-valuemin={MIN_COL_WIDTH}
+                        aria-valuemax={MAX_COL_WIDTH}
+                        aria-valuenow={Math.round(width)}
+                        aria-valuetext={`${Math.round(width)} pixels wide`}
+                        tabIndex={0}
+                        data-testid={`sql-col-resize-${col.name}`}
+                        title="Drag, or use the arrow keys, to resize. Enter resets."
                         onMouseDown={(e) => handleResizeStart(colIdx, e)}
-                        className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize hover:bg-accent/50"
+                        onKeyDown={(e) => handleResizeKeyDown(colIdx, e)}
+                        className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize hover:bg-accent/50 focus-visible:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                       />
                     </th>
                   );
@@ -396,7 +433,7 @@ export function ResultsGrid({
                       data-testid="sql-result-row"
                       className="odd:bg-surface even:bg-surface-subtle/40 hover:bg-accent-subtle/30"
                     >
-                      <td className="tabular-nums sticky left-0 z-10 border-r border-border bg-inherit px-2.5 py-1.5 text-right font-mono text-[11px] text-ink-muted">
+                      <td className="tabular-nums sticky left-0 z-10 border-r border-border bg-inherit px-2.5 py-1.5 text-right font-mono text-[13px] text-ink-muted">
                         {rowNum.toLocaleString()}
                       </td>
                       {result.columns.map((col, colIdx) => {
@@ -442,7 +479,7 @@ export function ResultsGrid({
                 {result.row_count.toLocaleString()}{' '}
                 {result.row_count === 1 ? 'row' : 'rows'}
               </span>
-              <span className="tabular-nums font-mono text-[11px] text-ink-muted">
+              <span className="tabular-nums font-mono text-[13px] text-ink-muted">
                 {result.columns.length}{' '}
                 {result.columns.length === 1 ? 'col' : 'cols'}
               </span>
@@ -454,18 +491,18 @@ export function ResultsGrid({
                       ? `Display response hit the 32 MB size cap (${result.row_count.toLocaleString()} of ${result.limit.toLocaleString()} max rows shown). Use Download CSV for the full export.`
                       : `Display capped at ${result.limit.toLocaleString()} rows. Use Download CSV to export up to 1,000,000 rows.`
                   }
-                  className="rounded-sm border border-warning/35 bg-warning-subtle px-1.5 py-0.5 text-[11px] font-semibold text-warning"
+                  className="rounded-sm border border-warning/35 bg-warning-subtle px-1.5 py-0.5 text-[13px] font-semibold text-warning"
                 >
                   {result.row_count < result.limit
                     ? 'Truncated (32 MB cap)'
                     : `Truncated at ${result.limit.toLocaleString()}`}
                 </span>
               )}
-              <span className="tabular-nums font-mono text-[11px] text-ink-muted">
+              <span className="tabular-nums font-mono text-[13px] text-ink-muted">
                 {result.elapsed_ms.toFixed(1)} ms
               </span>
               {sort && result.columns[sort.columnIndex] && (
-                <span className="text-[11px] text-ink-muted">
+                <span className="text-[13px] text-ink-muted">
                   Sorted by{' '}
                   <code className="font-mono text-ink">
                     {result.columns[sort.columnIndex].name}
@@ -484,7 +521,7 @@ export function ResultsGrid({
             <span
               role="status"
               data-testid="sql-export-status"
-              className="rounded-sm bg-signal-subtle px-1.5 py-0.5 text-[11px] font-medium text-signal"
+              className="rounded-sm bg-signal-subtle px-1.5 py-0.5 text-[13px] font-medium text-signal"
             >
               {exportNotice}
             </span>
@@ -494,7 +531,7 @@ export function ResultsGrid({
         {/* Client-side pagination controls when rows exceed page size */}
         {result && totalRows > PAGE_SIZE_OPTIONS[0] && (
           <div className="flex items-center gap-2">
-            <span className="tabular-nums text-[11px] text-ink-muted">
+            <span className="tabular-nums text-[13px] text-ink-muted">
               Rows {(startRow + 1).toLocaleString()}–
               {Math.min(startRow + pageSize, totalRows).toLocaleString()} of{' '}
               {totalRows.toLocaleString()}
@@ -506,7 +543,7 @@ export function ResultsGrid({
                 setPageSize(Number(e.target.value));
                 setPage(0);
               }}
-              className="rounded-sm border border-border bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ink"
+              className="rounded-sm border border-border bg-surface px-1.5 py-0.5 font-mono text-[13px] text-ink"
             >
               {PAGE_SIZE_OPTIONS.map((size) => (
                 <option key={size} value={size}>
@@ -519,18 +556,18 @@ export function ResultsGrid({
                 type="button"
                 disabled={safePage === 0}
                 onClick={() => setPage((p) => Math.max(0, p - 1))}
-                className="rounded-sm border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:border-border-strong hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+                className="rounded-sm border border-border bg-surface px-2 py-0.5 text-[13px] font-medium text-ink-secondary hover:border-border-strong hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
               >
                 Prev
               </button>
-              <span className="tabular-nums px-1 font-mono text-[11px] text-ink-muted">
+              <span className="tabular-nums px-1 font-mono text-[13px] text-ink-muted">
                 {safePage + 1}/{totalPages}
               </span>
               <button
                 type="button"
                 disabled={safePage >= totalPages - 1}
                 onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
-                className="rounded-sm border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:border-border-strong hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+                className="rounded-sm border border-border bg-surface px-2 py-0.5 text-[13px] font-medium text-ink-secondary hover:border-border-strong hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
               >
                 Next
               </button>

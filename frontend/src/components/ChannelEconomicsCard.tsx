@@ -8,6 +8,7 @@ import type { Coverage } from '../state/coverage';
 import { usePanel } from '../state/usePanel';
 import { semanticColors, theme } from '../theme';
 import { EvidenceBadge, Term, VerdictPill } from './explain';
+import { LoadingBlock } from './LoadingBlock';
 import { EmptyPanel, ErrorPanel } from './PanelMessage';
 import {
   fmtFull,
@@ -475,14 +476,9 @@ export function ChannelEconomicsCard({
         ) : slot.notice ? (
           <EmptyPanel notice={slot.notice} heightPx={chartHeightPx} />
         ) : !data || !plot ? (
-          <div
-            style={{ height: `${chartHeightPx}px` }}
-            className="flex animate-pulse items-center justify-center rounded-md bg-surface-muted/60 text-[13px] text-ink-muted"
-          >
-            Loading channel economics…
-          </div>
+          <LoadingBlock heightPx={chartHeightPx}>Loading channel economics…</LoadingBlock>
         ) : (
-          <div className={`space-y-3 transition-opacity ${slot.loading ? 'opacity-60' : 'opacity-100'}`}>
+          <div aria-busy={slot.loading} className={`space-y-3 ${slot.loading ? 'cursor-progress' : ''}`}>
             {plot.orderedRows.length > 0 ? (
               <PlotlyChart
                 key={`econ-${level}-${effectiveMetric}-${isStatistical ? 'stat' : 'trad'}`}
@@ -537,7 +533,7 @@ export function ChannelEconomicsCard({
                         onClick={() => toggleChartFilter('channels', targetChannel)}
                         className={`cursor-pointer border-b border-border/60 transition-colors hover:bg-surface-muted/70 ${
                           isSelected ? 'bg-accent-subtle/50 font-medium' : ''
-                        } ${row.small_cell ? 'opacity-65' : ''}`}
+                        } ${row.small_cell ? 'italic' : ''}`}
                       >
                         <th scope="row" className="py-1.5 pr-2 text-left font-medium text-ink">
                           <div className="flex items-center gap-1.5">

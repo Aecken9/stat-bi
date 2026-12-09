@@ -228,7 +228,7 @@ function UploadForm({
       <div className="flex items-start justify-between gap-4 border-b border-border px-6 py-4">
         <div>
           <div className="flex items-center gap-2">
-            <span className="rounded-sm bg-accent-subtle px-1.5 py-0.5 font-mono text-[11px] font-medium text-accent-ink">
+            <span className="rounded-sm bg-accent-subtle px-1.5 py-0.5 font-mono text-[13px] font-medium text-accent-ink">
               BYO CSV
             </span>
             <span className="text-xs text-ink-muted">DuckDB ingestion</span>
@@ -302,7 +302,7 @@ function UploadForm({
               browse from your computer
             </span>
           </span>
-          <span className="mt-2 block font-mono text-[11px] text-ink-muted">
+          <span className="mt-2 block font-mono text-[13px] text-ink-muted">
             .csv only · UTF-8 header row · max 50 MB
           </span>
         </button>
@@ -315,7 +315,7 @@ function UploadForm({
           >
             <div className="flex items-center justify-between gap-2 text-xs">
               <span className="truncate font-medium text-ink">{uploadingFile.name}</span>
-              <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-muted">
+              <span className="shrink-0 font-mono text-[13px] tabular-nums text-ink-muted">
                 {formatFileSize(uploadingFile.size)}
               </span>
             </div>
@@ -326,7 +326,7 @@ function UploadForm({
             >
               <div className="h-full w-full animate-pulse rounded-full bg-accent" />
             </div>
-            <p role="status" className="text-[11px] text-ink-muted">
+            <p role="status" className="text-[13px] text-ink-muted">
               Uploading and loading into DuckDB…
             </p>
           </div>
@@ -340,7 +340,7 @@ function UploadForm({
             className="rounded-md border border-critical/30 bg-critical-subtle px-4 py-3 text-xs"
           >
             <div className="flex items-center gap-2">
-              <span aria-hidden="true" className="text-[10px] text-critical">
+              <span aria-hidden="true" className="text-[13px] text-critical">
                 ▲
               </span>
               <span className="font-semibold text-critical">Upload failed</span>

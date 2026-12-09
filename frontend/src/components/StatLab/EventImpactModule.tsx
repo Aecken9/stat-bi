@@ -107,34 +107,6 @@ function levelAxis(unit: Unit): string {
   return unit === 'pp' ? 'rate (%)' : unitAxis(unit);
 }
 
-/** Readable names for the engine's statistics (the card shows keys it does not know as-is). */
-const STAT_NAMES: Record<string, string> = {
-  gap_lag1_autocorr: 'Lag-1 autocorrelation of weekly gaps',
-};
-
-function statName(key: string): string {
-  if (STAT_NAMES[key]) return STAT_NAMES[key];
-  const unitMatch = /^(att|se|gap_resid_sd|pre_trend_slope)_(.+?)(_per_wk)?$/.exec(key);
-  if (!unitMatch) return key;
-  const [, stem, unit] = unitMatch;
-  const names: Record<string, string> = {
-    att: 'DiD estimate (ATT)',
-    se: 'Standard error',
-    gap_resid_sd: 'Weekly gap residual SD',
-    pre_trend_slope: 'Pre-trend slope per week',
-  };
-  return `${names[stem]} (${unit})`;
-}
-
-function readableInterpretation(
-  interpretation: EventImpactResponse['interpretation'],
-): EventImpactResponse['interpretation'] {
-  const statistics = Object.fromEntries(
-    Object.entries(interpretation.details.statistics ?? {}).map(([k, v]) => [statName(k), v]),
-  );
-  return { ...interpretation, details: { ...interpretation.details, statistics } };
-}
-
 /** Trailing 7-day mean within one side of the event (never across it). */
 function rollingWeek(values: number[], post: boolean[]): (number | null)[] {
   return values.map((_, i) => {
@@ -254,7 +226,7 @@ export function EventImpactModule({
           moduleError.code === 'insufficient_data'
             ? {
                 ...moduleError,
-                message: `${moduleError.message}. Move the event date or use fewer weeks before/after: the event window, not the global date range, sets the data used here.`,
+                hint: 'Move the event date or use fewer weeks before and after: the event window, not the global date range, sets the data used here.',
               }
             : moduleError,
         );
@@ -701,7 +673,7 @@ function EventImpactResult({
       <GroupMeansTable response={response} segmentLabel={segmentLabel} />
 
       <InterpretationCard
-        interpretation={readableInterpretation(response.interpretation)}
+        interpretation={response.interpretation}
         sql={response.sql}
         sqlTitle="Stat Lab · Event Impact"
         onInspectSql={onInspectSql}

@@ -11,7 +11,16 @@ function errorHeading(error: SqlErrorState): {
   tone: 'critical' | 'warning';
   hint?: string;
 } {
-  switch (error.code) {
+  // `sql_resource_limit` is added to the API's error codes by the sandbox lane; reading the
+  // code as a string compiles whether or not the generated types know it yet.
+  const code: string = error.code;
+  switch (code) {
+    case 'sql_resource_limit':
+      return {
+        title: 'Query stopped: it needed too many resources',
+        tone: 'warning',
+        hint: 'The query grew past the memory or output limit the Workbench allows. Narrow it with a filter, fewer columns or a smaller LIMIT, then run it again.',
+      };
     case 'sql_forbidden':
       return {
         title: 'Blocked by read-only SQL guard',
@@ -88,19 +97,19 @@ export function ErrorBanner({
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span aria-hidden="true" className={`text-[10px] ${titleClass}`}>
+            <span aria-hidden="true" className={`text-[13px] ${titleClass}`}>
               ▲
             </span>
             <span className={`font-semibold ${titleClass}`}>{title}</span>
             <span
-              className={`rounded-sm border px-1.5 py-0.5 font-mono text-[10px] font-medium ${badgeClass}`}
+              className={`rounded-sm border px-1.5 py-0.5 font-mono text-[13px] font-medium ${badgeClass}`}
             >
               {error.code}
             </span>
             {hasLocation && (
               <span
                 data-testid="sql-error-location"
-                className="tabular-nums rounded-sm border border-critical/30 bg-surface px-1.5 py-0.5 font-mono text-[11px] font-semibold text-critical"
+                className="tabular-nums rounded-sm border border-critical/30 bg-surface px-1.5 py-0.5 font-mono text-[13px] font-semibold text-critical"
               >
                 Line {error.line}, Col {col}
               </span>

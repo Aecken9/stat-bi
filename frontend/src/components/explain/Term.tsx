@@ -89,7 +89,7 @@ export function Term({ id, children, className = '' }: TermProps) {
                 type="button"
                 aria-label={`Close ${entry.label} definition`}
                 onClick={() => closePopover(true)}
-                className="shrink-0 rounded-sm px-1 py-0.5 text-[11px] leading-none text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                className="shrink-0 rounded-sm px-1 py-0.5 text-[13px] leading-none text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
                 ×
               </button>
@@ -100,7 +100,7 @@ export function Term({ id, children, className = '' }: TermProps) {
                 {entry.plain}
               </p>
 
-              <div className="mt-2.5 space-y-2 text-[11px] leading-relaxed text-ink-secondary">
+              <div className="mt-2.5 space-y-2 text-[13px] leading-relaxed text-ink-secondary">
                 <div>
                   <span className="font-semibold text-ink">Why it matters: </span>
                   {entry.why}
@@ -127,7 +127,7 @@ export function Term({ id, children, className = '' }: TermProps) {
 
             {entry.technical && (
               <div
-                className="mt-2.5 flex items-center justify-between gap-2 border-t pt-2 text-[10px]"
+                className="mt-2.5 flex items-center justify-between gap-2 border-t pt-2 text-[13px]"
                 style={{
                   borderColor: theme.colors.border,
                   color: theme.colors.textMuted,

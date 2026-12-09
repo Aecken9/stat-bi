@@ -169,7 +169,7 @@ export const lightTheme: ThemeTokens = {
     fontMono:
       'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
     scale: {
-      xs: { size: '0.75rem', lineHeight: '1rem' },
+      xs: { size: '0.8125rem', lineHeight: '1.125rem' },
       sm: { size: '0.875rem', lineHeight: '1.25rem' },
       base: { size: '1rem', lineHeight: '1.5rem' },
       lg: { size: '1.125rem', lineHeight: '1.75rem' },

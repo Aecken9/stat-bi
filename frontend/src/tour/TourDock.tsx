@@ -23,7 +23,7 @@ const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visibl
 const QUIET_BUTTON = `shrink-0 rounded-sm px-2 py-0.5 text-xs font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink ${FOCUS_RING}`;
 const SECONDARY_BUTTON = `shrink-0 rounded-sm border border-border bg-surface px-3 py-1 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink disabled:cursor-not-allowed disabled:opacity-45 ${FOCUS_RING}`;
 const PRIMARY_BUTTON = `shrink-0 rounded-sm bg-accent px-3.5 py-1 text-xs font-semibold text-surface shadow-card transition-colors hover:bg-accent-hover focus-visible:ring-offset-2 ${FOCUS_RING}`;
-const LINK_BUTTON = `rounded-sm border border-accent/30 bg-surface px-2.5 py-0.5 text-[11px] font-medium text-accent-ink transition-colors hover:bg-accent-subtle ${FOCUS_RING}`;
+const LINK_BUTTON = `rounded-sm border border-accent/30 bg-surface px-2.5 py-0.5 text-[13px] font-medium text-accent-ink transition-colors hover:bg-accent-subtle ${FOCUS_RING}`;
 
 function StatusLine({
   step,
@@ -48,7 +48,7 @@ function StatusLine({
   };
 
   return (
-    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-ink-muted">
+    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-ink-muted">
       <span data-testid="tour-status" data-status={target.status} role="status">
         {message[target.status]}
       </span>
@@ -159,7 +159,7 @@ export const TourDock = forwardRef<HTMLDivElement, TourDockProps>(function TourD
       <div className="flex items-center gap-2.5">
         <span
           data-testid="tour-progress"
-          className="shrink-0 rounded-full bg-accent-subtle px-2 py-0.5 text-[11px] font-semibold tabular-nums text-accent-ink"
+          className="shrink-0 rounded-full bg-accent-subtle px-2 py-0.5 text-[13px] font-semibold tabular-nums text-accent-ink"
         >
           {step ? `Step ${stepNumber} of ${TOUR_STEPS.length}` : 'Summary'}
         </span>
@@ -181,7 +181,7 @@ export const TourDock = forwardRef<HTMLDivElement, TourDockProps>(function TourD
           {step?.title ?? 'Tour complete: every blindspot, one lens'}
         </h2>
         <button type="button" data-testid="tour-exit" onClick={onExit} className={QUIET_BUTTON}>
-          Exit <span className="text-[10px]">(Esc)</span>
+          Exit <span className="text-[13px]">(Esc)</span>
         </button>
       </div>
 
