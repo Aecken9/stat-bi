@@ -73,7 +73,7 @@ export function TrendLensBanner({
               data-trend-event={related ? 'related_event' : 'changepoint'}
               className="tabular-nums"
             >
-              <span aria-hidden="true" className="mr-1 text-[9px] text-ink-muted">
+              <span aria-hidden="true" className="mr-1 text-[13px] text-ink-muted">
                 ◆
               </span>
               <span>
@@ -98,7 +98,7 @@ export function TrendLensBanner({
           </summary>
           <p className="mt-1 leading-snug">
             95% t-prediction interval{' '}
-            <span className="font-mono text-[11px]">mean ± t(k−1) · s · √(1 + 1/k)</span>{' '}
+            <span className="font-mono text-[13px]">mean ± t(k−1) · s · √(1 + 1/k)</span>{' '}
             over up to {meta.max_window} prior months (minimum {meta.min_window}).
             {meta.calendar_normalized
               ? ' Flow totals are divided by calendar days over the trailing baseline and scaled by each target month’s days so 28-, 30-, and 31-day months do not trigger false alarms.'

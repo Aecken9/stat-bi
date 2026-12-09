@@ -38,6 +38,8 @@ export type ParallelTrendPoint = components['schemas']['ParallelTrendPoint'];
 export interface ModuleErrorState {
   code: string;
   message: string;
+  /** Advice that fits the module that failed; replaces the generic hint for the code. */
+  hint?: string;
 }
 
 export const ALPHA_OPTIONS: readonly { value: number; label: string }[] = [

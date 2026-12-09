@@ -203,8 +203,8 @@ export function BlindspotPanel({
             >
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1 rounded-sm bg-surface/90 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide">
-                    <span aria-hidden="true" className="text-[9px]">
+                  <span className="inline-flex items-center gap-1 rounded-sm bg-surface/90 px-1.5 py-0.5 text-[13px] font-semibold uppercase tracking-wide">
+                    <span aria-hidden="true" className="text-[13px]">
                       {meta.symbol}
                     </span>
                     {meta.label}
@@ -216,7 +216,7 @@ export function BlindspotPanel({
                       {evidenceEntries.map(([k, v]) => (
                         <span
                           key={k}
-                          className="tabular-nums rounded-sm border border-border/80 bg-surface/90 px-1.5 py-0.5 font-mono text-[10px] text-ink-secondary"
+                          className="tabular-nums rounded-sm border border-border/80 bg-surface/90 px-1.5 py-0.5 font-mono text-[13px] text-ink-secondary"
                         >
                           {renderEvidenceLabel(k)}: {formatEvidenceValue(k, v)}
                         </span>
@@ -262,16 +262,16 @@ export function BlindspotPanel({
         onClick={() =>
           setExpandedId((prev) => (prev === bs.id ? null : bs.id))
         }
-        className={`${hidden ? 'hidden' : 'inline-flex'} max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-all hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+        className={`${hidden ? 'hidden' : 'inline-flex'} max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[13px] font-medium transition-all hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
           meta.badgeClasses
         } ${isExpanded ? 'ring-1 ring-current' : ''}`}
       >
-        <span aria-hidden="true" className="text-[9px]">
+        <span aria-hidden="true" className="text-[13px]">
           {meta.symbol}
         </span>
         <span className="sr-only">{meta.label}: </span>
         <span className="truncate">{bs.title}</span>
-        <span aria-hidden="true" className="text-[10px] opacity-75">
+        <span aria-hidden="true" className="text-[13px] opacity-75">
           {isExpanded ? '▾' : '▸'}
         </span>
       </button>
@@ -295,12 +295,12 @@ export function BlindspotPanel({
                 setExpandedId(null);
               }
             }}
-            className="inline-flex items-center gap-1 rounded-full border border-dashed border-border-strong bg-surface px-2.5 py-0.5 text-[11px] font-medium text-ink-secondary transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className="inline-flex items-center gap-1 rounded-full border border-dashed border-border-strong bg-surface px-2.5 py-0.5 text-[13px] font-medium text-ink-secondary transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
             {showMore
               ? 'Fewer findings'
               : `${hiddenCount} more finding${hiddenCount === 1 ? '' : 's'}`}
-            <span aria-hidden="true" className="text-[10px] opacity-75">
+            <span aria-hidden="true" className="text-[13px] opacity-75">
               {showMore ? '▴' : '▾'}
             </span>
           </button>
@@ -346,7 +346,7 @@ export function BlindspotPanel({
               {Object.entries(expandedItem.evidence).map(([k, v]) => (
                 <span
                   key={k}
-                  className="tabular-nums rounded-sm border border-border bg-surface/90 px-1.5 py-0.5 font-mono text-[10px] text-ink-secondary"
+                  className="tabular-nums rounded-sm border border-border bg-surface/90 px-1.5 py-0.5 font-mono text-[13px] text-ink-secondary"
                 >
                   {renderEvidenceLabel(k)}: {formatEvidenceValue(k, v)}
                 </span>

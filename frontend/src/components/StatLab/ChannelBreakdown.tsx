@@ -69,7 +69,7 @@ export function ChannelBreakdown({ filters, window, onInspectSql }: ChannelBreak
             <EvidenceBadge level="descriptive" />
             <ConceptButton id="rate_vs_mix" label="Explain rate vs. mix" />
           </div>
-          <p className="mt-0.5 text-[11px] text-ink-muted">
+          <p className="mt-0.5 text-[13px] text-ink-muted">
             The same cohort split by acquisition channel, with{' '}
             <Term id="confidence_interval">95% intervals</Term> per bar. No channel is
             tested on its own here.
@@ -219,7 +219,7 @@ function Breakdown({
       <ChartFrame data={plot.data} layout={plot.layout} heightPx={260} />
       <div className="overflow-x-auto rounded-md border border-border">
         <table className="w-full text-left text-xs">
-          <thead className="border-b border-border bg-surface-subtle text-[11px] font-semibold text-ink-muted">
+          <thead className="border-b border-border bg-surface-subtle text-[13px] font-semibold text-ink-muted">
             <tr>
               <th className="px-3 py-2">Channel</th>
               <th className="px-3 py-2 text-right">{first}</th>

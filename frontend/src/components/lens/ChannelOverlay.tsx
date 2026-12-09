@@ -31,7 +31,7 @@ function EffectReadout({
         {formatSig(value, 'pp')}
       </strong>
       {ci && (
-        <span className="tabular-nums text-[10px] text-ink-muted">
+        <span className="tabular-nums text-[13px] text-ink-muted">
           95% CI {formatSigInterval(ci)}
         </span>
       )}
@@ -111,7 +111,7 @@ export function ChannelLensBanner({
             <ConceptButton id="rate_vs_mix" label="Explain rate vs. mix breakdown" />
           </div>
           {biggestShareMover && shareDelta !== null && (
-            <span className="tabular-nums text-[11px] text-ink-secondary">
+            <span className="tabular-nums text-[13px] text-ink-secondary">
               Mix shift:{' '}
               <strong className="text-ink">{biggestShareMover.channel}</strong>{' '}
               {biggestShareMover.q2_share_pct.toFixed(1)}% →{' '}
@@ -133,7 +133,7 @@ export function ChannelLensBanner({
         </p>
 
         {kitagawa && (
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px]">
             <EffectReadout
               label={<Term id="kitagawa">Channels&apos; own rates</Term>}
               value={kitagawa.rate_effect_pp}
@@ -150,7 +150,7 @@ export function ChannelLensBanner({
         {(overlay.sign_test_p !== null || overlay.cmh_p !== null) && (
           <p
             data-testid="channel-consistency-tests"
-            className="tabular-nums text-[11px] text-ink-secondary"
+            className="tabular-nums text-[13px] text-ink-secondary"
           >
             {overlay.sign_test_p !== null && sameWay !== null && (
               <span
@@ -178,7 +178,7 @@ export function ChannelLensBanner({
   return (
     <div
       data-lens-banner="kitagawa"
-      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface-subtle px-3 py-2 text-[11px]"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface-subtle px-3 py-2 text-[13px]"
     >
       <span className="font-medium text-ink-secondary">
         <Term id="kitagawa">Rate vs. mix breakdown</Term>

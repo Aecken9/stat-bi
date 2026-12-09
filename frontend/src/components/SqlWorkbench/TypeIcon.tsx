@@ -42,9 +42,10 @@ export function TypeIcon({ role, dtype }: TypeIconProps) {
 
   return (
     <span
+      role="img"
       title={tooltip}
       aria-label={tooltip}
-      className={`inline-flex h-4 min-w-[22px] shrink-0 items-center justify-center rounded-sm border px-1 font-mono text-[10px] font-semibold leading-none ${meta.className}`}
+      className={`inline-flex h-4 min-w-[22px] shrink-0 items-center justify-center rounded-sm border px-1 font-mono text-[13px] font-semibold leading-none ${meta.className}`}
     >
       {role === 'date' ? (
         <svg

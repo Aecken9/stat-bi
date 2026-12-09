@@ -48,13 +48,13 @@ export function CampaignsLensBanner({
   return (
     <div
       data-lens-banner="campaigns"
-      className="space-y-1.5 rounded-md border border-border bg-surface-subtle px-3 py-2 text-[11px]"
+      className="space-y-1.5 rounded-md border border-border bg-surface-subtle px-3 py-2 text-[13px]"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div
           role="group"
           aria-label="Campaign statistical view"
-          className="inline-flex rounded-sm border border-border bg-surface-muted p-0.5 text-[11px]"
+          className="inline-flex rounded-sm border border-border bg-surface-muted p-0.5 text-[13px]"
         >
           {MODES.map((m) => {
             const disabled = m.needs !== null && !available[m.needs];

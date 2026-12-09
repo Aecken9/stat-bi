@@ -62,13 +62,13 @@ export function createPlotlyLayout(overrides: Partial<Layout> = {}): Partial<Lay
     zerolinewidth: 1,
     tickfont: {
       family: typography.fontSans,
-      size: 11,
+      size: 12,
       color: colors.textMuted,
     },
     title: {
       font: {
         family: typography.fontSans,
-        size: 11,
+        size: 12,
         color: colors.textSecondary,
       },
     },
@@ -110,7 +110,7 @@ export function createPlotlyLayout(overrides: Partial<Layout> = {}): Partial<Lay
       x: 1,
       font: {
         family: typography.fontSans,
-        size: 11,
+        size: 12,
         color: colors.textSecondary,
       },
     },

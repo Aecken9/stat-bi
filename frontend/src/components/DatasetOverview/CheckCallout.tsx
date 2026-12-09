@@ -109,14 +109,14 @@ export function CheckCallout({ check, onInvestigate }: CheckCalloutProps) {
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span
-              className={`inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${meta.badgeClasses}`}
+              className={`inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[13px] font-semibold uppercase tracking-wide ${meta.badgeClasses}`}
             >
-              <span aria-hidden="true" className="text-[9px]">
+              <span aria-hidden="true" className="text-[13px]">
                 {meta.symbol}
               </span>
               {meta.label}
             </span>
-            <span className="rounded-sm bg-surface/80 px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+            <span className="rounded-sm bg-surface/80 px-1.5 py-0.5 font-mono text-[13px] text-ink-muted">
               {KIND_TERMS[check.kind] ? (
                 <Term id={KIND_TERMS[check.kind]!}>{KIND_LABELS[check.kind]}</Term>
               ) : (
@@ -134,7 +134,7 @@ export function CheckCallout({ check, onInvestigate }: CheckCalloutProps) {
                 return (
                   <span
                     key={k}
-                    className="tabular-nums rounded-sm border border-border/80 bg-surface/90 px-1.5 py-0.5 font-mono text-[10px] text-ink-secondary"
+                    className="tabular-nums rounded-sm border border-border/80 bg-surface/90 px-1.5 py-0.5 font-mono text-[13px] text-ink-secondary"
                   >
                     {termId ? <Term id={termId}>{label}</Term> : label}:{' '}
                     {formatEvidenceValue(k, v)}

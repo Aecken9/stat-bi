@@ -55,7 +55,7 @@ export function WorkingSetBar({
         className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
       >
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-          <span className="text-[11px] font-semibold uppercase tracking-wide text-ink-muted">
+          <span className="text-[13px] font-semibold uppercase tracking-wide text-ink-muted">
             Working set
             {workingSet.length > 0 && (
               <span className="tabular-nums ml-1 font-mono text-accent-ink">
@@ -142,7 +142,7 @@ export function WorkingSetBar({
           className="flex flex-wrap items-center justify-between gap-2 bg-warning-subtle/40 px-3 py-1.5"
         >
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-warning">
+            <span className="text-[13px] font-semibold uppercase tracking-wide text-warning">
               Bound params ({params.length}
               {placeholderCount > 0 ? ` / ${placeholderCount} ?` : ''})
             </span>

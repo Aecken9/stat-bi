@@ -4,6 +4,7 @@ import { isUsingMocks, post } from '../api/client';
 import { describeError } from '../api/errors';
 import type { components } from '../api/types';
 import { PlotlyChart } from '../charts/PlotlyChart';
+import { LoadingBlock } from './LoadingBlock';
 import {
   buildAovLensChart,
   buildCampaignsLensChart,
@@ -394,6 +395,7 @@ function LensOverlaySkeleton({ chartId }: { chartId: ChartId }) {
   return (
     <div
       data-lens-skeleton={chartId}
+      role="status"
       aria-label="Loading Statistical Lens overlay"
       className={`flex ${LENS_SKELETON_HEIGHT[chartId]} animate-pulse flex-col justify-center gap-2 rounded-md border border-border bg-surface-subtle px-3 py-2.5`}
     >
@@ -506,12 +508,12 @@ function ChartCardShell({
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-semibold text-ink">{title}</h3>
             {summaryNote && !slot.error && !empty && response && (
-              <span className="tabular-nums rounded-sm bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-secondary">
+              <span className="tabular-nums rounded-sm bg-surface-muted px-2 py-0.5 text-[13px] font-medium text-ink-secondary">
                 {summaryNote}
               </span>
             )}
             {isRefetching && (
-              <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[11px] font-medium text-accent-ink">
+              <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[13px] font-medium text-accent-ink">
                 Updating…
               </span>
             )}
@@ -573,9 +575,9 @@ function ChartCardShell({
         {isStatistical && setAsideNote && (
           <p
             data-testid={`callout-set-aside-${chartId}`}
-            className="mt-2.5 inline-flex max-w-full items-center gap-1.5 rounded-full border border-dashed border-border-strong bg-surface-subtle px-2.5 py-0.5 text-[11px] text-ink-secondary"
+            className="mt-2.5 inline-flex max-w-full items-center gap-1.5 rounded-full border border-dashed border-border-strong bg-surface-subtle px-2.5 py-0.5 text-[13px] text-ink-secondary"
           >
-            <span aria-hidden="true" className="text-[9px]">
+            <span aria-hidden="true" className="text-[13px]">
               ○
             </span>
             {setAsideNote}
@@ -606,20 +608,13 @@ function ChartCardShell({
             onAction={hasFilters ? resetFilters : undefined}
           />
         ) : (slot.loading && !response) || awaitingLensOverlay ? (
-          <div
-            style={{ height: `${chartHeightPx}px` }}
-            className="flex animate-pulse items-center justify-center rounded-md bg-surface-muted/60 text-xs text-ink-muted"
-          >
+          <LoadingBlock heightPx={chartHeightPx}>
             {awaitingLensOverlay
               ? 'Loading Statistical Lens view…'
               : 'Loading chart data…'}
-          </div>
+          </LoadingBlock>
         ) : (
-          <div
-            className={`transition-opacity ${
-              isRefetching ? 'opacity-60' : 'opacity-100'
-            }`}
-          >
+          <div aria-busy={isRefetching} className={isRefetching ? 'cursor-progress' : ''}>
             {children}
           </div>
         )}
@@ -1110,7 +1105,9 @@ export function DashboardGrid({
   const trendHeightPx = isStatistical ? 300 : 260;
   const campaignsHeightPx = isStatistical
     ? effectiveCampaignMode === 'funnel'
-      ? 280
+      ? // Taller than the other views: the card shares a row with the order value card, and a
+        // 280 px plot left a blank band under it.
+        400
       : showAllCampaigns
         ? 410
         : 280
@@ -1405,7 +1402,7 @@ export function DashboardGrid({
               <div
                 role="group"
                 aria-label="Campaigns displayed"
-                className="inline-flex rounded-sm border border-border bg-surface-muted p-0.5 text-[11px]"
+                className="inline-flex rounded-sm border border-border bg-surface-muted p-0.5 text-[13px]"
               >
                 <button
                   type="button"
@@ -1489,7 +1486,7 @@ export function DashboardGrid({
             <div
               role="group"
               aria-label="Order value view"
-              className="inline-flex rounded-sm border border-border bg-surface-muted p-0.5 text-[11px]"
+              className="inline-flex rounded-sm border border-border bg-surface-muted p-0.5 text-[13px]"
             >
               <button
                 data-testid="aov-view-quarters"

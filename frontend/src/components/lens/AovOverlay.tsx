@@ -75,7 +75,7 @@ export function AovLensBanner({
             <ConceptButton id="driver_vs_confounder" label="Explain driver vs. confounder" />
           </span>
           <div className="flex items-center gap-2">
-            <span className="tabular-nums font-mono text-[10px] text-ink-secondary">
+            <span className="tabular-nums font-mono text-[13px] text-ink-secondary">
               {formatPValue(adjusted.p_value)}
             </span>
           </div>
@@ -83,33 +83,33 @@ export function AovLensBanner({
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <div className="rounded-sm border border-warning/30 bg-warning-subtle/70 px-2.5 py-1.5">
-            <div className="text-[10px] font-medium uppercase tracking-wide text-warning">
+            <div className="text-[13px] font-medium uppercase tracking-wide text-warning">
               Naive (group mean difference)
             </div>
             <div className="mt-0.5 tabular-nums text-xs font-semibold text-ink">
               {formatSignedUsd(naive.diff)} net margin / order
             </div>
-            <div className="tabular-nums text-[10px] text-ink-secondary">
+            <div className="tabular-nums text-[13px] text-ink-secondary">
               ${naive.promoMargin.toFixed(2)} with the code vs ${naive.baseMargin.toFixed(2)}{' '}
               without
             </div>
           </div>
 
           <div className="rounded-sm border border-critical/30 bg-surface px-2.5 py-1.5">
-            <div className="text-[10px] font-medium uppercase tracking-wide text-critical">
+            <div className="text-[13px] font-medium uppercase tracking-wide text-critical">
               <Term id="adjusted_association">Adjusted</Term> (<Term id="ols">OLS</Term>)
             </div>
             <div className="mt-0.5 tabular-nums text-xs font-semibold text-critical">
               {formatSignedUsd(adjusted.estimate)} net margin / order
             </div>
-            <div className="tabular-nums text-[10px] text-ink-secondary">
+            <div className="tabular-nums text-[13px] text-ink-secondary">
               <Term id="confidence_interval">95% CI</Term> [{formatSignedUsd(adjusted.ci_low)},{' '}
               {formatSignedUsd(adjusted.ci_high)}]
             </div>
           </div>
         </div>
 
-        <p className="tabular-nums text-[10px] text-ink-secondary">
+        <p className="tabular-nums text-[13px] text-ink-secondary">
           Both figures are per order. Lifetime value is a different measure, revenue per
           customer: ${naive.promoLtv.toFixed(0)} with the code vs ${naive.baseLtv.toFixed(0)}{' '}
           without.
@@ -129,13 +129,13 @@ export function AovLensBanner({
   return (
     <div
       data-lens-banner="aov-quarters"
-      className="space-y-2 rounded-md border border-border bg-surface-subtle px-3 py-2 text-[11px]"
+      className="space-y-2 rounded-md border border-border bg-surface-subtle px-3 py-2 text-[13px]"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div
           role="group"
           aria-label="Order value segment"
-          className="inline-flex rounded-sm border border-border bg-surface-muted p-0.5 text-[11px]"
+          className="inline-flex rounded-sm border border-border bg-surface-muted p-0.5 text-[13px]"
         >
           {SEGMENT_OPTIONS.map((opt) => {
             const active = segment === opt.id;
@@ -160,17 +160,17 @@ export function AovLensBanner({
 
         <div className="flex flex-wrap items-center gap-1.5">
           {segment === 'retail' ? (
-            <span className="inline-flex items-center gap-1 rounded-full border border-signal/30 bg-signal-subtle px-2 py-0.5 tabular-nums text-[10px] font-medium text-signal">
+            <span className="inline-flex items-center gap-1 rounded-full border border-signal/30 bg-signal-subtle px-2 py-0.5 tabular-nums text-[13px] font-medium text-signal">
               <span aria-hidden="true">○</span>
               Retail orders only (wholesale separated)
             </span>
           ) : segment === 'wholesale' ? (
-            <span className="inline-flex items-center gap-1 rounded-full border border-critical/25 bg-critical-subtle px-2 py-0.5 tabular-nums text-[10px] font-medium text-critical">
+            <span className="inline-flex items-center gap-1 rounded-full border border-critical/25 bg-critical-subtle px-2 py-0.5 tabular-nums text-[13px] font-medium text-critical">
               <span aria-hidden="true">◆</span>
               {totalOrders} wholesale {totalOrders === 1 ? 'order' : 'orders'}
             </span>
           ) : matchedWholesale > 0 ? (
-            <span className="inline-flex items-center gap-1 rounded-full border border-critical/25 bg-critical-subtle px-2 py-0.5 tabular-nums text-[10px] font-medium text-critical">
+            <span className="inline-flex items-center gap-1 rounded-full border border-critical/25 bg-critical-subtle px-2 py-0.5 tabular-nums text-[13px] font-medium text-critical">
               <span aria-hidden="true">◆</span>
               {matchedWholesale} wholesale {matchedWholesale === 1 ? 'order' : 'orders'} included
             </span>
@@ -207,7 +207,7 @@ export function AovLensBanner({
                             ? 'Sample skewness (Fisher γ₁) — driven by a few extreme orders'
                             : 'Sample skewness (Fisher γ₁)'
                         }
-                        className={`rounded-sm px-1.5 py-0.5 font-mono text-[10px] font-medium ${
+                        className={`rounded-sm px-1.5 py-0.5 font-mono text-[13px] font-medium ${
                           isExtremeSkew
                             ? 'bg-warning-subtle text-warning'
                             : 'bg-surface-muted text-ink-secondary'
@@ -220,13 +220,13 @@ export function AovLensBanner({
                     {s.tailDominated && (
                       <span
                         data-tail-dominated={s.period}
-                        className="rounded-sm border border-warning/30 bg-warning-subtle px-1.5 py-0.5 text-[10px] font-medium text-warning"
+                        className="rounded-sm border border-warning/30 bg-warning-subtle px-1.5 py-0.5 text-[13px] font-medium text-warning"
                       >
                         driven by a few orders
                       </span>
                     )}
                   </div>
-                  <div className="mt-0.5 text-[10px] text-ink-muted">
+                  <div className="mt-0.5 text-[13px] text-ink-muted">
                     <Term id="median_vs_mean">Median</Term> {formatUsd(s.active.median)} · n ={' '}
                     {s.active.count.toLocaleString()}
                   </div>
@@ -236,7 +236,7 @@ export function AovLensBanner({
                   <div className="text-xs font-semibold text-ink">
                     {showRetailComparison ? (
                       <>
-                        <span className="mr-1 text-[10px] font-normal text-ink-muted line-through">
+                        <span className="mr-1 text-[13px] font-normal text-ink-muted line-through">
                           {formatUsd(baselineMean)}
                         </span>
                         <span className="text-accent-ink">
@@ -247,7 +247,7 @@ export function AovLensBanner({
                       <span>{formatUsd(s.active.mean)}</span>
                     )}
                   </div>
-                  <div className="text-[10px] text-ink-muted">
+                  <div className="text-[13px] text-ink-muted">
                     {showRetailComparison
                       ? `Mean ${formatSignedUsd(meanShift)} vs all`
                       : segment === 'wholesale'
@@ -261,7 +261,7 @@ export function AovLensBanner({
         </div>
       )}
 
-      <p className="text-[10px] text-ink-muted">
+      <p className="text-[13px] text-ink-muted">
         The mean is what adds up to revenue; the median is the typical order.
       </p>
     </div>
