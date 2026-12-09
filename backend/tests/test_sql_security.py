@@ -657,7 +657,7 @@ def test_export_frees_its_slot_when_the_client_leaves_before_the_stream(api_clie
     monkeypatch.setattr(wb, "EXPORT_BATCH_ROWS", 100)
     monkeypatch.setattr(wb, "CsvExport", Recording)
     free = _free_slots()
-    for _ in range(wb.MAX_CONCURRENT_QUERIES + 2):
+    for _ in range(wb.get_pool().size + 2):
         response = router.sql_export(
             SqlExportRequest(dataset="novacart", sql="SELECT * FROM range(1000000)")
         )

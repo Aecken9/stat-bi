@@ -42,6 +42,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta
@@ -53,9 +54,12 @@ from typing import Any
 LOG = logging.getLogger("statlens.sql_worker")
 
 DEFAULT_MEMORY_CAP_MB = 1536  # 1.5 GB, above DuckDB's own 1 GB memory_limit
-DEFAULT_POOL_SIZE = 2  # concurrent workbench queries
+DEFAULT_POOL_SIZE = 4  # concurrent workbench queries (the W6 in-process limit)
 DEFAULT_WARM_WORKERS = 1
-READY_TIMEOUT_S = 60.0  # a cold start on a busy Windows machine can take a few seconds
+READY_TIMEOUT_S = 60.0  # background warm-up: a first start on a busy Windows machine can be slow
+# A request that has to start its own worker waits at most this long: it holds a server thread.
+INLINE_READY_TIMEOUT_S = 10.0
+STDERR_TAIL_BYTES = 4096  # kept per worker, logged if it dies on its own
 MAX_FRAME_BYTES = 64 * 1024 * 1024  # the most the API process will read in one frame
 FRAME_SOFT_LIMIT = 48 * 1024 * 1024  # the worker trims a result to fit under this, real bytes
 # Environment the child may see: enough for Python and DuckDB to start, nothing else (no secrets).
@@ -258,6 +262,9 @@ class _Engine:
         except MemoryError:
             self.close_export()
             return {"err": "memory_fatal"}
+        except RecursionError:  # a value nested too deeply to turn into JSON or CSV
+            self.close_export()
+            return {"err": "value", "message": "the value is nested too deeply"}
         except duckdb.OutOfMemoryException:
             self.close_export()
             return {"err": "memory"}
@@ -460,7 +467,11 @@ class PoolBusy(WorkerError):
 
 
 class SandboxUnavailable(WorkerError):
-    """A worker could not be started or could not be put under its memory cap."""
+    """A worker could not be started or capped, or the pool has been shut down."""
+
+
+class SpawnTimeout(SandboxUnavailable):
+    """A worker did not report ready in time."""
 
 
 _EOF = object()
@@ -575,8 +586,7 @@ class _WindowsJob:
             self.close()
             raise
 
-    def limits(self) -> tuple[int, int]:
-        """(`LimitFlags`, `ProcessMemoryLimit`) as the OS reports them for this job."""
+    def _read(self) -> Any:
         import ctypes
 
         info = self._info_type()
@@ -589,7 +599,16 @@ class _WindowsJob:
                 None,
             ):
                 raise OSError(ctypes.get_last_error(), "QueryInformationJobObject failed")
+        return info
+
+    def limits(self) -> tuple[int, int]:
+        """(`LimitFlags`, `ProcessMemoryLimit`) as the OS reports them for this job."""
+        info = self._read()
         return int(info.BasicLimitInformation.LimitFlags), int(info.ProcessMemoryLimit)
+
+    def peak_memory(self) -> int:
+        """The most memory the process in this job has committed."""
+        return int(self._read().PeakProcessMemoryUsed)
 
     def terminate(self) -> None:
         with self._lock:
@@ -625,6 +644,7 @@ class Worker:
         cap_bytes: int,
         config: Mapping[str, Any],
         command: Sequence[str] | None = None,
+        ready_timeout_s: float = READY_TIMEOUT_S,
     ) -> None:
         self.cap_bytes = cap_bytes
         self.capped = True
@@ -646,7 +666,7 @@ class Worker:
                 command,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 bufsize=0,
                 close_fds=True,
                 env=_child_env(),
@@ -658,8 +678,12 @@ class Worker:
             raise SandboxUnavailable(f"could not start a SQL worker: {exc}") from exc
         self._reader = threading.Thread(target=self._read_loop, daemon=True)
         self._reader.start()
+        self._stderr_tail = bytearray()
+        self._stderr_reader = threading.Thread(target=self._drain_stderr, daemon=True)
+        self._stderr_reader.start()
+        deadline = time.monotonic() + ready_timeout_s  # one budget for the whole handshake
         try:
-            ready = self._get(READY_TIMEOUT_S)
+            ready = self._get(deadline - time.monotonic())
             if not isinstance(ready, dict) or not ready.get("ready"):
                 raise SandboxUnavailable("a SQL worker did not report ready")
             self.capped = bool(ready.get("capped", True))
@@ -669,16 +693,29 @@ class Worker:
             elif not self.capped:
                 _warn_uncapped_once()
             self._send({"op": "init", "config": dict(config)})
-            init_reply = self._get(READY_TIMEOUT_S)
+            init_reply = self._get(deadline - time.monotonic())
             if not isinstance(init_reply, dict) or init_reply.get("ok") != "ready":
                 raise SandboxUnavailable("a SQL worker did not initialise")
         except BaseException as exc:
             self.kill()
+            if isinstance(exc, WorkerTimeout):
+                raise SpawnTimeout("a SQL worker did not start in time") from exc
             if isinstance(exc, SandboxUnavailable):
                 raise
             raise SandboxUnavailable(f"could not start a SQL worker: {exc}") from exc
 
     # -- plumbing ---------------------------------------------------------------------------------
+
+    def _drain_stderr(self) -> None:
+        """Keep the last few kB the child wrote to stderr (and never let that pipe fill up)."""
+        stream = self.process.stderr
+        try:
+            while chunk := stream.read(1024):  # type: ignore[union-attr]
+                self._stderr_tail += chunk
+                del self._stderr_tail[:-STDERR_TAIL_BYTES]
+            stream.close()  # type: ignore[union-attr]
+        except (OSError, ValueError):
+            pass
 
     def _read_loop(self) -> None:
         stream = self.process.stdout
@@ -739,7 +776,13 @@ class Worker:
         except subprocess.TimeoutExpired:
             code = None
         self.kill()
-        LOG.warning("SQL worker pid %s exited with code %s", self.pid or self.process.pid, code)
+        self._stderr_reader.join(timeout=1.0)
+        LOG.warning(
+            "SQL worker pid %s exited with code %s; stderr: %s",
+            self.pid or self.process.pid,
+            code,
+            bytes(self._stderr_tail).decode("utf-8", "replace").strip() or "(empty)",
+        )
         return WorkerDied(code)
 
     # -- API --------------------------------------------------------------------------------------
@@ -747,6 +790,27 @@ class Worker:
     @property
     def alive(self) -> bool:
         return not self.killed and self.process.poll() is None
+
+    def footprint(self) -> int:
+        """Memory counted against the cap: current data size on Linux, peak commit on Windows,
+        0 where it cannot be read. Allocators keep much of a large allocation mapped after it is
+        freed, so a worker that once used a lot has little room left for the next query."""
+        try:
+            if self._job is not None:
+                return self._job.peak_memory()
+            if sys.platform.startswith("linux"):
+                with open(f"/proc/{self.pid}/status", encoding="ascii") as status:
+                    for line in status:
+                        if line.startswith("VmData:"):
+                            return int(line.split()[1]) * 1024
+        except (OSError, ValueError):
+            pass
+        return 0
+
+    @property
+    def spent(self) -> bool:
+        """Holding more than half its cap: retired rather than reused."""
+        return self.footprint() > self.cap_bytes // 2
 
     def request(self, message: Mapping[str, Any], timeout_s: float) -> dict[str, Any]:
         """Send one request and wait at most `timeout_s`; on expiry the worker is killed."""
@@ -819,7 +883,8 @@ class Lease:
             if self._released:
                 return
             self._released = True
-        self._pool._give_back(self.worker, discard=discard or not self.worker.alive)
+        worker = self.worker
+        self._pool._give_back(worker, discard=discard or not worker.alive or worker.spent)
 
 
 class WorkerPool:
@@ -848,8 +913,8 @@ class WorkerPool:
 
     # -- lifecycle --------------------------------------------------------------------------------
 
-    def _spawn(self) -> Worker:
-        worker = Worker(self.memory_cap_bytes, self._config, self.worker_command)
+    def _spawn(self, ready_timeout_s: float = READY_TIMEOUT_S) -> Worker:
+        worker = Worker(self.memory_cap_bytes, self._config, self.worker_command, ready_timeout_s)
         with self._lock:
             self.spawned += 1
             if self._closed:
@@ -897,7 +962,11 @@ class WorkerPool:
         if not self._slots.acquire(timeout=max(wait_s, 0.0)):
             raise PoolBusy
         try:
-            worker = self._take_idle() or self._spawn()
+            worker = self._take_idle() or self._spawn(INLINE_READY_TIMEOUT_S)
+        except SpawnTimeout:
+            self._slots.release()
+            self.warm()  # keep starting one in the background, with the longer allowance
+            raise
         except BaseException:
             self._slots.release()
             raise
@@ -942,18 +1011,21 @@ class WorkerPool:
 
 
 _POOL: WorkerPool | None = None
+_SHUT_DOWN = False  # after `shutdown_pool()` a late request must not start a new pool
 _POOL_LOCK = threading.Lock()
 
 
 def configured_pool(config: Mapping[str, Any]) -> WorkerPool:
     """The process-wide pool, created on first use from the environment.
 
-    `STATLENS_SQL_WORKERS` (concurrent workbench queries, default 2), `STATLENS_SQL_WORKERS_WARM`
+    `STATLENS_SQL_WORKERS` (concurrent workbench queries, default 4), `STATLENS_SQL_WORKERS_WARM`
     (workers kept ready, default 1) and `STATLENS_SQL_WORKER_MEMORY_MB` (cap per worker, default
     1536) tune it.
     """
     global _POOL
     with _POOL_LOCK:
+        if _SHUT_DOWN:
+            raise SandboxUnavailable("the SQL Workbench is shut down")
         if _POOL is None or _POOL._closed:
             size = max(1, _env_int("STATLENS_SQL_WORKERS", DEFAULT_POOL_SIZE))
             cap_mb = max(256, _env_int("STATLENS_SQL_WORKER_MEMORY_MB", DEFAULT_MEMORY_CAP_MB))
@@ -962,9 +1034,18 @@ def configured_pool(config: Mapping[str, Any]) -> WorkerPool:
         return _POOL
 
 
-def shutdown_pool() -> None:
-    global _POOL
+def reopen_pool() -> None:
+    """Allow a pool again (API startup, after an earlier shutdown in the same process)."""
+    global _SHUT_DOWN
     with _POOL_LOCK:
+        _SHUT_DOWN = False
+
+
+def shutdown_pool() -> None:
+    """Kill every worker and refuse to start new ones until `reopen_pool()`."""
+    global _POOL, _SHUT_DOWN
+    with _POOL_LOCK:
+        _SHUT_DOWN = True
         pool, _POOL = _POOL, None
     if pool is not None:
         pool.shutdown()
@@ -982,6 +1063,7 @@ atexit.register(shutdown_pool)
 __all__ = [
     "PoolBusy",
     "SandboxUnavailable",
+    "SpawnTimeout",
     "Worker",
     "WorkerDied",
     "WorkerError",
@@ -990,6 +1072,7 @@ __all__ = [
     "WorkerProtocolError",
     "WorkerTimeout",
     "configured_pool",
+    "reopen_pool",
     "shutdown_pool",
 ]
 

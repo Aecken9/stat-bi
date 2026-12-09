@@ -12,8 +12,10 @@ import sys
 import textwrap
 import threading
 import time
+import warnings
 from pathlib import Path
 
+import duckdb
 import pytest
 
 from app import schemas as s
@@ -86,7 +88,7 @@ def test_nested_replace_fails_fast_with_sql_resource_limit_while_dashboards_answ
 ):
     """Deliverable 6: the 303-character reproducer ends in 422 `sql_resource_limit` (not a hung or
     dead API), and a dashboard request made while it runs still succeeds."""
-    monkeypatch.setattr(wb, "QUERY_TIMEOUT_S", 40.0)  # the cap, not the timeout, must stop it
+    monkeypatch.setattr(wb, "QUERY_TIMEOUT_S", 60.0)  # the cap, not the timeout, must stop it
     sql = nested_replace()
     assert len(sql) < 400
     outcome: dict[str, object] = {}
@@ -104,7 +106,7 @@ def test_nested_replace_fails_fast_with_sql_resource_limit_while_dashboards_answ
     filters = {"filters": {"dataset": "novacart"}, "lens": "traditional"}
     kpis = api_client.post("/api/dashboard/kpis", json=filters)
     chart = api_client.post("/api/dashboard/chart/trend", json=filters)
-    attacker.join(60)
+    attacker.join(90)
     assert not attacker.is_alive()
     assert kpis.status_code == 200, kpis.text
     assert chart.status_code == 200, chart.text
@@ -113,14 +115,22 @@ def test_nested_replace_fails_fast_with_sql_resource_limit_while_dashboards_answ
     error = s.ErrorResponse.model_validate(response.json()).error  # type: ignore[attr-defined]
     assert error.code == "sql_resource_limit"
     assert "more memory than the SQL Workbench allows" in error.message
-    assert outcome["elapsed"] < 30, outcome  # type: ignore[operator]
+    # ~2 s on Linux, 5-20 s on a Windows laptop depending on load
+    assert outcome["elapsed"] < 45, outcome  # type: ignore[operator]
+    # CI runs `pytest -q`, which names no passing test: this line in the warnings summary shows
+    # that the reproducer ran, on which OS, and how long the cap took to stop it.
+    warnings.warn(
+        f"CCR #20 reproducer on {sys.platform}: 422 sql_resource_limit "
+        f"in {outcome['elapsed']:.1f} s",
+        stacklevel=1,
+    )
     # The pool recovered: the next workbench query is answered.
     follow = api_client.post("/api/sql/query", json={"dataset": "novacart", "sql": "SELECT 7"})
     assert follow.status_code == 200 and follow.json()["rows"] == [[7]]
 
 
 def test_export_of_the_reproducer_is_also_a_resource_error(api_client, monkeypatch):
-    monkeypatch.setattr(wb, "QUERY_TIMEOUT_S", 40.0)
+    monkeypatch.setattr(wb, "QUERY_TIMEOUT_S", 60.0)
     response = api_client.post(
         "/api/sql/export", json={"dataset": "novacart", "sql": nested_replace(5, 100)}
     )
@@ -339,7 +349,16 @@ def test_the_lifespan_warms_a_worker_and_kills_it_on_shutdown(monkeypatch, novac
         assert client.post(
             "/api/sql/query", json={"dataset": "novacart", "sql": "SELECT 1"}
         ).json()["rows"] == [[1]]
-    assert wait_until(lambda: not any(pid_alive(p) for p in pids))
+    try:
+        assert wait_until(lambda: not any(pid_alive(p) for p in pids))
+        # A request still in flight after shutdown must not start a new pool (and an orphan).
+        with pytest.raises(SandboxUnavailable, match="shut down"):
+            wb.get_pool()
+        with pytest.raises(SandboxUnavailable):
+            pool.lease(0.1)
+    finally:
+        sql_worker.reopen_pool()  # other test modules share this process
+    assert wb.get_pool() is not pool
 
 
 def test_workers_exit_when_the_api_process_dies_without_cleaning_up(tmp_path):
@@ -408,7 +427,10 @@ read()  # init
 send({"ok": "ready"})
 while True:
     request = read()
-    if mode == "huge":
+    if mode == "crash":
+        sys.stderr.write("boom-trace")
+        sys.exit(7)
+    elif mode == "huge":
         sys.stdout.buffer.write((0x7FFFFFFF).to_bytes(4, "big")); sys.stdout.buffer.flush()
     elif mode == "badjson":
         raw(b"{not json")
@@ -460,3 +482,129 @@ def test_worker_error_text_is_sanitized_by_the_api_process(tmp_path, monkeypatch
         assert "victim" not in exc.value.message and "<path>" in exc.value.message
     finally:
         pool.shutdown()
+
+
+# --- Capacity, stalled exports and slow or dying workers -----------------------------------------
+
+
+def test_the_default_pool_serves_four_queries_at_once():
+    assert sql_worker.DEFAULT_POOL_SIZE == 4 and sql_worker.DEFAULT_WARM_WORKERS == 1
+
+
+def test_an_idle_export_gives_its_worker_back(novacart_path, monkeypatch):
+    """A stalled CSV download is closed after `EXPORT_IDLE_SECONDS`, long before the 600 s
+    wall-clock cap, so stalled clients cannot hold every worker."""
+    monkeypatch.setattr(wb, "EXPORT_BATCH_ROWS", 100)
+    monkeypatch.setattr(wb, "EXPORT_IDLE_SECONDS", 3.0)  # longer than the slot wait
+    assert wb.MAX_EXPORT_SECONDS == 600.0
+    pool = WorkerPool(2, warm=0, config=READ_ONLY_CONFIG)
+    monkeypatch.setattr(wb, "get_pool", lambda: pool)
+    try:
+        stalled = []
+        for _ in range(2):
+            export = wb.CsvExport(str(novacart_path), "SELECT * FROM fact_sessions", [])
+            stream = iter(export)
+            next(stream)
+            stalled.append((export, stream))
+        with pytest.raises(wb.SqlTimeoutError, match="Too many"):
+            run(novacart_path, "SELECT 1")  # both workers are held by the stalled downloads
+        assert wait_until(lambda: all(export.closed for export, _ in stalled), 10)
+        assert run(novacart_path, "SELECT 1").rows == [[1]]
+        for _, stream in stalled:
+            with pytest.raises(wb.SqlTimeoutError):
+                list(stream)  # the abandoned download fails rather than ending short, silently
+    finally:
+        pool.shutdown()
+
+
+def test_a_client_that_keeps_reading_is_not_idle(pool, novacart_path, monkeypatch):
+    monkeypatch.setattr(wb, "EXPORT_BATCH_ROWS", 5000)
+    monkeypatch.setattr(wb, "EXPORT_IDLE_SECONDS", 1.0)
+    export = wb.CsvExport(str(novacart_path), "SELECT * FROM fact_sessions", [])
+    started = time.monotonic()
+    chunks = []
+    for chunk in export:
+        chunks.append(chunk)
+        time.sleep(0.15)  # each pause is well inside the limit; their sum is far beyond it
+    assert time.monotonic() - started > 1.5
+    assert export.row_count == 59_000 and export.closed
+
+
+def test_a_request_does_not_wait_long_for_a_worker_that_will_not_start(tmp_path, monkeypatch):
+    script = tmp_path / "never_ready.py"
+    script.write_text("import time; time.sleep(60)", encoding="utf-8")
+    monkeypatch.setattr(sql_worker, "INLINE_READY_TIMEOUT_S", 0.5)
+    pool = WorkerPool(1, warm=0, config=READ_ONLY_CONFIG)
+    pool.worker_command = [sys.executable, "-I", str(script)]
+    monkeypatch.setattr(wb, "get_pool", lambda: pool)
+    try:
+        for _ in range(2):  # the slot is given back each time
+            started = time.perf_counter()
+            with pytest.raises(wb.SqlTimeoutError, match="busy starting a worker"):
+                wb.run_query("unused.duckdb", "SELECT 1", [], 2)
+            assert time.perf_counter() - started < 5
+        assert pool.live_workers() == []
+    finally:
+        pool.shutdown()
+
+
+def test_a_worker_death_is_logged_with_its_exit_code_and_stderr(tmp_path, monkeypatch, caplog):
+    script = tmp_path / "crashes.py"
+    script.write_text(FAKE_WORKER, encoding="utf-8")
+    pool = WorkerPool(1, warm=0, config=READ_ONLY_CONFIG)
+    pool.worker_command = [sys.executable, "-I", str(script), "crash"]
+    monkeypatch.setattr(wb, "get_pool", lambda: pool)
+    try:
+        with caplog.at_level("WARNING", logger="statlens.sql_worker"):
+            with pytest.raises(wb.SqlResourceError):
+                wb.run_query("unused.duckdb", "SELECT 1", [], 2)
+        assert "exited with code 7" in caplog.text and "boom-trace" in caplog.text
+    finally:
+        pool.shutdown()
+
+
+def test_a_value_too_deeply_nested_is_a_value_error_not_a_dead_worker(tmp_path, monkeypatch):
+    def too_deep(value):
+        raise RecursionError
+
+    path = tmp_path / "own.duckdb"  # no other connection in this process may hold the file
+    duckdb.connect(str(path)).close()
+    monkeypatch.setattr(sql_worker, "to_json_value", too_deep)
+    engine = sql_worker._Engine(duckdb)  # the child's engine, run here to inject the failure
+    engine.config = dict(READ_ONLY_CONFIG)
+    reply = engine.handle(
+        {
+            "op": "query",
+            "db": str(path),
+            "sql": "SELECT 1",
+            "params": [],
+            "limit": 1,
+            "max_result_bytes": 1000,
+        }
+    )
+    assert reply == {"err": "value", "message": "the value is nested too deeply"}
+
+
+# --- A worker that used much of its cap is not reused ---------------------------------------------
+
+
+def test_a_memory_error_does_not_poison_later_queries(pool, novacart_path):
+    """On Linux the allocator keeps ~900 MB mapped after DuckDB's own out-of-memory, so reusing
+    that worker made ordinary queries fail with `sql_resource_limit`."""
+    run(novacart_path, "SELECT 1")
+    (first,) = pool.live_workers()
+    with pytest.raises(wb.SqlResourceError):
+        run(novacart_path, "SELECT len(list(range)) FROM range(400000000)", timeout_s=60)
+    assert not first.alive
+    for _ in range(3):
+        assert len(run(novacart_path, "SELECT * FROM range(1000000000000)").rows) == 100
+    assert all(not w.spent for w in pool.live_workers())
+
+
+def test_a_worker_left_over_half_its_cap_is_retired(pool, novacart_path, monkeypatch):
+    run(novacart_path, "SELECT 1")
+    (first,) = pool.live_workers()
+    assert 0 < first.footprint() < first.cap_bytes // 2 or not first.capped
+    monkeypatch.setattr(sql_worker.Worker, "footprint", lambda self: self.cap_bytes)
+    assert run(novacart_path, "SELECT 2").rows == [[2]]  # the answer is still delivered
+    assert not first.alive

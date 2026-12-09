@@ -779,10 +779,12 @@ layer**. Resource caps are mandatory on both NovaCart and upload connections.
 could build multi-GB values that `memory_limit` does not track and `interrupt()` cannot stop; that residual risk was
 accepted for the local single-user app on 2026-12-09 and is now closed.*
 
-- **Pool:** `STATLENS_SQL_WORKERS` workers at most (default 2 concurrent queries), `STATLENS_SQL_WORKERS_WARM` kept
+- **Pool:** `STATLENS_SQL_WORKERS` workers at most (default 4 concurrent queries), `STATLENS_SQL_WORKERS_WARM` kept
   ready (default 1; started by the FastAPI lifespan in the background). A request waits 0.5 s for a free worker, else
-  `408 sql_timeout` ("Too many SQL Workbench queries are running"). The lifespan shutdown (and `atexit`) kills every
-  worker; a worker also exits by itself when its stdin closes, so a crashed API process leaves no orphans.
+  `408 sql_timeout` ("Too many SQL Workbench queries are running"). A request that has to start its own worker waits at
+  most 10 s for it, else `408 sql_timeout` ("busy starting a worker"). The lifespan shutdown (and `atexit`) kills every
+  worker and refuses to start new ones until the next startup; a worker also exits by itself when its stdin closes, so a
+  crashed API process leaves no orphans. A worker that dies on its own is logged with its exit code and stderr tail.
 - **Worker:** a fresh interpreter (`python -I sql_worker.py`, not a fork) that imports only the standard library and
   DuckDB (no FastAPI, pandas or `app` code), opens the dataset **read-only with `READ_ONLY_CONFIG`** per request (the
   parent passes the path of the validated dataset's own `.duckdb` file, so an upload only ever sees its own table), and
@@ -802,16 +804,19 @@ accepted for the local single-user app on 2026-12-09 and is now closed.*
   DuckDB reports `OutOfMemoryException` (its own 1 GB limit) answers **`422 sql_resource_limit`**: "The query needed more
   memory than the SQL Workbench allows. Aggregate, filter or add a LIMIT before sorting, joining or building large
   values." (this also replaces the old `400 sql_syntax_error` for a DuckDB out-of-memory). The API process and the
-  dashboards are never at risk; the dead worker is replaced.
+  dashboards are never at risk. The worker is replaced after any memory error, and a worker left holding more than half
+  its cap after a successful query is retired too (allocators keep freed memory mapped, which would starve later
+  queries).
 - **CSV export** streams from the worker one batch at a time (the worker sends a batch when asked, never ahead of the
   client) with the same 1,000,000-row cap and `X-StatLens-Row-Count` / `X-StatLens-Truncated` headers; closing the
-  stream, the client leaving, or the 600 s wall-clock cap gives the worker back, killing it if a fetch is still running.
+  stream, the client leaving, **60 s without the client taking the next batch**, or the 600 s wall-clock cap gives the
+  worker back, killing it if a fetch is still running.
 - **Residual risks (documented, not closed):** the worker runs as the same OS user and the file system is not isolated
   (DuckDB's `enable_external_access = False` and the guard are what stop file reads); the OS does not block the worker's
   network access (it makes none, and DuckDB's external access is off); only Windows forbids the worker to start child
   processes (POSIX kills the whole process group, but a fork is not prevented); on non-Linux POSIX the cap is not
   enforced; a cold worker start (about 0.3–1 s) is paid after a kill, timeout, crash or memory error unless the pool is
-  warm; at peak the pool can hold `size + warm` workers (3 × 1.5 GB at the defaults).
+  warm; at peak the pool can hold `size + warm` workers (5 × 1.5 GB at the defaults).
 
 1. **Primary control — hardened read-only connection (`app.db.database.READ_ONLY_CONFIG`):**
    Every read-only connection (NovaCart and uploads) opens with `read_only=True` and:

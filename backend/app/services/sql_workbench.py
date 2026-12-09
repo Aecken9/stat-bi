@@ -45,13 +45,15 @@ MAX_BATCH_CELLS = sql_worker.MAX_BATCH_CELLS
 # The query endpoint stops adding rows once their JSON would pass this size (and reports
 # `truncated`); Download CSV streams without it.
 MAX_RESULT_BYTES = 32 * 1024 * 1024
-# Workbench queries running at once: one worker process each. A request waits at most
-# `SLOT_WAIT_S` for a free worker, so waiting requests never pile up either.
-MAX_CONCURRENT_QUERIES = sql_worker.DEFAULT_POOL_SIZE
+# Workbench queries run one per worker process (`STATLENS_SQL_WORKERS`, default 4). A request waits
+# at most `SLOT_WAIT_S` for a free worker, so waiting requests never pile up either.
 SLOT_WAIT_S = 0.5
 # Wall-clock cap on one streaming export, so a client that stops reading cannot hold a worker and
 # a connection forever (the 10 s budget counts worker time only).
 MAX_EXPORT_SECONDS = 600.0
+# A streaming export whose client asks for no further batch for this long is closed, so stalled
+# downloads cannot keep the workers (and so the whole workbench) busy until the wall-clock cap.
+EXPORT_IDLE_SECONDS = 60.0
 # Grace for a worker to acknowledge "close" before it is killed instead.
 CLOSE_GRACE_S = 2.0
 
@@ -190,7 +192,8 @@ def get_pool() -> sql_worker.WorkerPool:
 
 
 def warm_pool() -> None:
-    """Start the warm worker(s) in the background (FastAPI startup)."""
+    """Allow a pool and start the warm worker(s) in the background (FastAPI startup)."""
+    sql_worker.reopen_pool()
     get_pool().warm()
 
 
@@ -220,6 +223,10 @@ def _lease(wait_s: float) -> sql_worker.Lease:
         raise SqlTimeoutError(
             "Too many SQL Workbench queries are running; try again in a few seconds."
         ) from None
+    except sql_worker.SpawnTimeout:
+        raise SqlTimeoutError(
+            "The SQL Workbench is busy starting a worker; try again in a few seconds."
+        ) from None
     except sql_worker.SandboxUnavailable as exc:
         raise RuntimeError(f"The SQL Workbench sandbox is unavailable: {exc}") from exc
 
@@ -247,9 +254,8 @@ def _round_trip(
     error = reply.get("err")
     if error is None:
         return reply
-    if error == "memory":  # DuckDB's own memory_limit, hit cleanly: the worker is still healthy
-        raise SqlResourceError()
-    if error == "memory_fatal":
+    if error in ("memory", "memory_fatal"):
+        # Even a cleanly refused allocation leaves much of the cap mapped: start a fresh worker.
         lease.worker.kill()
         raise SqlResourceError()
     if error == "duckdb":
@@ -334,9 +340,13 @@ def run_query(
     )
 
 
-def _finish_export(lease: sql_worker.Lease, watchdog: threading.Timer) -> None:
+def _finish_export(
+    lease: sql_worker.Lease, watchdog: threading.Timer, idle: list[threading.Timer]
+) -> None:
     """Give the worker back (after closing its export) or kill it; runs exactly once."""
     watchdog.cancel()
+    for timer in list(idle):
+        timer.cancel()
     clean = lease.io_lock.acquire(timeout=0.05)  # a fetch still running holds the lock
     try:
         if clean and lease.worker.alive:
@@ -351,8 +361,9 @@ def _finish_export(lease: sql_worker.Lease, watchdog: threading.Timer) -> None:
 
 
 def _expire(ref: weakref.ReferenceType[CsvExport]) -> None:
-    """Watchdog: close an export that outlived `MAX_EXPORT_SECONDS`, even one whose client
-    stopped reading (then no batch is fetched, so `_next_batch` never sees the deadline)."""
+    """Watchdog: close an export that outlived `MAX_EXPORT_SECONDS` or sat idle longer than
+    `EXPORT_IDLE_SECONDS` (a client that stopped reading fetches no batch, so `_next_batch`
+    never sees a deadline)."""
     export = ref()
     if export is not None:
         export.close()
@@ -367,9 +378,10 @@ class CsvExport:
     batch is held at a time: the worker sends a batch when asked, never ahead of the client.
 
     The export owns a worker and gives it back exactly once: when iteration ends or fails, on
-    `close()`, after `MAX_EXPORT_SECONDS` (a watchdog timer), or, for an export whose stream never
-    started (a client that left during the prefetch), when the export is garbage-collected. A
-    worker that still has a fetch running when the export is closed is killed and replaced.
+    `close()`, after `EXPORT_IDLE_SECONDS` with no batch requested or `MAX_EXPORT_SECONDS` in all
+    (watchdog timers), or, for an export whose stream never started (a client that left during the
+    prefetch), when the export is garbage-collected. A worker that still has a fetch running when
+    the export is closed is killed and replaced.
     """
 
     def __init__(
@@ -390,7 +402,8 @@ class CsvExport:
         self._budget = _Budget(seconds)
         watchdog = threading.Timer(MAX_EXPORT_SECONDS, _expire, args=(weakref.ref(self),))
         watchdog.daemon = True
-        self._finalizer = weakref.finalize(self, _finish_export, self._lease, watchdog)
+        self._idle: list[threading.Timer] = []  # the armed idle timer, if any
+        self._finalizer = weakref.finalize(self, _finish_export, self._lease, watchdog, self._idle)
         self.row_count = 0
         self.truncated = False
         self.done = False
@@ -424,13 +437,29 @@ class CsvExport:
                 f"The export ran for more than {MAX_EXPORT_SECONDS:g} seconds and was stopped."
             )
 
+    def _disarm_idle(self) -> None:
+        while self._idle:
+            self._idle.pop().cancel()
+
+    def _arm_idle(self) -> None:
+        """Count down from the batch just handed over until the next one is asked for."""
+        self._disarm_idle()
+        if self.closed:
+            return
+        timer = threading.Timer(EXPORT_IDLE_SECONDS, _expire, args=(weakref.ref(self),))
+        timer.daemon = True
+        self._idle.append(timer)
+        timer.start()
+
     def _next_batch(self) -> str:
+        self._disarm_idle()  # fetching is bounded by the time budget, not the idle clock
         with self._lease.io_lock:
             self._check_deadline()
             reply = _round_trip(self._lease, self._budget, {"op": "export_next"}, self._sql)
         self.row_count += int(reply["rows"])
         self.truncated = bool(reply["truncated"])
         self.done = bool(reply["done"])
+        self._arm_idle()
         return str(reply["text"])
 
     def __iter__(self) -> Iterator[str]:
