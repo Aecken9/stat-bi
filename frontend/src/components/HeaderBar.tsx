@@ -7,6 +7,7 @@ import {
   useDashboardStore,
   type MultiFilterKey,
 } from '../state';
+import { SessionBudgetPill } from './insights';
 
 type Dataset = components['schemas']['Dataset'];
 type FilterOptionsResponse = components['schemas']['FilterOptionsResponse'];
@@ -311,9 +312,11 @@ export function HeaderBar({
       ? isUploadDataset
         ? 'Uploaded Dataset Overview'
         : 'Executive BI Dashboard'
-      : activeNav === 'statlab'
-        ? 'Integrated Stat Lab'
-        : 'Datasets & CSV Ingestion';
+      : activeNav === 'explore'
+        ? 'Explore & Root Cause'
+        : activeNav === 'statlab'
+          ? 'Integrated Stat Lab'
+          : 'Datasets & CSV Ingestion';
 
   const pageSubtitle =
     activeNav === 'dashboard'
@@ -324,9 +327,11 @@ export function HeaderBar({
         : lens === 'statistical'
           ? '95% intervals, medians and blindspot audit'
           : 'Governed KPIs and performance breakdown'
-      : activeNav === 'statlab'
-        ? 'Models run on the filtered cohort'
-        : 'Built-in demo and uploaded CSV tables';
+      : activeNav === 'explore'
+        ? 'Dataset-wide BH-FDR scan and rate-vs-mix drivers'
+        : activeNav === 'statlab'
+          ? 'Models run on the filtered cohort'
+          : 'Built-in demo and uploaded CSV tables';
 
   return (
     <header className="sticky top-0 z-20 border-b border-border bg-surface/95 backdrop-blur">
@@ -417,6 +422,9 @@ export function HeaderBar({
               Upload CSV
             </button>
           )}
+
+          {/* Session Multiplicity Budget Pill (L-INSIGHTS) */}
+          <SessionBudgetPill />
 
           {/* Traditional BI <-> Statistical Lens Toggle */}
           <div

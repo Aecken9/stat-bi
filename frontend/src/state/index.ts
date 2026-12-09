@@ -16,3 +16,12 @@ export {
   syncStateToUrl,
   type UrlSyncedState,
 } from './urlSync';
+export {
+  installStatLabSessionRecorder,
+  useSessionBudgetStore,
+  type SessionBudgetEntry,
+  type SessionBudgetResponse,
+  type SessionBudgetStoreState,
+  type SessionResetLogEntry,
+  type SessionTestRecord,
+} from './sessionBudget';

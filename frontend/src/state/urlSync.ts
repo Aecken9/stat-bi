@@ -3,7 +3,7 @@ import type { components } from '../api/types';
 export type Filters = components['schemas']['Filters'];
 export type Lens = components['schemas']['KpisRequest']['lens'];
 export type StatLabPreset = components['schemas']['StatLabPreset'];
-export type NavSection = 'dashboard' | 'statlab' | 'data';
+export type NavSection = 'dashboard' | 'explore' | 'statlab' | 'data';
 
 export interface UrlSyncedState {
   lens: Lens;
@@ -183,7 +183,9 @@ export function parseStateFromSearch(search: string): UrlSyncedState {
 
   const rawView = params.get('view');
   const activeNav: NavSection =
-    rawView === 'statlab' || rawView === 'data' ? rawView : 'dashboard';
+    rawView === 'explore' || rawView === 'statlab' || rawView === 'data'
+      ? rawView
+      : 'dashboard';
 
   const rawDataset = params.get('dataset');
   const filters: Filters = {
