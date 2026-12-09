@@ -989,7 +989,6 @@ def test_revenue_bridge_answers_with_the_pinned_models(api_client):
 
 W6_STUB_ENDPOINTS = (
     "dashboard-channel-economics",
-    "statlab-event-impact",
     "sql-schema-novacart",
     "sql-schema-upload_7f3a9c",
     "sql-query",

@@ -291,6 +291,46 @@ def get_distribution_frame(
     return _run(conn, f"Distribution: {metric.name}", sql, params)
 
 
+def get_event_impact_daily(
+    conn: duckdb.DuckDBPyConnection,
+    profile: TableProfile,
+    *,
+    metric: ColumnProfile | None,
+    segment: ColumnProfile,
+    treated: str,
+    control: str,
+    date_from: dt.date,
+    date_to: dt.date,
+) -> QueryResult:
+    """Event Impact (L-DID): `date, arm, n, total` per day and arm in the window.
+
+    `metric=None` counts rows (`n` and `total` are both the row count).
+    """
+    date = profile.date_column
+    if date is None:
+        raise ValueError("this dataset has no date column")
+    day = date_sql(date.name, date.dtype)
+    group = text_sql(segment)
+    if metric is None:
+        n_sql, total_sql = "COUNT(*)", "COUNT(*)"
+        conditions: list[str] = []
+    else:
+        value = number_sql(metric)
+        n_sql, total_sql = f"COUNT({value})", f"COALESCE(SUM({value}), 0)"
+        conditions = [f"({value}) IS NOT NULL"]
+    conditions += [f"{day} BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)", f"{group} IN (?, ?)"]
+    sql = (
+        f"SELECT {day} AS date, CASE WHEN {group} = ? THEN 'treated' ELSE 'control' END AS arm, "
+        f"{n_sql} AS n, {total_sql} AS total FROM {_table(profile.table)} "
+        f"WHERE {' AND '.join(conditions)} GROUP BY 1, 2 ORDER BY 1, 2"
+    )
+    params = [treated, date_from.isoformat(), date_to.isoformat(), treated, control]
+    label = (
+        f"Event Impact daily arms: {'rows' if metric is None else metric.name} by {segment.name}"
+    )
+    return _run(conn, label, sql, params)
+
+
 def as_day(value: Any) -> dt.date | None:
     """A `get_date_bounds` cell as a date, or None when the column holds no dates."""
     return None if pd.isna(value) else pd.Timestamp(value).date()

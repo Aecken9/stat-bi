@@ -186,11 +186,18 @@ const PRESET_PARAM_LABELS: Record<string, string> = {
   freq: 'Frequency',
   horizon: 'Forecast horizon',
   statistic: 'Statistic',
+  event_date: 'Event date',
+  segment_by: 'Segment by',
+  treated: 'Treated',
+  control: 'Control',
+  pre_weeks: 'Weeks before',
+  post_weeks: 'Weeks after',
 };
 
 const PRESET_VALUE_LABELS: Record<string, Record<string, string>> = {
   family: { ols: 'linear (OLS)', logit: 'logistic' },
   freq: { D: 'daily', W: 'weekly', M: 'monthly' },
+  segment_by: { device: 'Device', channel: 'Channel', region: 'Region', tier: 'Customer Tier' },
   continuous_method: {
     welch_bca: 'Mean (Welch + BCa)',
     quantile: 'Median difference',
