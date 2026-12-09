@@ -398,11 +398,23 @@ def run_query(
     return QueryResult(columns, rows, truncated, (time.perf_counter() - started) * 1000)
 
 
-def _release(conn: duckdb.DuckDBPyConnection, slot: list[bool]) -> None:
+def _release(conn: duckdb.DuckDBPyConnection, slot: list[bool], watchdog: threading.Timer) -> None:
+    watchdog.cancel()
+    if watchdog is not threading.current_thread() and watchdog.is_alive():
+        watchdog.join()
     if slot[0]:
         slot[0] = False
         release_slot()
     conn.close()
+
+
+def _expire(ref: weakref.ReferenceType[CsvExport]) -> None:
+    """Watchdog: close an export that outlived `MAX_EXPORT_SECONDS`, even one whose client
+    stopped reading (then no batch is fetched, so `_next_batch` never sees the deadline)."""
+    export = ref()
+    if export is not None:
+        with export._lock:
+            export.close()
 
 
 class CsvExport:
@@ -413,8 +425,9 @@ class CsvExport:
     already in memory (the buffered fast path). Iterate to get the CSV text in chunks.
 
     The export owns the connection and a workbench slot and gives both back exactly once: when
-    iteration ends or fails, on `close()`, or, for an export whose stream never started (a
-    client that left during the prefetch), when the export is garbage-collected.
+    iteration ends or fails, on `close()`, after `MAX_EXPORT_SECONDS` (a watchdog timer), or,
+    for an export whose stream never started (a client that left during the prefetch), when
+    the export is garbage-collected.
     """
 
     def __init__(
@@ -432,14 +445,20 @@ class CsvExport:
         self.max_rows = MAX_EXPORT_ROWS if max_rows is None else max_rows
         seconds = QUERY_TIMEOUT_S if timeout_s is None else timeout_s
         self._slot = [False]
-        self._finalizer = weakref.finalize(self, _release, conn, self._slot)
+        self._lock = threading.Lock()  # a fetch and the watchdog's close never overlap
+        watchdog = threading.Timer(MAX_EXPORT_SECONDS, _expire, args=(weakref.ref(self),))
+        watchdog.daemon = True
+        self._finalizer = weakref.finalize(self, _release, conn, self._slot, watchdog)
         self._started = time.monotonic()
         try:
             acquire_slot(SLOT_WAIT_S)
             self._slot[0] = True
+            watchdog.start()  # only once the slot is held, so the release covers it
             self._budget = QueryBudget(conn, seconds)
-            _execute(self._budget, conn, sql, params, self._sql)
-            self.columns = _columns(conn)
+            with self._lock:
+                self._check_deadline()
+                _execute(self._budget, conn, sql, params, self._sql)
+                self.columns = _columns(conn)
             self._batch = _batch_rows(len(self.columns), EXPORT_BATCH_ROWS)
             self.row_count = 0
             self.truncated = False
@@ -450,10 +469,17 @@ class CsvExport:
             raise
 
     def _next_batch(self) -> list[Any]:
-        if time.monotonic() - self._started > MAX_EXPORT_SECONDS:
+        with self._lock:
+            return self._next_batch_locked()
+
+    def _check_deadline(self) -> None:
+        if self.closed or time.monotonic() - self._started > MAX_EXPORT_SECONDS:
             raise SqlTimeoutError(
                 f"The export ran for more than {MAX_EXPORT_SECONDS:g} seconds and was stopped."
             )
+
+    def _next_batch_locked(self) -> list[Any]:
+        self._check_deadline()
         want = min(self._batch, self.max_rows + 1 - self.row_count)
         rows = _fetch(self._budget, self._conn, want, self._sql) if want > 0 else []
         if self.row_count + len(rows) > self.max_rows:

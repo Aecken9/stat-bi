@@ -263,6 +263,13 @@ def attacks(root: Path) -> dict[str, list[str]]:
         "SELECT len(list_resize([], 100000, repeat('x', 100)))",
         "SELECT len(list_resize([], 1000, session_id::VARCHAR)) FROM vw_sessions",
         "SELECT range(100000)",
+        "SELECT length(format('" + "{0:>262144}" * 3 + "', 'x'))",
+        "SELECT len([lpad('x', 262144, 'y') for x in l]) "
+        "FROM (SELECT list(range) l FROM range(4000))",
+        "SELECT len(list_transform(l, lambda x: lpad('x', 1000, 'y'))) "
+        "FROM (SELECT list(range) l FROM range(4000))",
+        "SELECT " + " || ".join(["lpad(channel, 1000, 'y')"] * 300) + " FROM vw_sessions",
+        "SELECT lpad('x', 262144, '😀')",
     ]
     return {"primary": primary, "guard": guard}
 
@@ -645,3 +652,25 @@ def test_io_errors_get_a_fixed_message():
     err = wb.query_error(exc, "SELECT 1")
     assert err.code == "sql_syntax_error"
     assert "Users" not in err.message and "file or disk access" in err.message
+
+
+def test_export_watchdog_frees_a_stalled_stream(novacart_path, monkeypatch):
+    monkeypatch.setattr(wb, "EXPORT_BATCH_ROWS", 100)
+    monkeypatch.setattr(wb, "MAX_EXPORT_SECONDS", 0.3)
+    free = _free_slots()
+    conn = duckdb.connect(str(novacart_path), read_only=True)
+    export = wb.CsvExport(conn, "SELECT * FROM fact_sessions", [])
+    stream = iter(export)
+    next(stream)  # the client reads one chunk, then stops reading
+    time.sleep(1.0)
+    assert export.closed and _free_slots() == free
+    with pytest.raises(wb.SqlTimeoutError):
+        next(stream)
+    assert not [t for t in threading.enumerate() if isinstance(t, threading.Timer)]
+
+
+def test_guard_survives_very_deep_expressions():
+    sql = "SELECT " + "||".join(["'a'"] * 400)
+    with pytest.raises(SqlGuardError) as exc:
+        validate_sql(sql, allowed_tables=NOVACART_CATALOG)
+    assert exc.value.code == "sql_forbidden"

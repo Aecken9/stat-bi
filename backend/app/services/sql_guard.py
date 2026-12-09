@@ -516,7 +516,12 @@ def _amplifier_size(fn_name: str, args: list[Any]) -> tuple[int, int] | None:
         if fill is None:
             raise _refuse(fn_name, "needs a literal fill value.")
         return count * max(fill, _LIST_ITEM_BYTES), count
-    if fn_name in _SIZE_ARGUMENT:  # lpad, rpad, bitstring: the output length is the size
+    if fn_name in ("lpad", "rpad"):  # the output is `size` characters of input and fill
+        count = _size_literal(fn_name, args, 1)
+        fill = _string_literal(args[2]) if len(args) > 2 else None
+        ascii_only = fill is not None and fill.isascii()
+        return count * (1 if ascii_only else 4), 1
+    if fn_name in _SIZE_ARGUMENT:  # bitstring: the output length is the size
         count = _size_literal(fn_name, args, _SIZE_ARGUMENT[fn_name])
         return count, 1
     if fn_name in _FORMAT_FUNCTIONS:
@@ -526,52 +531,77 @@ def _amplifier_size(fn_name: str, args: list[Any]) -> tuple[int, int] | None:
         plain = fmt.replace("{{", "").replace("}}", "")
         if re.search(r"\{[^}]*\{", plain):
             raise _refuse(fn_name, "may not take a field width from an argument.")
-        widest = 1
+        total = len(plain.encode("utf-8"))
         for spec in _FORMAT_SPEC_RE.findall(plain):
             if "*" in spec:
                 raise _refuse(fn_name, "may not take a field width from an argument.")
-            for digits in _DIGITS_RE.findall(spec):
-                widest = max(widest, int(digits) if len(digits) <= 9 else 10**9)
-        return widest, 1
+            for digits in _DIGITS_RE.findall(spec):  # every field counts, not just the widest
+                total += int(digits) if len(digits) <= 9 else 10**9
+        return max(total, 1), 1
     if fn_name == "bar" and len(args) > _BAR_WIDTH_ARGUMENT:
         return _size_literal(fn_name, args, _BAR_WIDTH_ARGUMENT), 1
     return None
 
 
-def _check_amplifiers(node: Any, factor: int = 1) -> int:
-    """Bound every size-controlled scalar call, times the calls it is nested in.
+class _AmplifierBudget:
+    """Running total of the bytes every size-controlled call in one statement may build."""
 
-    `factor` is how many times the enclosing calls repeat this subtree (bytes for nested
-    amplifiers, items for a lambda over an amplified list). Returns the largest item count an
-    amplifier in the subtree produces, which a lambda over that list multiplies by.
+    def __init__(self) -> None:
+        self.total = 0
+        self.calls = 0
+
+    def charge(self, name: str, size: int) -> None:
+        self.calls += 1
+        self.total += size
+        if self.total > MAX_AMPLIFIER_BYTES:
+            raise _refuse(name, "would build too large a value with the query's other calls.")
+
+
+def _check_amplifiers(node: Any, factor: int = 1, budget: _AmplifierBudget | None = None) -> int:
+    """Bound every size-controlled scalar call in a statement.
+
+    Each call is charged its estimated bytes times `factor`, how many times the enclosing calls
+    repeat it (nesting multiplies; a lambda runs once per item of its list), and the charges of
+    all calls, siblings included, must together stay under `MAX_AMPLIFIER_BYTES`. A
+    size-controlled call inside a lambda over a list the guard cannot size (a column, a
+    subquery) is refused. Returns the largest item count an amplifier in the subtree builds
+    (0 when it has none), which a lambda over that list multiplies by.
     """
+    budget = budget if budget is not None else _AmplifierBudget()
     if isinstance(node, list):
-        return max([_check_amplifiers(item, factor) for item in node] or [1])
+        return max([_check_amplifiers(item, factor, budget) for item in node] or [0])
     if not isinstance(node, dict):
-        return 1
+        return 0
     if node.get("type") == "TABLE_FUNCTION" and isinstance(node.get("function"), dict):
         # The streamed table function itself is not bounded; its arguments are.
         rest = [v for k, v in node.items() if k != "function"]
         args = node["function"].get("arguments") or []
-        return max(_check_amplifiers(args, factor), _check_amplifiers(rest, factor))
+        return max(_check_amplifiers(args, factor, budget), _check_amplifiers(rest, factor, budget))
     if node.get("class") == "FUNCTION":
         name = str(node.get("function_name") or "").lower()
         args = list(node.get("arguments") or [])
         size = _amplifier_size(name, args)
-        own_items = 1
+        own_items = 0
         if size is not None:
             factor *= size[0]
             own_items = size[1]
-            if factor > MAX_AMPLIFIER_BYTES:
-                raise _refuse(name, "would build too large a value.")
+            budget.charge(name, factor)
         lambdas = [a for a in args if isinstance(a, dict) and _is_lambda(a.get("expression"))]
         plain = [a for a in args if not any(a is lam for lam in lambdas)]
-        items = _check_amplifiers(plain, factor)
+        items = _check_amplifiers(plain, factor, budget)
         for lam in lambdas:  # the lambda runs once per item of the list arguments
-            items = max(items, _check_amplifiers(lam, factor * items))
+            before = budget.calls
+            inner = _check_amplifiers(lam, factor * max(items, 1), budget)
+            if budget.calls > before and items == 0:
+                raise _refuse(
+                    name,
+                    "applies a size-controlled function to every item of a list whose length "
+                    "the SQL Workbench cannot bound.",
+                )
+            items = max(items, inner)
         rest = [v for k, v in node.items() if k != "arguments"]
-        return max(own_items, items, _check_amplifiers(rest, factor))
-    return max([_check_amplifiers(value, factor) for value in node.values()] or [1])
+        return max(own_items, items, _check_amplifiers(rest, factor, budget))
+    return max([_check_amplifiers(value, factor, budget) for value in node.values()] or [0])
 
 
 def _is_lambda(expr: Any) -> bool:
@@ -844,6 +874,10 @@ def validate_sql(
     except SqlGuardError as exc:
         exc.line, exc.column = shift_position(sql, exc.line, exc.column)
         raise
+    except RecursionError as exc:  # DuckDB accepts deeper expressions than Python can walk
+        raise SqlGuardError(
+            "sql_forbidden", "The query is nested too deeply for the SQL Workbench to check."
+        ) from exc
 
 
 def _validate(
