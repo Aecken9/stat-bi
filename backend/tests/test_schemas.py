@@ -993,7 +993,6 @@ W6_STUB_ENDPOINTS = (
     "insights-what-changed",
     "insights-root-cause",
     "insights-session-budget",
-    "statlab-event-impact",
 )
 
 

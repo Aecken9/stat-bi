@@ -41,5 +41,24 @@
     ]
   },
   "timeseries": {"metrics": ["sessions", "orders", "conversion_pct", "revenue", "net_margin", "aov", "checkout_latency_ms"]},
-  "distribution": {"metrics": ["gross_revenue", "net_margin", "checkout_latency_ms"]}
+  "distribution": {"metrics": ["gross_revenue", "net_margin", "checkout_latency_ms"]},
+  "event_impact": {
+    "metrics": [
+      {"name": "checkout_latency_ms", "label": "Checkout latency (ms)", "kind": "continuous", "grain": "session"},
+      {"name": "converted", "label": "Conversion rate", "kind": "binary", "grain": "session"},
+      {"name": "gross_revenue", "label": "Order value (USD)", "kind": "continuous", "grain": "order"},
+      {"name": "net_margin", "label": "Net margin (USD)", "kind": "continuous", "grain": "order"},
+      {"name": "sessions", "label": "Sessions per day", "kind": "continuous", "grain": "session"},
+      {"name": "orders", "label": "Orders per day", "kind": "continuous", "grain": "order"}
+    ],
+    "segment_by": [
+      {"name": "device", "grains": ["session", "order"], "values": ["mobile", "desktop", "tablet"]},
+      {"name": "channel", "grains": ["session", "order"], "values": ["Organic Search", "Paid Search", "Email", "Paid Social", "Direct", "Referral"]},
+      {"name": "region", "grains": ["session", "order"], "values": ["Northeast", "West", "Southeast", "Midwest", "Southwest", "Pacific NW"]},
+      {"name": "tier", "grains": ["session", "order"], "values": ["Standard", "VIP", "Plus"]}
+    ],
+    "date_min": "2025-12-01",
+    "date_max": "2026-11-30",
+    "default_preset": {"module": "event_impact", "params": {"metric": "checkout_latency_ms", "event_date": "2026-08-12", "segment_by": "device", "treated": "mobile", "control": "desktop", "pre_weeks": 8, "post_weeks": 8, "freq": "W", "alpha": 0.05}, "filters": {"dataset": "novacart"}}
+  }
 }
