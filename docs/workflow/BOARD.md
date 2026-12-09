@@ -1144,8 +1144,8 @@ threshold defaults, any generator change).
     - `RecursionError` returns `sql_forbidden` instead of 500.
   - `backend/app/main.py`: `SqlTimeoutError` returns `408 sql_timeout`.
   - Tests:
-    - `backend/tests/test_sql_workbench.py`: 39 tests, live NovaCart and an upload.
-    - `backend/tests/test_sql_security.py`: 36 tests. The bypass battery has about 190 attacks, run through both endpoints, on NovaCart and on an upload. They also run straight on the hardened connection without the guard: 91 "primary" attacks must fail there by themselves, and the guard-only rest are information leaks or policy cases.
+    - `backend/tests/test_sql_workbench.py`: 35 tests, live NovaCart and an upload.
+    - `backend/tests/test_sql_security.py`: 31 tests. The bypass battery has 175 attacks, run through both endpoints, on NovaCart and on an upload. They also run straight on the hardened connection without the guard: 91 "primary" attacks must fail there by themselves, and the guard-only rest are information leaks or policy cases.
     - Also covered: no side effects, upload isolation, resource exhaustion (timeout or memory error within 8 s, with no `Timer` threads left), dashboards answering while a workbench query times out, and slot release when a client disconnects before the stream starts or stops reading.
   - `frontend/src/mocks/sql-schema-novacart.json`: regenerated from the live response (only `nullable` on `vw_order_values`/`vw_sessions` changed, because DuckDB reports view columns as nullable). `sql-query.json` already equals the live answer except `elapsed_ms`; a test asserts both.
   - `backend/tests/test_schemas.py`: SQL names removed from `W6_STUB_ENDPOINTS` (pre-authorized), plus the two edits in CCR #19.
