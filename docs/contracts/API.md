@@ -773,6 +773,12 @@ second connection with different config fails), **the hardened read-only connect
 read_only=True)` is the primary security control**, and `services/sql_guard.py` is the **second defense-in-depth
 layer**. Resource caps are mandatory on both NovaCart and upload connections.
 
+**Accepted residual risk (user decision, 2026-12-09, CCR #20):** a short query can build multi-GB scalar values
+(nested `replace()`, `||` chains across CTE columns) that `memory_limit` does not fully track and `interrupt()` cannot
+stop, so a hostile query can exhaust the API process's memory. No data is exposed. Accepted for the local single-user
+app; an OS-level sandbox (worker process with a hard memory cap, killed on timeout) is required before any shared or
+hosted deployment and is scheduled for W7 hardening.
+
 1. **Primary control — hardened read-only connection (`app.db.database.READ_ONLY_CONFIG`):**
    Every read-only connection (NovaCart and uploads) opens with `read_only=True` and:
    - `enable_external_access = False` (blocks all filesystem, HTTP, and extension file access)
