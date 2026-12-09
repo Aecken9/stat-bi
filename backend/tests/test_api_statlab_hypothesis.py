@@ -28,6 +28,7 @@ def test_novacart_oct_vs_nov_conversion_w5_fields(api_client, novacart):
     data = post_hyp(api_client, body)
     assert data["design"] == "before_after"
     assert data["clustered_by"] == "customer_id"
+    assert data["result"]["test"] == "two_proportion_t_clustered"  # CCR #18
     assert data["continuous_method"] is None
     assert data["interpretation"]["evidence_level"] == "descriptive"
 
@@ -195,6 +196,7 @@ def test_upload_options_cluster_columns_and_clustered_hypothesis(csv_api):
         },
     )
     assert unclustered["clustered_by"] is None
+    assert unclustered["result"]["test"] == "two_proportion_z"
     assert unclustered["verdict"]["threshold"] is None
     assert unclustered["dollar_impact"] is None
 
@@ -211,6 +213,7 @@ def test_upload_options_cluster_columns_and_clustered_hypothesis(csv_api):
         },
     )
     assert clustered["clustered_by"] == "customer_id"
+    assert clustered["result"]["test"] == "two_proportion_t_clustered"
     assert clustered["verdict"]["threshold"] == 5.0
     assert clustered["verdict"]["tost_p"] is not None
     assert clustered["power_at_target"] is not None
