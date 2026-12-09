@@ -31,6 +31,7 @@ from app.routers.registry import UploadRejected
 from app.schemas import ErrorCode, ErrorDetail, ErrorResponse
 from app.services import InsufficientDataError
 from app.services.sql_guard import SqlGuardError
+from app.services.sql_workbench import SqlTimeoutError
 
 __all__ = ["MOCKS_DIR", "app"]
 
@@ -112,6 +113,11 @@ async def insufficient_data(request: Request, exc: InsufficientDataError) -> JSO
 @app.exception_handler(SqlGuardError)
 async def sql_guard_error(request: Request, exc: SqlGuardError) -> JSONResponse:
     return _error(400, exc.code, exc.message, line=exc.line, column=exc.column)
+
+
+@app.exception_handler(SqlTimeoutError)
+async def sql_timeout(request: Request, exc: SqlTimeoutError) -> JSONResponse:
+    return _error(408, "sql_timeout", str(exc))
 
 
 @app.exception_handler(ValueError)

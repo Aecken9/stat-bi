@@ -380,19 +380,19 @@
           "name": "order_id",
           "dtype": "BIGINT",
           "role": "id",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "session_id",
           "dtype": "BIGINT",
           "role": "id",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "customer_id",
           "dtype": "INTEGER",
           "role": "id",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "campaign_id",
@@ -404,49 +404,49 @@
           "name": "product_id",
           "dtype": "INTEGER",
           "role": "id",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "category",
           "dtype": "VARCHAR",
           "role": "categorical",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "order_ts",
           "dtype": "TIMESTAMP",
           "role": "date",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "quantity",
           "dtype": "INTEGER",
           "role": "numeric",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "gross_revenue",
           "dtype": "DECIMAL(12,2)",
           "role": "numeric",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "discount_amount",
           "dtype": "DECIMAL(12,2)",
           "role": "numeric",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "cogs",
           "dtype": "DECIMAL(12,2)",
           "role": "numeric",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "net_margin",
           "dtype": "DECIMAL(12,2)",
           "role": "numeric",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "promo_code",
@@ -458,31 +458,31 @@
           "name": "is_wholesale",
           "dtype": "BOOLEAN",
           "role": "boolean",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "channel",
           "dtype": "VARCHAR",
           "role": "categorical",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "device",
           "dtype": "VARCHAR",
           "role": "categorical",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "region",
           "dtype": "VARCHAR",
           "role": "categorical",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "tier",
           "dtype": "VARCHAR",
           "role": "categorical",
-          "nullable": false
+          "nullable": true
         }
       ]
     },
@@ -495,13 +495,13 @@
           "name": "session_id",
           "dtype": "BIGINT",
           "role": "id",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "session_ts",
           "dtype": "TIMESTAMP",
           "role": "date",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "date",
@@ -525,7 +525,7 @@
           "name": "tier",
           "dtype": "VARCHAR",
           "role": "categorical",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "is_wholesale",
@@ -543,61 +543,61 @@
           "name": "channel",
           "dtype": "VARCHAR",
           "role": "categorical",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "device",
           "dtype": "VARCHAR",
           "role": "categorical",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "region",
           "dtype": "VARCHAR",
           "role": "categorical",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "checkout_latency_ms",
           "dtype": "INTEGER",
           "role": "numeric",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "converted",
           "dtype": "BOOLEAN",
           "role": "boolean",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "order_id",
           "dtype": "BIGINT",
           "role": "id",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "product_id",
           "dtype": "INTEGER",
           "role": "id",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "quantity",
           "dtype": "INTEGER",
           "role": "numeric",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "gross_revenue",
           "dtype": "DECIMAL(12,2)",
           "role": "numeric",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "discount_amount",
           "dtype": "DECIMAL(12,2)",
           "role": "numeric",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "promo_code",
@@ -609,13 +609,13 @@
           "name": "cogs",
           "dtype": "DECIMAL(12,2)",
           "role": "numeric",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "net_margin",
           "dtype": "DECIMAL(12,2)",
           "role": "numeric",
-          "nullable": false
+          "nullable": true
         },
         {
           "name": "quarter",
@@ -633,7 +633,7 @@
           "name": "campaign_name",
           "dtype": "VARCHAR",
           "role": "categorical",
-          "nullable": false
+          "nullable": true
         }
       ]
     },

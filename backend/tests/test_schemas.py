@@ -993,9 +993,6 @@ W6_STUB_ENDPOINTS = (
     "insights-what-changed",
     "insights-root-cause",
     "insights-session-budget",
-    "sql-schema-novacart",
-    "sql-schema-upload_7f3a9c",
-    "sql-query",
 )
 
 
@@ -1007,16 +1004,7 @@ def test_w6_stub_routes_serve_their_fixtures(name):
 
 
 def test_w6_sql_export_stub_and_error_routes():
-    response = client.post(
-        "/api/sql/export",
-        json={"dataset": "novacart", "sql": "SELECT * FROM vw_monthly_kpis"},
-    )
-    assert response.status_code == 200, response.text
-    assert response.headers["content-type"].startswith("text/csv")
-    assert "attachment;" in response.headers["content-disposition"]
-    assert int(response.headers["x-statlens-row-count"]) == load("sql-query")["row_count"]
-    assert response.headers["x-statlens-truncated"] == "false"
-
+    # The live export is tested in test_sql_workbench.py (it needs the seeded database).
     missing = client.get("/api/sql/schema/does_not_exist")
     assert missing.status_code == 404
     assert s.ErrorResponse.model_validate(missing.json()).error.code == "dataset_not_found"
@@ -1475,11 +1463,12 @@ def test_sql_query_and_export_endpoints_enforce_sql_guard():
         assert bad_params.status_code == 400
         assert s.ErrorResponse.model_validate(bad_params.json()).error.code == "bad_filter"
 
-        # N2: literal '?' in string does not require a bound param.
+        # N2: literal '?' in string does not require a bound param (the live 200 is in
+        # test_sql_workbench.py; without a seeded database the route answers 404).
         literal_q = client.post(
             path, json={"dataset": "novacart", "sql": "SELECT '?' AS q", "params": []}
         )
-        assert literal_q.status_code == 200, literal_q.text
+        assert literal_q.status_code in (200, 404), literal_q.text
 
 
 def test_hardened_read_only_connection_blocks_mutation_extensions_and_file_reads(
