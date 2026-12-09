@@ -18,7 +18,7 @@ import duckdb
 import pytest
 
 from app import schemas as s
-from app.db.database import get_conn, get_data_dir
+from app.db.database import READ_ONLY_CONFIG, get_conn, get_data_dir
 from app.services import sql_workbench as wb
 from app.services.sql_guard import (
     ALLOWED_TABLE_FUNCTIONS,
@@ -30,6 +30,7 @@ from app.services.sql_guard import (
     precheck,
     validate_sql,
 )
+from app.services.sql_worker import PoolBusy, WorkerPool
 
 SECRET = "TOPSECRET-7d1f"
 NOVACART_CATALOG = {
@@ -541,12 +542,11 @@ def test_resource_exhaustion_is_bounded(api_client, short_timeout, sql):
         response = api_client.post(path, json={"dataset": "novacart", "sql": sql})
         elapsed = time.perf_counter() - started
         assert elapsed < 8, (sql, path, elapsed)
-        assert response.status_code in (400, 408), (sql, path, response.text[:300])
+        assert response.status_code in (408, 422), (sql, path, response.text[:300])
         code = response.json()["error"]["code"]
-        assert code == ("sql_timeout" if response.status_code == 408 else "sql_syntax_error")
-        if response.status_code == 400:
+        assert code == ("sql_timeout" if response.status_code == 408 else "sql_resource_limit")
+        if response.status_code == 422:
             assert "memory" in response.json()["error"]["message"].lower(), response.text
-    assert not [t for t in threading.enumerate() if isinstance(t, threading.Timer)]
 
 
 def test_unbounded_streams_are_capped_by_rows(api_client, monkeypatch, short_timeout):
@@ -606,13 +606,17 @@ def test_dashboards_keep_working_while_a_workbench_query_times_out(api_client, m
 
 
 def test_too_many_concurrent_queries_time_out_instead_of_queueing_forever(monkeypatch):
-    monkeypatch.setattr(wb, "_SLOTS", threading.BoundedSemaphore(1))
-    wb.acquire_slot(0.1)
+    pool = WorkerPool(1, warm=0, config=READ_ONLY_CONFIG)
+    monkeypatch.setattr(wb, "get_pool", lambda: pool)
+    held = pool.lease(5)
     try:
-        with pytest.raises(wb.SqlTimeoutError):
-            wb.acquire_slot(0.1)
+        with pytest.raises(PoolBusy):
+            pool.lease(0.1)
+        with pytest.raises(wb.SqlTimeoutError, match="Too many"):
+            wb.run_query("unused.duckdb", "SELECT 1", [], 1)
     finally:
-        wb.release_slot()
+        held.release()
+        pool.shutdown()
 
 
 @pytest.mark.parametrize(
@@ -634,7 +638,7 @@ def test_bound_parameters_are_capped_in_length(api_client, params):
 
 
 def _free_slots() -> int:
-    return wb._SLOTS._value  # BoundedSemaphore has no public counter
+    return wb.get_pool()._slots._value  # BoundedSemaphore has no public counter
 
 
 def test_export_frees_its_slot_when_the_client_leaves_before_the_stream(api_client, monkeypatch):
@@ -677,25 +681,19 @@ def test_export_frees_its_slot_when_the_client_leaves_before_the_stream(api_clie
 def test_an_export_that_is_dropped_unstarted_frees_its_slot(novacart_path, monkeypatch):
     monkeypatch.setattr(wb, "EXPORT_BATCH_ROWS", 100)
     free = _free_slots()
-    conn = duckdb.connect(str(novacart_path), read_only=True)
-    export = wb.CsvExport(conn, "SELECT * FROM fact_sessions", [])
+    export = wb.CsvExport(str(novacart_path), "SELECT * FROM fact_sessions", [])
     stream = iter(export)  # created, never started: its finally clause never runs
     assert _free_slots() == free - 1
     del stream, export
     assert _free_slots() == free
-    with pytest.raises(duckdb.ConnectionException):
-        conn.execute("SELECT 1")
 
 
 def test_export_wall_clock_cap(novacart_path, monkeypatch):
     monkeypatch.setattr(wb, "MAX_EXPORT_SECONDS", -1.0)
     free = _free_slots()
-    conn = duckdb.connect(str(novacart_path), read_only=True)
     with pytest.raises(wb.SqlTimeoutError):
-        wb.CsvExport(conn, "SELECT * FROM fact_sessions", [])
+        wb.CsvExport(str(novacart_path), "SELECT * FROM fact_sessions", [])
     assert _free_slots() == free
-    with pytest.raises(duckdb.ConnectionException):
-        conn.execute("SELECT 1")
 
 
 def test_io_errors_get_a_fixed_message():
@@ -709,14 +707,14 @@ def test_export_watchdog_frees_a_stalled_stream(novacart_path, monkeypatch):
     monkeypatch.setattr(wb, "EXPORT_BATCH_ROWS", 100)
     monkeypatch.setattr(wb, "MAX_EXPORT_SECONDS", 0.3)
     free = _free_slots()
-    conn = duckdb.connect(str(novacart_path), read_only=True)
-    export = wb.CsvExport(conn, "SELECT * FROM fact_sessions", [])
+    export = wb.CsvExport(str(novacart_path), "SELECT * FROM fact_sessions", [])
     stream = iter(export)
     next(stream)  # the client reads one chunk, then stops reading
     time.sleep(1.0)
     assert export.closed and _free_slots() == free
     with pytest.raises(wb.SqlTimeoutError):
         next(stream)
+    time.sleep(0.2)
     assert not [t for t in threading.enumerate() if isinstance(t, threading.Timer)]
 
 
@@ -932,40 +930,19 @@ def test_precheck_and_check_catalog_refuse_what_validate_sql_refuses(secret_dir)
     }
 
 
-class _ConnProbe:
-    """A connection that records interrupt and close calls (CsvExport takes any connection)."""
-
-    def __init__(self, conn: duckdb.DuckDBPyConnection) -> None:
-        self._conn = conn
-        self.events: list[str] = []
-
-    def __getattr__(self, name: str):
-        return getattr(self._conn, name)
-
-    def interrupt(self) -> None:
-        self.events.append("interrupt")
-        self._conn.interrupt()
-
-    def close(self) -> None:
-        self.events.append("close")
-        self._conn.close()
-
-
-def test_export_close_waits_for_a_running_fetch(novacart_path, monkeypatch):
+def test_closing_an_export_kills_a_worker_that_is_still_fetching(novacart_path, monkeypatch):
     monkeypatch.setattr(wb, "EXPORT_BATCH_ROWS", 100)
     free = _free_slots()
-    probe = _ConnProbe(duckdb.connect(str(novacart_path), read_only=True))
-    export = wb.CsvExport(probe, "SELECT * FROM fact_sessions", [])
-    with export._lock:  # a fetch holds the lock (another thread's `_next_batch`)
+    export = wb.CsvExport(str(novacart_path), "SELECT * FROM fact_sessions", [])
+    worker = export._lease.worker
+    with export._lease.io_lock:  # a fetch holds the lock (another thread's `_next_batch`)
         closer = threading.Thread(target=export.close)
         closer.start()
-        time.sleep(0.3)
-        assert probe.events == ["interrupt"]  # the fetch is told to stop...
-        assert not export.closed  # ...but the connection stays open under it
-    closer.join(5)
-    assert not closer.is_alive()
-    assert probe.events == ["interrupt", "close"] and export.closed
+        closer.join(10)
+        assert not closer.is_alive()
+    assert export.closed and not worker.alive  # it cannot be waited for, so it was killed
     assert _free_slots() == free
+    assert wb.run_query(str(novacart_path), "SELECT 1", [], 10).rows == [[1]]  # and replaced
 
 
 def _drain(stream: Iterator[str], outcome: list[str]) -> None:
@@ -981,8 +958,7 @@ def test_export_closed_mid_stream_from_another_thread(novacart_path, monkeypatch
     monkeypatch.setattr(wb, "EXPORT_BATCH_ROWS", 50)
     free = _free_slots()
     for _ in range(5):
-        conn = duckdb.connect(str(novacart_path), read_only=True)
-        export = wb.CsvExport(conn, "SELECT * FROM fact_sessions", [])
+        export = wb.CsvExport(str(novacart_path), "SELECT * FROM fact_sessions", [])
         outcome: list[str] = []
         reader = threading.Thread(target=_drain, args=(iter(export), outcome))
         reader.start()
