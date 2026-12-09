@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from app import schemas as s
-from app.services.viz_economics import economics_period_verdict
+from app.services.viz_economics import VERDICT_FLOOR_USD, economics_period_verdict
 
 NOVACART = {"dataset": "novacart"}
 
@@ -259,6 +259,7 @@ def test_economics_verdict_threshold_is_five_percent_of_previous_value(api_clien
     )
     prev = oct_view.overall.net_contribution_per_session
     assert prev is not None
+    assert 0.05 * abs(prev) > VERDICT_FLOOR_USD  # the live window is far above break-even
     assert window.verdict.threshold == pytest.approx(0.05 * abs(prev), rel=1e-9)
     assert window.verdict.tost_p is not None
     assert "threshold" in window.verdict.method and "5%" in window.verdict.method
@@ -325,7 +326,8 @@ def test_economics_verdict_small_cell_and_zero_baseline_guards():
     assert few["state"] == "insufficient_data"
     assert "orders" in few["method"]
 
-    # A previous value of exactly zero gives no scale: no threshold, no equivalence test.
+    # A previous value of exactly zero has no relative scale: the floor is the threshold (W7a;
+    # this used to drop the equivalence test altogether).
     zero = economics_period_verdict(
         prev_sessions=2_000,
         prev_spend=1_000.0,
@@ -336,8 +338,42 @@ def test_economics_verdict_small_cell_and_zero_baseline_guards():
         spend_hidden=False,
         n_boot=199,
     )
-    assert zero["threshold"] is None and zero["tost_p"] is None
-    assert zero["state"] != "no_meaningful_change"
+    assert zero["threshold"] == VERDICT_FLOOR_USD and zero["tost_p"] is not None
+    assert zero["state"] != "no_meaningful_change"  # +$0.50 / session is above the floor
+
+
+def test_economics_verdict_threshold_has_an_absolute_floor_near_break_even():
+    """Previous net contribution $0.04 / session, current $0.08: a +100% change worth four
+    cents. 5% of $0.04 is $0.002, so the old threshold called it a clear change if the interval
+    cleared zero; with the $0.25 floor it is no meaningful change."""
+    verdict = economics_period_verdict(
+        prev_sessions=20_000,
+        prev_spend=19_200.0,
+        prev_margins=_orders(2_000, 10.0),
+        curr_sessions=20_000,
+        curr_spend=18_400.0,
+        curr_margins=_orders(2_000, 10.0),
+        spend_hidden=False,
+        n_boot=999,
+    )
+    assert verdict["estimate"] == pytest.approx(0.04)
+    assert verdict["relative_pct"] == pytest.approx(100.0)
+    assert verdict["threshold"] == VERDICT_FLOOR_USD == 0.25
+    assert verdict["state"] == "no_meaningful_change"
+    assert "per session floor" in verdict["method"]
+    # Where 5% of the previous value is above the floor, the percentage still rules.
+    above = economics_period_verdict(
+        prev_sessions=20_000,
+        prev_spend=0.0,
+        prev_margins=_orders(10_000, 20.0),  # $10.00 / session
+        curr_sessions=20_000,
+        curr_spend=0.0,
+        curr_margins=_orders(10_000, 20.0),
+        spend_hidden=False,
+        n_boot=199,
+    )
+    assert above["threshold"] == pytest.approx(0.5)
+    assert "per session floor" not in above["method"]
 
 
 def test_row_ci_is_identical_in_filtered_and_full_views(api_client):
