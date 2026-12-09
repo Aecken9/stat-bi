@@ -29,6 +29,11 @@ export type Segment = NonNullable<DistributionRequest['segment']>;
 export type TailSensitivityPoint = components['schemas']['TailSensitivityPoint'];
 export type LorenzPoint = components['schemas']['LorenzPoint'];
 export type QqPoint = components['schemas']['QqPoint'];
+export type EventImpactRequest = components['schemas']['EventImpactRequest'];
+export type EventImpactResponse = components['schemas']['EventImpactResponse'];
+export type EventImpactOptions = components['schemas']['EventImpactOptions'];
+export type EventStudyPoint = components['schemas']['EventStudyPoint'];
+export type ParallelTrendPoint = components['schemas']['ParallelTrendPoint'];
 
 export interface ModuleErrorState {
   code: string;

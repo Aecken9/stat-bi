@@ -993,7 +993,6 @@ W6_STUB_ENDPOINTS = (
     "insights-what-changed",
     "insights-root-cause",
     "insights-session-budget",
-    "statlab-event-impact",
     "sql-schema-novacart",
     "sql-schema-upload_7f3a9c",
     "sql-query",

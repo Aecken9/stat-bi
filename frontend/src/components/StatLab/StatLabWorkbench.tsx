@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 
 import type { ConceptId } from '../../explain/concepts';
 import { ConceptButton } from '../explain';
 import { DistributionModule } from './DistributionModule';
+import { EventImpactModule } from './EventImpactModule';
 import { HypothesisModule } from './HypothesisModule';
 import { ModuleErrorBanner } from './ModuleErrorBanner';
 import { RegressionModule } from './RegressionModule';
@@ -64,6 +65,12 @@ const MODULE_TABS: readonly {
     label: 'Distribution',
     shortDescription: 'Histogram + KDE, Q-Q diagnostics & live trim sensitivity',
     conceptId: 'mean_vs_median',
+  },
+  {
+    id: 'event_impact',
+    label: 'Event Impact',
+    shortDescription: 'Difference-in-differences, event study & revenue at stake',
+    conceptId: 'before_after_vs_ab',
   },
 ];
 
@@ -200,7 +207,7 @@ export function StatLabWorkbench({
         <div
           role="tablist"
           aria-label="Stat Lab modules"
-          className="grid grid-cols-2 gap-1.5 bg-surface-subtle p-2 lg:grid-cols-4"
+          className="grid grid-cols-2 gap-1.5 bg-surface-subtle p-2 lg:grid-cols-5"
         >
           {MODULE_TABS.map((tab, idx) => {
             const isActive = activeModule === tab.id;
@@ -287,7 +294,7 @@ export function StatLabWorkbench({
           </div>
         ))}
 
-      {/* All 4 module panels stay mounted (hidden when inactive) so switching
+      {/* All 5 module panels stay mounted (hidden when inactive) so switching
           tabs preserves form edits and results without re-applying presets. The
           dataset key gives every dataset fresh forms. */}
       {options &&
@@ -332,6 +339,14 @@ export function StatLabWorkbench({
                 filters={filters}
                 options={options}
                 preset={preset?.module === 'distribution' ? preset : null}
+                onInspectSql={onInspectSql}
+              />
+            )}
+            {tab.id === 'event_impact' && (
+              <EventImpactModule
+                filters={filters}
+                options={options}
+                preset={preset?.module === 'event_impact' ? preset : null}
                 onInspectSql={onInspectSql}
               />
             )}

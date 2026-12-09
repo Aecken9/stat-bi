@@ -5,46 +5,46 @@
   "treated": "mobile",
   "control": "desktop",
   "freq": "W",
-  "att": 171.63,
-  "se": 3.03,
-  "ci_low": 165.17,
-  "ci_high": 178.09,
-  "p_value": 6.5636e-19,
+  "att": 171.6323914128323,
+  "se": 3.0306736571248987,
+  "ci_low": 165.17266342361344,
+  "ci_high": 178.09211940205117,
+  "p_value": 6.563568450230654e-19,
   "unit": "ms",
   "cluster_unit": "week",
   "n_clusters": 16,
   "df": 15,
   "verdict": {
     "state": "clear_change",
-    "estimate": 171.63,
-    "ci_low": 165.17,
-    "ci_high": 178.09,
+    "estimate": 171.6323914128323,
+    "ci_low": 165.17266342361344,
+    "ci_high": 178.09211940205117,
     "ci_level": 0.95,
-    "relative_pct": 20.97,
+    "relative_pct": 20.97118997024439,
     "unit": "ms",
     "threshold": 25.0,
-    "p_value": 6.5636e-19,
+    "p_value": 6.563568450230654e-19,
     "tost_p": 1.0,
     "method": "Weekly treated-minus-control gap DiD across 16 relative-week bins (df = 15); lead/lag SE from pooled gap residual SD",
     "basis": "mean"
   },
   "pre_trend": {
-    "joint_p_value": 0.9905,
+    "joint_p_value": 0.9905375712420851,
     "passed": true,
     "lead_periods": 7,
-    "max_abs_lead": 9.17,
-    "slope": 0.012,
-    "slope_se": 0.935,
+    "max_abs_lead": 9.169719083548443,
+    "slope": 0.01156107440144792,
+    "slope_se": 0.9352082200893498,
     "test": "slope_t",
-    "note": "Pre-event weekly gap slope is +0.01 ms/week (SE 0.94, t-test df = 6, p = 0.991): no detectable pre-trend."
+    "note": "Pre-event weekly gap slope is +0.01 ms per week (SE 0.94 ms, t-test df = 6, p = 0.99): no detectable pre-trend."
   },
   "group_means": {
-    "treated_pre": 818.42,
-    "treated_post": 988.85,
-    "control_pre": 479.55,
-    "control_post": 478.35,
-    "treated_diff": 170.43,
-    "control_diff": -1.2,
+    "treated_pre": 818.4198972798308,
+    "treated_post": 988.8547307544836,
+    "control_pre": 479.54543494754154,
+    "control_post": 478.347877009362,
+    "treated_diff": 170.4348334746528,
+    "control_diff": -1.197557938179557,
     "n_treated_pre": 4856,
     "n_treated_post": 4824,
     "n_control_pre": 3501,
@@ -54,64 +54,64 @@
     {
       "rel_period": -8,
       "period_start": "2026-06-17",
-      "estimate": 6.66,
-      "ci_low": -11.72,
-      "ci_high": 25.05,
-      "p_value": 0.4499,
+      "estimate": 6.662677564817386,
+      "ci_low": -11.722518810522686,
+      "ci_high": 25.04787394015746,
+      "p_value": 0.4499421179441294,
       "is_reference": false
     },
     {
       "rel_period": -7,
       "period_start": "2026-06-24",
-      "estimate": -4.59,
-      "ci_low": -22.97,
-      "ci_high": 13.8,
-      "p_value": 0.6009,
+      "estimate": -4.588387228163128,
+      "ci_low": -22.9735836035032,
+      "ci_high": 13.796809147176944,
+      "p_value": 0.600860490198945,
       "is_reference": false
     },
     {
       "rel_period": -6,
       "period_start": "2026-07-01",
-      "estimate": -1.98,
-      "ci_low": -20.37,
-      "ci_high": 16.4,
-      "p_value": 0.8203,
+      "estimate": -1.9837619710065155,
+      "ci_low": -20.368958346346588,
+      "ci_high": 16.401434404333557,
+      "p_value": 0.8203348331937498,
       "is_reference": false
     },
     {
       "rel_period": -5,
       "period_start": "2026-07-08",
-      "estimate": 2.33,
-      "ci_low": -16.06,
-      "ci_high": 20.71,
-      "p_value": 0.79,
+      "estimate": 2.327441540236066,
+      "ci_low": -16.057754835104006,
+      "ci_high": 20.71263791557614,
+      "p_value": 0.7899572731731606,
       "is_reference": false
     },
     {
       "rel_period": -4,
       "period_start": "2026-07-15",
-      "estimate": -1.76,
-      "ci_low": -20.14,
-      "ci_high": 16.63,
-      "p_value": 0.8403,
+      "estimate": -1.7595642539736218,
+      "ci_low": -20.144760629313694,
+      "ci_high": 16.62563212136645,
+      "p_value": 0.84031747480599,
       "is_reference": false
     },
     {
       "rel_period": -3,
       "period_start": "2026-07-22",
-      "estimate": -7.68,
-      "ci_low": -26.07,
-      "ci_high": 10.7,
-      "p_value": 0.3853,
+      "estimate": -7.6816461579747966,
+      "ci_low": -26.06684253331487,
+      "ci_high": 10.703550217365276,
+      "p_value": 0.385334101018583,
       "is_reference": false
     },
     {
       "rel_period": -2,
       "period_start": "2026-07-29",
-      "estimate": 9.17,
-      "ci_low": -9.22,
-      "ci_high": 27.55,
-      "p_value": 0.3028,
+      "estimate": 9.169719083548443,
+      "ci_low": -9.215477291791629,
+      "ci_high": 27.554915458888516,
+      "p_value": 0.3028405683984994,
       "is_reference": false
     },
     {
@@ -126,73 +126,73 @@
     {
       "rel_period": 0,
       "period_start": "2026-08-12",
-      "estimate": 164.03,
-      "ci_low": 145.64,
-      "ci_high": 182.41,
-      "p_value": 1.9566e-11,
+      "estimate": 164.02509122506285,
+      "ci_low": 145.6398948497228,
+      "ci_high": 182.4102876004029,
+      "p_value": 1.9565908682418357e-11,
       "is_reference": false
     },
     {
       "rel_period": 1,
       "period_start": "2026-08-19",
-      "estimate": 185.31,
-      "ci_low": 166.92,
-      "ci_high": 203.69,
-      "p_value": 3.7377e-12,
+      "estimate": 185.30631933218342,
+      "ci_low": 166.92112295684336,
+      "ci_high": 203.69151570752348,
+      "p_value": 3.7376737447366945e-12,
       "is_reference": false
     },
     {
       "rel_period": 2,
       "period_start": "2026-08-26",
-      "estimate": 164.86,
-      "ci_low": 146.48,
-      "ci_high": 183.25,
-      "p_value": 1.8264e-11,
+      "estimate": 164.86249907299623,
+      "ci_low": 146.47730269765617,
+      "ci_high": 183.2476954483363,
+      "p_value": 1.826424888755916e-11,
       "is_reference": false
     },
     {
       "rel_period": 3,
       "period_start": "2026-09-02",
-      "estimate": 171.44,
-      "ci_low": 153.06,
-      "ci_high": 189.83,
-      "p_value": 1.0753e-11,
+      "estimate": 171.44130706737747,
+      "ci_low": 153.0561106920374,
+      "ci_high": 189.82650344271752,
+      "p_value": 1.0752962225325193e-11,
       "is_reference": false
     },
     {
       "rel_period": 4,
       "period_start": "2026-09-09",
-      "estimate": 173.24,
-      "ci_low": 154.86,
-      "ci_high": 191.63,
-      "p_value": 9.3306e-12,
+      "estimate": 173.24448628199832,
+      "ci_low": 154.85928990665826,
+      "ci_high": 191.62968265733838,
+      "p_value": 9.330604588911284e-12,
       "is_reference": false
     },
     {
       "rel_period": 5,
       "period_start": "2026-09-16",
-      "estimate": 172.24,
-      "ci_low": 153.85,
-      "ci_high": 190.63,
-      "p_value": 1.0096e-11,
+      "estimate": 172.2400651991275,
+      "ci_low": 153.85486882378746,
+      "ci_high": 190.62526157446757,
+      "p_value": 1.0096209029267864e-11,
       "is_reference": false
     },
     {
       "rel_period": 6,
       "period_start": "2026-09-23",
-      "estimate": 172.55,
-      "ci_low": 154.16,
-      "ci_high": 190.93,
-      "p_value": 9.8562e-12,
+      "estimate": 172.54593686383055,
+      "ci_low": 154.1607404884905,
+      "ci_high": 190.9311332391706,
+      "p_value": 9.856188412955696e-12,
       "is_reference": false
     },
     {
       "rel_period": 7,
       "period_start": "2026-09-30",
-      "estimate": 171.54,
-      "ci_low": 153.15,
-      "ci_high": 189.93,
-      "p_value": 1.0669e-11,
+      "estimate": 171.53990483756627,
+      "ci_low": 153.1547084622262,
+      "ci_high": 189.92510121290633,
+      "p_value": 1.066947793937239e-11,
       "is_reference": false
     }
   ],
@@ -200,128 +200,128 @@
     {
       "rel_period": -8,
       "period_start": "2026-06-17",
-      "treated_value": 825.32,
-      "control_value": 480.05,
+      "treated_value": 825.3236245954693,
+      "control_value": 480.05479452054794,
       "treated_n": 618,
       "control_n": 438
     },
     {
       "rel_period": -7,
       "period_start": "2026-06-24",
-      "treated_value": 812.55,
-      "control_value": 478.53,
+      "treated_value": 812.5497287522604,
+      "control_value": 478.5319634703196,
       "treated_n": 553,
       "control_n": 438
     },
     {
       "rel_period": -6,
       "period_start": "2026-07-01",
-      "treated_value": 815.59,
-      "control_value": 478.97,
+      "treated_value": 815.593893129771,
+      "control_value": 478.9715025906736,
       "treated_n": 655,
       "control_n": 386
     },
     {
       "rel_period": -5,
       "period_start": "2026-07-08",
-      "treated_value": 819.99,
-      "control_value": 479.06,
+      "treated_value": 819.9919093851132,
+      "control_value": 479.0583153347732,
       "treated_n": 618,
       "control_n": 463
     },
     {
       "rel_period": -4,
       "period_start": "2026-07-15",
-      "treated_value": 818.45,
-      "control_value": 481.6,
+      "treated_value": 818.4461028192371,
+      "control_value": 481.5995145631068,
       "treated_n": 603,
       "control_n": 412
     },
     {
       "rel_period": -3,
       "period_start": "2026-07-22",
-      "treated_value": 811.73,
-      "control_value": 480.81,
+      "treated_value": 811.7303754266212,
+      "control_value": 480.8058690744921,
       "treated_n": 586,
       "control_n": 443
     },
     {
       "rel_period": -2,
       "period_start": "2026-07-29",
-      "treated_value": 821.65,
-      "control_value": 473.87,
+      "treated_value": 821.6450511945393,
+      "control_value": 473.8691796008869,
       "treated_n": 586,
       "control_n": 451
     },
     {
       "rel_period": -1,
       "period_start": "2026-08-05",
-      "treated_value": 822.08,
-      "control_value": 483.47,
+      "treated_value": 822.0784929356358,
+      "control_value": 483.4723404255319,
       "treated_n": 637,
       "control_n": 470
     },
     {
       "rel_period": 0,
       "period_start": "2026-08-12",
-      "treated_value": 980.38,
-      "control_value": 477.75,
+      "treated_value": 980.3796445880453,
+      "control_value": 477.7484008528785,
       "treated_n": 619,
       "control_n": 469
     },
     {
       "rel_period": 1,
       "period_start": "2026-08-19",
-      "treated_value": 999.02,
-      "control_value": 475.11,
+      "treated_value": 999.0207667731629,
+      "control_value": 475.10829493087556,
       "treated_n": 626,
       "control_n": 434
     },
     {
       "rel_period": 2,
       "period_start": "2026-08-26",
-      "treated_value": 985.3,
-      "control_value": 481.83,
+      "treated_value": 985.3026941362916,
+      "control_value": 481.83404255319147,
       "treated_n": 631,
       "control_n": 470
     },
     {
       "rel_period": 3,
       "period_start": "2026-09-02",
-      "treated_value": 991.52,
-      "control_value": 481.47,
+      "treated_value": 991.5168918918919,
+      "control_value": 481.4694323144105,
       "treated_n": 592,
       "control_n": 458
     },
     {
       "rel_period": 4,
       "period_start": "2026-09-09",
-      "treated_value": 984.0,
-      "control_value": 472.15,
+      "treated_value": 983.9982578397213,
+      "control_value": 472.14761904761906,
       "treated_n": 574,
       "control_n": 420
     },
     {
       "rel_period": 5,
       "period_start": "2026-09-16",
-      "treated_value": 993.79,
-      "control_value": 482.95,
+      "treated_value": 993.7937062937064,
+      "control_value": 482.9474885844749,
       "treated_n": 572,
       "control_n": 438
     },
     {
       "rel_period": 6,
       "period_start": "2026-09-23",
-      "treated_value": 991.18,
-      "control_value": 480.03,
+      "treated_value": 991.1825153374233,
+      "control_value": 480.0304259634888,
       "treated_n": 652,
       "control_n": 493
     },
     {
       "rel_period": 7,
       "period_start": "2026-09-30",
-      "treated_value": 985.64,
-      "control_value": 475.5,
+      "treated_value": 985.6433691756272,
+      "control_value": 475.497311827957,
       "treated_n": 558,
       "control_n": 372
     }
@@ -329,28 +329,29 @@
   "dollar_impact": null,
   "interpretation": {
     "executive": {
-      "headline": "Mobile checkout latency jumped +171.6 ms relative to desktop after Aug 12, 2026",
-      "takeaway": "Using desktop as the concurrent control across 16 relative-week bins, mobile checkout latency rose by +171.63 ms (+21.0%, 95% CI [+165.17, +178.09] ms, p < 0.001; full-year intervention step +168.85 ms). Pre-event trends were parallel (slope +0.01 ms/week, p = 0.991).",
-      "action": "Audit the Aug 12 mobile checkout release and run the same event window on conversion rate to check revenue at stake."
+      "headline": "Mobile checkout latency rose by 172 ms relative to desktop after Aug 12",
+      "takeaway": "Comparing mobile with desktop (device) before and after Aug 12, mobile checkout latency moved +172 ms (+21.0%, 95% CI [+165 ms, +178 ms], p < 0.001) more than desktop. Pre-event trends were parallel (p = 0.99).",
+      "action": "Investigate what changed for mobile on Aug 12; the timing lines up with a shift that desktop did not share."
     },
     "details": {
       "test": "Weekly treated-minus-control gap DiD (relative-week clusters)",
       "statistics": {
-        "att_ms": 171.63,
-        "se_ms": 3.03,
-        "t_stat": 56.632,
-        "p_value": 6.5636e-19,
-        "pre_trend_slope_ms_per_wk": 0.012,
-        "pre_trend_p": 0.9905,
-        "gap_resid_sd_ms": 6.061,
-        "gap_lag1_autocorr": -0.57,
+        "att_ms": 171.6323914128323,
+        "se_ms": 3.0306736571248987,
+        "t": 56.63176271365831,
+        "p_value": 6.563568450230654e-19,
+        "df": 15.0,
+        "pre_trend_slope_ms_per_wk": 0.01156107440144792,
+        "pre_trend_p": 0.9905375712420851,
+        "gap_resid_sd_ms": 6.061347314249797,
+        "gap_lag1_autocorr": -0.5702554826700892,
         "n_clusters": 16.0
       },
       "assumptions": [
         {
           "name": "Parallel pre-trends",
           "passed": true,
-          "note": "Linear slope across 8 pre-event relative weeks is +0.01 ms/wk (p = 0.991)."
+          "note": "Linear slope across 8 pre-event relative weeks is +0.01 ms per week (p = 0.99)."
         },
         {
           "name": "Enough clusters for relative-week inference",
@@ -359,28 +360,34 @@
         },
         {
           "name": "No serial correlation across relative weeks",
-          "passed": false,
-          "note": "Lag-1 autocorrelation of weekly gap residuals is -0.57 (exceeds ±0.40; negative lag-1 correlation is conservative for the weekly gap SE)."
+          "passed": true,
+          "note": "Lag-1 autocorrelation of weekly gap residuals is -0.57 (below -0.40: negative week-to-week correlation makes the weekly gap SE conservative, so the interval errs on the wide side)."
         },
         {
           "name": "No concurrent control shock",
           "passed": true,
-          "note": "Desktop latency moved -1.20 ms across the same boundary."
+          "note": "Desktop checkout latency moved -1.20 ms across the same boundary (p = 0.49)."
         }
       ],
-      "notes": "Quasi-experimental design: estimates the differential shift in mobile relative to desktop using weekly treated-minus-control gaps, assuming no unobserved mobile-only shock on Aug 12 and weak week-to-week residual serial correlation."
+      "notes": "Quasi-experimental design: estimates the differential shift in mobile relative to desktop using weekly treated-minus-control gaps (equal weight per relative week), assuming no unobserved shock specific to the treated arm at the event and weak week-to-week residual serial correlation. Lead/lag intervals use the pooled residual SD of the gaps (t with 14 df)."
     },
     "evidence_level": "quasi_experimental"
   },
   "sql": [
     {
-      "label": "Mobile vs desktop latency around Aug 12 (device filter dropped for control arm)",
-      "sql": "SELECT date, device, sessions, avg_checkout_latency_ms FROM vw_mobile_latency_daily WHERE device IN (?, ?) AND date BETWEEN ? AND ? ORDER BY date, device",
+      "label": "Filter options",
+      "sql": "SELECT\n    COALESCE(list(DISTINCT channel ORDER BY channel), []) AS channels,\n    COALESCE(list(DISTINCT region ORDER BY region), []) AS regions,\n    COALESCE(list(DISTINCT device ORDER BY device), []) AS devices,\n    COALESCE(list(DISTINCT tier ORDER BY tier) FILTER (WHERE tier IS NOT NULL), []) AS tiers,\n    MIN(date) AS date_min,\n    MAX(date) AS date_max\nFROM vw_sessions",
+      "params": []
+    },
+    {
+      "label": "mobile vs desktop checkout_latency_ms by day around 2026-08-12",
+      "sql": "SELECT\n    date,\n    CASE WHEN device = ? THEN 'treated' ELSE 'control' END AS arm,\n    COUNT(checkout_latency_ms) AS n,\n    COALESCE(SUM(CAST(checkout_latency_ms AS DOUBLE)), 0) AS total\nFROM vw_sessions\nWHERE date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE) AND device IN (?, ?)\nGROUP BY 1, 2\nORDER BY 1, 2",
       "params": [
         "mobile",
-        "desktop",
         "2026-06-17",
-        "2026-10-06"
+        "2026-10-06",
+        "mobile",
+        "desktop"
       ]
     }
   ]
