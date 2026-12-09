@@ -74,7 +74,7 @@ def _terms(fit: ModelComparison) -> tuple[object, object]:
 
 def check_driver(ctx: Context) -> list[CheckResult]:
     """Does the adjusted coefficient recover a known effect that a naive comparison misses?"""
-    method = "Adjusted association (OLS, robust SEs)"
+    method = "Adjusted association (OLS; robust SEs if heteroskedastic)"
     n_reps = ctx.reps()
     out: list[CheckResult] = []
     beta = -2.0

@@ -17,7 +17,7 @@ const COPY: Record<RowStatus, { label: string; glyph: string; hover: string }> =
     label: 'Problem shown',
     glyph: '◆',
     hover:
-      'A deliberately naive variant. It misses its target here, as expected, which shows what the safeguard buys.',
+      'A contrast: a naive shortcut, or a method used where its assumption is broken. It misses its target here, as expected.',
   },
   'contrast-missed': {
     label: 'Problem not shown',

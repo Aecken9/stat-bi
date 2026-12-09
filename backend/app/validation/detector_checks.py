@@ -224,7 +224,7 @@ def _changepoint_rows(
     out: list[CheckResult] = []
     nulls = (
         ("flat", "No break: flat level, weekly pattern, independent noise", {}),
-        ("trend", "No break: steady upward drift of 2 SD over the 180 days", {"trend_sd": 2.0}),
+        ("trend", "No break: steady upward drift of 2 SD in total", {"trend_sd": 2.0}),
         ("ar1", "No break: autocorrelated noise (AR(1), phi = 0.5)", {"phi": 0.5}),
     )
     for key, scenario, kwargs in nulls:

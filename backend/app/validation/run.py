@@ -2,7 +2,7 @@
 
     python -m app.validation.run --fast                 # CI: a few hundred replicates, < ~3 min
     python -m app.validation.run --full                 # >= 2,000 replicates; writes results.json
-    python -m app.validation.run --fast --only prop-null welch   # ids starting with a prefix
+    python -m app.validation.run --fast --only welch simpson     # check functions by name prefix
 
 `--full` writes `docs/validation/results.json` and copies it to
 `frontend/src/methods/validation-results.json` (the Methods page reads that copy).

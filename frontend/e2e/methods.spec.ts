@@ -67,6 +67,14 @@ test('Methods page shows every module with its simulation results', async ({ pag
     await expect(view.locator(`[data-check-id="${check.id}"] [data-status="fail"]`)).toBeVisible();
   }
 
+  // In-page links move within the page; they must not leave it.
+  await view.locator(`a[href="#methods-${slug(modules[modules.length - 1])}"]`).click();
+  await expect(page.getByTestId(`methods-module-${slug(modules[modules.length - 1])}`)).toBeInViewport();
+  if (failing.length > 0) {
+    await view.locator(`a[href="#check-${failing[0].id}"]`).click();
+    await expect(view.locator(`[data-check-id="${failing[0].id}"]`)).toBeInViewport();
+  }
+
   // Power curves render as Plotly charts, one per named curve.
   const curves = new Set(results.checks.filter((c) => c.curve).map((c) => c.curve));
   await expect(page.getByTestId('power-curves').locator('.js-plotly-plot')).toHaveCount(

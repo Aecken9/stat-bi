@@ -28,13 +28,13 @@ export const MODULE_INTRO: Record<string, string> = {
   'Changepoint detector':
     'The two level-shift finders (the Time Series studio and the Explore scan). We plant a step, and also give them drifting and autocorrelated data with no step at all.',
   'Explore scan (BH-FDR)':
-    'The scan that tests many segments at once. Among the segments it reports, how many are really nothing?',
+    'Testing many segments at once: among the segments reported, how many are really nothing? This runs the uploaded-data scan and the false-discovery correction every scan shares.',
   'Driver (regression)':
     'The adjusted association. A confounder pushes treatment and outcome together; we check that adjusting recovers the truth and a naive comparison does not.',
   'Event Impact (difference-in-differences)':
     'The before/after comparison against a control group, including what happens when the two groups were already drifting apart.',
   'Expected-range band':
-    'The grey band on monthly trends: is next month inside it as often as it claims?',
+    'The expected-range band on monthly trends: is next month inside it as often as it claims?',
   'Forecast interval':
     'The 80% and 95% ranges around the forecast: does the real future land inside them as often as stated?',
 };

@@ -30,7 +30,7 @@ the file is the code that produced it.
 | Hypothesis studio | `run_hypothesis_test`: two-proportion (Newcombe), clustered proportion and mean, Welch with BCa on normal, lognormal and Pareto data, median difference, Mann-Whitney / Brunner-Munzel, three-state verdict with a threshold; false-positive rate, coverage, power curves |
 | Simpson detector | `blindspots.simpson` on a six-channel funnel: planted paradox vs three non-paradoxes |
 | Changepoint detector | `stl_decompose` + `cusum_changepoints` as `blindspots.latency_shifts` runs them (STL + block-bootstrap CUSUM, seeded per replicate) and `insights_explore.analytic_level_shift` on flat, trending and autocorrelated series, and on planted steps |
-| Explore scan (BH-FDR) | `segment_vs_rest_candidates` + `finalize_explore_response` (rate and numeric metrics), global-null family-wise rate, and `bh_fdr` on independent and equicorrelated tests |
+| Explore scan (BH-FDR) | `segment_vs_rest_candidates` (the uploaded-CSV scan; the NovaCart scan builds its own candidates, so only the shared pass is covered for it) + `finalize_explore_response` (rate and numeric metrics), global-null family-wise rate, and `bh_fdr` on independent and equicorrelated tests |
 | Driver (regression) | `modeling.naive_vs_adjusted` under confounding, heteroskedastic noise and customer clustering |
 | Event Impact | `did.weekly_cells` + `did.estimate_did`: no effect, autocorrelated weeks, few weeks, planted effect, non-parallel trends, the pre-trend check |
 | Expected-range band | `viz_trend.compute_expected_range` coverage (rate, calendar-normalized flow, trending contrast) |
@@ -83,10 +83,11 @@ Each entry of `checks`:
 - `tests/test_validation_core.py`: seeding, MC error, bands and the output schema.
 - `tests/test_validation_simulators.py`: each simulator really plants the truth it claims (a Simpson paradox,
   the confounding bias, ICC and anonymous share, step size, gap noise, lognormal / Lomax moments).
-- `tests/test_validation_fast.py`: runs the fast suite and fails if any check leaves its band. A guarantee that
-  misses its band in the committed full run is listed there as `xfail(strict=True)` with the numbers as the
-  reason, so it is routed to the owner of the method and flips to a hard failure the day it is fixed (remove it
-  by re-running `--full`).
+- `tests/test_validation_fast.py`: runs the fast suite and fails if any check leaves its band, if the committed
+  results no longer describe the checks in the code, or if the page's copy differs from `results.json`. The
+  guarantees that miss their band in the committed full run are listed there by hand and marked
+  `xfail(strict=True)`, with the numbers as the reason. Adding or removing one is a deliberate edit. The fast
+  run is too small to be sure of noticing a fix: after changing a method, re-run `--full`.
 
 ## Known limits of the simulations
 
@@ -95,9 +96,12 @@ Each entry of `checks`:
 - `--fast` is a regression guard: with 80-250 replicates it can only catch a method that is clearly off.
   The verdict is the full run.
 - Where no effect is planted, a false-positive row and a coverage row can be the same event counted twice
-  (a 95% interval excludes zero exactly when p < 0.05), so they pass or fail together. Count findings by
-  scenario, not by row.
+  (a 95% interval excludes zero exactly when p < 0.05). The two bands differ in width, so one can pass while
+  the other fails. Count findings by scenario, not by row.
 - The lognormal Welch null scenario runs at least 1,000 replicates even in `--fast`, because its excess
   false-positive rate is too small to show in fewer.
 - Bootstrap-based methods are run with 1,000 bootstrap draws in the full run and 300 in the fast run (the app
   uses 5,000), to keep a run affordable.
+- The Explore level-shift scan is run with 399 simulations (the app uses 999).
+- The STL + CUSUM detector is run stage by stage, as `latency_shifts` runs it, so that each replicate can be
+  seeded.

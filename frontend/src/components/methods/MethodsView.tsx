@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, type MouseEvent } from 'react';
 import { validationResults, type ValidationCheck, type ValidationResults } from '../../methods/results';
 import { semanticColors } from '../../theme';
 import { Term } from '../explain';
@@ -61,6 +61,19 @@ function Fact({ label, value }: { label: string; value: string }) {
   );
 }
 
+/**
+ * Jump to a part of this page. A plain fragment link would add a history entry and fire
+ * `popstate`, which the app reads as leaving the page.
+ */
+function jumpTo(event: MouseEvent<HTMLAnchorElement>) {
+  event.preventDefault();
+  const target = document.getElementById(event.currentTarget.hash.slice(1));
+  if (!target) return;
+  target.setAttribute('tabindex', '-1');
+  target.scrollIntoView();
+  target.focus({ preventScroll: true });
+}
+
 /** The Methods validation page: how often each method is wrong, measured by simulation. */
 export function MethodsView({ results = validationResults }: MethodsViewProps) {
   const groups = useMemo(() => groupByModule(results.checks), [results.checks]);
@@ -76,11 +89,13 @@ export function MethodsView({ results = validationResults }: MethodsViewProps) {
         <p className="mt-2 max-w-[78ch] text-[13px] leading-relaxed text-ink-secondary">
           How often is each method wrong? To find out, we simulate datasets where we know the
           answer: no real difference, a difference of a known size, a planted paradox, a planted
-          break. We run the same functions the app uses on each one, and count the misses. Repeat
-          that thousands of times and the share of misses is the method&rsquo;s{' '}
-          <Term id="alpha">false-positive rate</Term>, the share of{' '}
-          <Term id="confidence_interval">confidence intervals</Term> that contain the truth, or its{' '}
-          <Term id="power">power</Term>. Every simulation uses a fixed seed, so you can reproduce
+          break. We run the app&rsquo;s own statistical functions on each one, thousands of times, and
+          count how often a method raises a false alarm (its{' '}
+          <Term id="alpha">false-positive rate</Term>), how often its{' '}
+          <Term id="confidence_interval">confidence intervals</Term> contain the truth, and how
+          often it finds a real effect (its <Term id="power">power</Term>). To keep the run
+          affordable, resampling methods use fewer draws here than in the app.{' '}
+          Every simulation uses a fixed seed, so you can reproduce
           any number on this page.
         </p>
         <dl className="mt-4 grid grid-cols-2 gap-x-6 gap-y-3 border-t border-border pt-4 sm:grid-cols-3 lg:grid-cols-6">
@@ -89,7 +104,7 @@ export function MethodsView({ results = validationResults }: MethodsViewProps) {
           <Fact label="Code version" value={results.git_sha.slice(0, 10)} />
           <Fact
             label="Runs per check"
-            value={`${(reps.cheap ?? 0).toLocaleString('en-US')} (${(reps.slow ?? 0).toLocaleString('en-US')} for slow ones)`}
+            value={`${(reps.cheap ?? 0).toLocaleString('en-US')} (${(reps.medium ?? 0).toLocaleString('en-US')} or ${(reps.slow ?? 0).toLocaleString('en-US')} for slower ones)`}
           />
           <Fact label="Random seed" value={String(results.base_seed)} />
           <Fact label="Took" value={formatRuntime(results.runtime_seconds)} />
@@ -121,8 +136,8 @@ export function MethodsView({ results = validationResults }: MethodsViewProps) {
             {summary.guarantees_passed} of {summary.guarantees} checks within target
           </span>
           <span>
-            plus {summary.contrasts} deliberately naive contrasts that show what each safeguard
-            buys ({summary.contrasts_passed} showed the problem).
+            plus {summary.contrasts} contrast cases that are expected to miss, to show why the
+            safeguards matter ({summary.contrasts_passed} showed the problem).
           </span>
         </div>
         <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -130,6 +145,7 @@ export function MethodsView({ results = validationResults }: MethodsViewProps) {
             <li key={group.name}>
               <a
                 href={`#methods-${slug(group.name)}`}
+                onClick={jumpTo}
                 className="block rounded-md border border-border bg-surface px-3 py-2 text-[13px] hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
                 <span className="block font-medium text-ink">{group.name}</span>
@@ -166,6 +182,7 @@ export function MethodsView({ results = validationResults }: MethodsViewProps) {
                 <li key={c.id}>
                   <a
                     href={`#check-${c.id}`}
+                    onClick={jumpTo}
                     className="underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                   >
                     {c.module}: {METRIC_LABELS[c.metric].toLowerCase()} {pct(c.estimate)}
@@ -191,14 +208,16 @@ export function MethodsView({ results = validationResults }: MethodsViewProps) {
           ))}
         </dl>
         <p className="max-w-[78ch] text-[13px] leading-relaxed text-ink-secondary">
-          Each estimate is a share of simulated runs, so it carries its own simulation error (the
-          &ldquo;±&rdquo; value, the binomial standard error). A row passes when the estimate sits
-          inside the target band after allowing {results.tolerance_z} standard errors of that
-          noise. The little strip shows the estimate (dot) against the shaded target, with a whisker of that
-          allowance: a row is within target when its whisker reaches the shading. The axis range
-          is printed at each end and differs between rows.
-          Rows marked <em>contrast</em> run a deliberately naive version, for example one that
-          ignores repeat customers, and are expected to miss.
+          Each estimate carries simulation error, the &ldquo;±&rdquo; value: most are a share of
+          simulated runs (binomial standard error), while false-discovery, expected-range and
+          forecast rows average a share within each run (standard error of that average). A row
+          passes when the estimate sits inside the target band after allowing{' '}
+          {results.tolerance_z} standard errors of that noise. The little strip shows the estimate
+          (dot) against the shaded target, with a whisker of that allowance: a row is within
+          target when its whisker reaches the shading. The axis range is printed at each end and
+          differs between rows. Contrast rows are cases expected to miss, either a naive shortcut
+          or a method used where its assumption is broken, and read &ldquo;Problem shown&rdquo;
+          when they do.
         </p>
       </section>
 
@@ -208,8 +227,8 @@ export function MethodsView({ results = validationResults }: MethodsViewProps) {
         </h2>
         <p className="max-w-[78ch] text-[13px] leading-relaxed text-ink-secondary">
           <Term id="power">Power</Term> is how often a real effect is found. It climbs with the
-          size of the effect; the dashed line is what theory predicts for the same data, and the
-          bars are the simulation error.
+          size of the effect; the dashed line is a reference (what theory predicts or, for the rank
+          test, the power of a t-test on the same data), and the bars are the simulation error.
         </p>
         <PowerCurves checks={results.checks} />
       </section>
