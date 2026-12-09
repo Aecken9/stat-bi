@@ -988,7 +988,6 @@ def test_revenue_bridge_answers_with_the_pinned_models(api_client):
 # --- Wave 6 pins (API.md "Wave 6 pins") -----------------------------------------------------
 
 W6_STUB_ENDPOINTS = (
-    "dashboard-channel-economics",
     "insights-explore",
     "insights-what-changed",
     "insights-root-cause",

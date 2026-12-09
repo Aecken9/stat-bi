@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { Data, Layout } from 'plotly.js';
+import type { Data, Layout, PlotMouseEvent, PlotSelectionEvent } from 'plotly.js';
 import { isUsingMocks, post } from '../api/client';
 import { describeError } from '../api/errors';
 import type { components } from '../api/types';
@@ -8,18 +8,28 @@ import {
   buildAovLensChart,
   buildCampaignsLensChart,
   buildChannelLensChart,
-  buildTrendLensChart,
   computeAovQuarterSummaries,
   effectiveCampaignMode as resolveCampaignMode,
-  monthTicks,
   type AovSegment,
   type CampaignLensMode,
 } from '../charts/lensBuilders';
+import {
+  buildSmallMultipleChart,
+  buildTraditionalTrendMetricChart,
+  buildTrendLensMetricChart,
+  extractBrushedDateRange,
+  getTrendMetricConfig,
+  pointMetricValue,
+  TREND_METRIC_OPTIONS,
+  type SplitBy,
+  type TrendMetric,
+} from '../charts/trendBuilders';
+import { ChannelEconomicsCard } from './ChannelEconomicsCard';
 import { CardVerdictPill, CardWindow } from './lens/CardFields';
 import { EmptyPanel, ErrorPanel } from './PanelMessage';
 import { RevenueBridgeCard } from './RevenueBridgeCard';
 import { Term, type EvidenceLevel } from './explain';
-import type { Notice } from '../state/coverage';
+import type { Coverage, Notice } from '../state/coverage';
 import { countActiveFilters, useDashboardStore } from '../state/lens';
 import { theme } from '../theme';
 import {
@@ -40,7 +50,6 @@ import {
   type AovChartData,
   type CampaignsChartData,
   type ChannelChartData,
-  type TrendChartData,
 } from './lens';
 
 type ChartRequest = components['schemas']['ChartRequest'];
@@ -61,6 +70,8 @@ export interface ChartSlotState {
 
 export interface DashboardGridProps {
   charts: Record<ChartId, ChartSlotState>;
+  /** Whether the date range can answer Channel Economics under the active comparison mode. */
+  economicsCoverage?: Coverage;
   blindspots?: Blindspot[];
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
   onInvestigate?: (preset: StatLabPreset) => void;
@@ -86,72 +97,6 @@ function fmtOptUsd2(val: number | null): string {
 /* -------------------------------------------------------------------------- */
 /* Traditional BI chart builders (unchanged in Traditional BI mode)           */
 /* -------------------------------------------------------------------------- */
-
-function buildTraditionalTrendChart(data: TrendChartData): {
-  traces: Data[];
-  layout: Partial<Layout>;
-} {
-  const points = data.points;
-  const periods = points.map((p) => p.period);
-  const conversion = points.map((p) => p.conversion_pct);
-  const sessions = points.map((p) => p.sessions);
-  const customdata = points.map((p) => [
-    fmtOptInt(p.orders),
-    fmtOptUsd(p.revenue),
-    fmtOptUsd2(p.aov),
-  ]);
-
-  // Sessions bars sit on the base `y` axis (right) so the Conversion line on
-  // overlaying `y2` (left) renders cleanly in front of the bars.
-  const traces: Data[] = [
-    {
-      type: 'bar',
-      name: 'Sessions',
-      x: periods,
-      y: sessions,
-      yaxis: 'y',
-      opacity: 0.7,
-      marker: { color: theme.colors.borderStrong },
-      hovertemplate: '<b>%{x}</b><br>Sessions: %{y:,}<extra></extra>',
-    },
-    {
-      type: 'scatter',
-      mode: 'lines+markers',
-      name: 'Conversion Rate',
-      x: periods,
-      y: conversion,
-      yaxis: 'y2',
-      customdata,
-      line: { color: theme.colors.chartPalette[0], width: 2.5 },
-      marker: { color: theme.colors.chartPalette[0], size: 6 },
-      hovertemplate:
-        '<b>%{x}</b><br>Conversion: %{y:.2f}%<br>Orders: %{customdata[0]}<br>Revenue: %{customdata[1]}<extra></extra>',
-    },
-  ];
-
-  const layout: Partial<Layout> = {
-    xaxis: monthTicks(periods),
-    yaxis: {
-      title: { text: 'Sessions' },
-      side: 'right',
-      showgrid: false,
-      rangemode: 'tozero',
-    },
-    yaxis2: {
-      title: { text: 'Conversion (%)' },
-      overlaying: 'y',
-      side: 'left',
-      showgrid: true,
-      griddash: 'dot',
-      ticksuffix: '%',
-      rangemode: 'normal',
-    },
-    margin: { l: 50, r: 50, t: 28, b: 36, pad: 4 },
-    showlegend: true,
-  };
-
-  return { traces, layout };
-}
 
 function buildTraditionalChannelChart(data: ChannelChartData): {
   traces: Data[];
@@ -490,6 +435,8 @@ interface CardShellProps {
   verdictSubject?: string;
   /** Optional evidence-level override when a sub-view uses a different method (e.g. Promo OLS). */
   evidenceLevelOverride?: EvidenceLevel | null;
+  /** Optional extra CSS class on the card container (e.g. `xl:col-span-2`). */
+  className?: string;
   children: ReactNode;
 }
 
@@ -519,6 +466,7 @@ function ChartCardShell({
   setAsideNote,
   verdictSubject,
   evidenceLevelOverride,
+  className = '',
   children,
 }: CardShellProps) {
   const resetFilters = useDashboardStore((s) => s.resetFilters);
@@ -551,7 +499,7 @@ function ChartCardShell({
         isStatistical && blindspots.length > 0
           ? 'border-accent/30'
           : 'border-border'
-      }`}
+      } ${className}`}
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
@@ -568,7 +516,7 @@ function ChartCardShell({
               </span>
             )}
           </div>
-          <p className="mt-0.5 text-xs text-ink-muted">{subtitle}</p>
+          <p className="mt-0.5 text-[13px] text-ink-muted">{subtitle}</p>
           {!slot.error && !empty && (
             <CardWindow
               chartId={chartId}
@@ -686,6 +634,7 @@ function ChartCardShell({
 
 export function DashboardGrid({
   charts,
+  economicsCoverage,
   blindspots = [],
   onInspectSql,
   onInvestigate,
@@ -695,7 +644,22 @@ export function DashboardGrid({
 }: DashboardGridProps) {
   const lens = useDashboardStore((s) => s.lens);
   const dashboardFilters = useDashboardStore((s) => s.returnFilters ?? s.filters);
+  const comparisonMode = useDashboardStore((s) => s.comparisonMode);
+  const comparisonWindow = useDashboardStore((s) => s.comparisonWindow);
+  const toggleChartFilter = useDashboardStore((s) => s.toggleChartFilter);
+  const brushDateRange = useDashboardStore((s) => s.brushDateRange);
   const isStatistical = lens === 'statistical';
+
+  // Trend metric picker & small-multiples split state (L-VIZ)
+  const [trendMetric, setTrendMetric] = useState<TrendMetric>('conversion_pct');
+  const [trendSplitBy, setTrendSplitBy] = useState<SplitBy>(null);
+  const [trendOptRetry, setTrendOptRetry] = useState(0);
+  const [trendOptSlot, setTrendOptSlot] = useState<{
+    key: string;
+    data: ChartResponse | null;
+    loading: boolean;
+    error: string | null;
+  } | null>(null);
 
   const [showAllCampaigns, setShowAllCampaigns] = useState(false);
   // The funnel plot is the campaigns card's default Lens view (stats-audit D10).
@@ -720,6 +684,67 @@ export function DashboardGrid({
     }
   }, [isStatistical]);
 
+  // Fetch custom Trend options whenever metric !== conversion_pct or split_by is active.
+  const trendOptKey = useMemo(
+    () =>
+      trendMetric !== 'conversion_pct' || trendSplitBy !== null
+        ? JSON.stringify({
+            filters: dashboardFilters,
+            lens,
+            metric: trendMetric,
+            split_by: trendSplitBy,
+            retry: trendOptRetry,
+          })
+        : null,
+    [trendMetric, trendSplitBy, dashboardFilters, lens, trendOptRetry],
+  );
+
+  useEffect(() => {
+    if (!trendOptKey || isUsingMocks()) {
+      setTrendOptSlot(null);
+      return;
+    }
+    const controller = new AbortController();
+    setTrendOptSlot((prev) => ({
+      key: trendOptKey,
+      data: prev?.data ?? null,
+      loading: true,
+      error: null,
+    }));
+
+    post<ChartResponse, ChartRequest>(
+      '/api/dashboard/chart/trend',
+      {
+        filters: dashboardFilters,
+        lens,
+        options: {
+          metric: trendMetric,
+          ...(trendSplitBy ? { split_by: trendSplitBy } : {}),
+        },
+      },
+      { signal: controller.signal },
+    )
+      .then((res) => {
+        setTrendOptSlot({
+          key: trendOptKey,
+          data: res,
+          loading: false,
+          error: null,
+        });
+      })
+      .catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setTrendOptSlot({
+          key: trendOptKey,
+          data: null,
+          loading: false,
+          error: describeError(err),
+        });
+      });
+
+    return () => controller.abort();
+  }, [trendOptKey, dashboardFilters, lens, trendMetric, trendSplitBy]);
+
   const aovSegmentKey = useMemo(
     () =>
       isStatistical && aovSegment !== 'all'
@@ -727,10 +752,20 @@ export function DashboardGrid({
             filters: dashboardFilters,
             lens,
             segment: aovSegment,
+            comparisonMode,
+            comparisonWindow,
             retry: aovSegmentRetry,
           })
         : null,
-    [isStatistical, aovSegment, dashboardFilters, lens, aovSegmentRetry],
+    [
+      isStatistical,
+      aovSegment,
+      dashboardFilters,
+      lens,
+      comparisonMode,
+      comparisonWindow,
+      aovSegmentRetry,
+    ],
   );
 
   // Fetch segment-filtered Order value chart from the API so SQL Inspector and
@@ -750,7 +785,17 @@ export function DashboardGrid({
 
     post<ChartResponse, ChartRequest>(
       '/api/dashboard/chart/aov',
-      { filters: dashboardFilters, lens, options: { segment: aovSegment } },
+      {
+        filters: dashboardFilters,
+        lens,
+        options: {
+          segment: aovSegment,
+          ...(comparisonMode ? { comparison_mode: comparisonMode } : {}),
+          ...(comparisonMode === 'custom' && comparisonWindow
+            ? { comparison_window: comparisonWindow }
+            : {}),
+        },
+      },
       { signal: controller.signal },
     )
       .then((res) => {
@@ -772,9 +817,33 @@ export function DashboardGrid({
       });
 
     return () => controller.abort();
-  }, [aovSegmentKey, dashboardFilters, lens, aovSegment]);
+  }, [
+    aovSegmentKey,
+    dashboardFilters,
+    lens,
+    aovSegment,
+    comparisonMode,
+    comparisonWindow,
+  ]);
 
   const trendSlot = charts.trend;
+  const activeTrendSlot: ChartSlotState = useMemo(() => {
+    if (!trendOptKey || isUsingMocks()) return trendSlot;
+    if (trendOptSlot && trendOptSlot.key === trendOptKey) {
+      return {
+        data: trendOptSlot.data ?? trendSlot.data,
+        loading: trendOptSlot.loading,
+        error: trendOptSlot.error,
+        notice: trendSlot.notice,
+      };
+    }
+    return {
+      data: trendSlot.data,
+      loading: true,
+      error: null,
+      notice: trendSlot.notice,
+    };
+  }, [trendOptKey, trendOptSlot, trendSlot]);
   const channelSlot = charts.channel;
   const campaignsSlot = charts.campaigns;
   const aovSlot = charts.aov;
@@ -808,14 +877,15 @@ export function DashboardGrid({
 
   // Memoized defensive parsing of open ChartData and LensOverlay shapes
   const trendData = useMemo(
-    () => parseTrendData(trendSlot.data?.data),
-    [trendSlot.data?.data],
+    () => parseTrendData(activeTrendSlot.data?.data),
+    [activeTrendSlot.data?.data],
   );
   const trendOverlay = useMemo(
     () =>
-      isStatistical ? parseTrendOverlay(trendSlot.data?.lens_overlay) : null,
-    [isStatistical, trendSlot.data?.lens_overlay],
+      isStatistical ? parseTrendOverlay(activeTrendSlot.data?.lens_overlay) : null,
+    [isStatistical, activeTrendSlot.data?.lens_overlay],
   );
+  const trendMetricCfg = getTrendMetricConfig(trendMetric);
 
   const channelData = useMemo(
     () => parseChannelData(channelSlot.data?.data),
@@ -874,10 +944,84 @@ export function DashboardGrid({
   const trendPlot = useMemo(
     () =>
       isStatistical && trendOverlay
-        ? buildTrendLensChart(trendData, trendOverlay)
-        : buildTraditionalTrendChart(trendData),
-    [isStatistical, trendData, trendOverlay],
+        ? buildTrendLensMetricChart(trendData, trendOverlay, trendMetric)
+        : buildTraditionalTrendMetricChart(trendData, trendMetric),
+    [isStatistical, trendData, trendOverlay, trendMetric],
   );
+
+  // Shared y-range across small multiples so facets are visually comparable.
+  const smallMultiplesRange = useMemo<[number, number] | undefined>(() => {
+    if (trendData.small_multiples.length === 0) return undefined;
+    const allVals = trendData.small_multiples
+      .flatMap((m) => m.points.map((p) => pointMetricValue(p, trendMetric)))
+      .filter(Number.isFinite);
+    if (allVals.length === 0) return undefined;
+    const minVal = Math.min(...allVals);
+    const maxVal = Math.max(...allVals);
+    const pad = Math.max((maxVal - minVal) * 0.12, maxVal * 0.05 || 1);
+    const lo = trendMetric === 'net_margin' ? minVal - pad : Math.max(0, minVal - pad);
+    return [lo, maxVal + pad];
+  }, [trendData.small_multiples, trendMetric]);
+
+  const handleTrendSelected = (event: Readonly<PlotSelectionEvent>) => {
+    const periods = trendData.points.map((p) => p.period);
+    const brushed = extractBrushedDateRange(event, periods);
+    if (brushed) {
+      brushDateRange(brushed.dateFrom, brushed.dateTo);
+    }
+  };
+
+  const validChannelNames = useMemo(
+    () => new Set(channelData.rows.map((r) => r.channel)),
+    [channelData.rows],
+  );
+  const handleChannelClick = (event: Readonly<PlotMouseEvent>) => {
+    const pt = event.points?.[0];
+    if (!pt) return;
+    const candidate =
+      typeof pt.x === 'string' && validChannelNames.has(pt.x)
+        ? pt.x
+        : typeof pt.y === 'string' && validChannelNames.has(pt.y)
+          ? pt.y
+          : null;
+    if (candidate) {
+      toggleChartFilter('channels', candidate);
+    }
+  };
+
+  const campaignChannelByName = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const row of campaignsData.rows) {
+      map.set(row.campaign_name, row.channel);
+    }
+    return map;
+  }, [campaignsData.rows]);
+  const handleCampaignClick = (event: Readonly<PlotMouseEvent>) => {
+    const pt = event.points?.[0];
+    if (!pt) return;
+    const cd = pt.customdata as unknown;
+    // Traditional bar chart stores channel at customdata[0]; funnel/shrinkage use campaign_name on y/text.
+    let channel: string | null = null;
+    if (typeof pt.y === 'string' && campaignChannelByName.has(pt.y)) {
+      channel = campaignChannelByName.get(pt.y) ?? null;
+    } else if (typeof pt.text === 'string' && campaignChannelByName.has(pt.text)) {
+      channel = campaignChannelByName.get(pt.text) ?? null;
+    } else if (Array.isArray(cd)) {
+      for (const item of cd) {
+        if (typeof item === 'string' && campaignChannelByName.has(item)) {
+          channel = campaignChannelByName.get(item) ?? null;
+          break;
+        }
+        if (typeof item === 'string' && validChannelNames.has(item)) {
+          channel = item;
+          break;
+        }
+      }
+    }
+    if (channel) {
+      toggleChartFilter('channels', channel);
+    }
+  };
 
   // 2. Channel plot (memoized)
   const channelPlot = useMemo(
@@ -958,20 +1102,12 @@ export function DashboardGrid({
     : blindspotsByTarget.aov;
   const calloutSetAside = aovCallouts.length < blindspotsByTarget.aov.length;
 
-  // Traditional mode preserves exact L-FE-SHELL heights (260px / 380px).
-  // In Statistical Lens mode, Trend expands to match Channel's Simpson banner height so
-  // the left card doesn't leave ~140px of empty whitespace beneath the plot.
-  // The Lens channel card stacks a waterfall over a change plot, so it is taller.
   const channelHeightPx = isStatistical
     ? channelPlot.isBreakdown || channelSlot.loading
       ? 340
       : 268
     : 260;
-  const trendHeightPx = isStatistical
-    ? channelOverlay?.simpson_detected || channelSlot.loading
-      ? channelHeightPx + 24
-      : 268
-    : 260;
+  const trendHeightPx = isStatistical ? 300 : 260;
   const campaignsHeightPx = isStatistical
     ? effectiveCampaignMode === 'funnel'
       ? 280
@@ -986,19 +1122,19 @@ export function DashboardGrid({
   return (
     <section aria-label="Dashboard chart grid" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+        <h2 className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
           Analytical Views
         </h2>
-        <span className="text-xs text-ink-muted">
+        <span className="text-[13px] text-ink-muted">
           {isStatistical ? (
             <>
               Statistical Lens active ·{' '}
               <Term id="confidence_interval">Confidence intervals</Term>,{' '}
-              <Term id="eb_shrinkage">small-sample adjusted rates</Term>, distributions
-              &amp; blindspots
+              <Term id="eb_shrinkage">small-sample adjusted rates</Term>, expected ranges
+              &amp; click/brush cross-filtering
             </>
           ) : (
-            'Traditional BI charts · Inspect underlying DuckDB SQL on any card'
+            'Traditional BI charts · Drag on Trend or click any channel bar to filter'
           )}
         </span>
       </div>
@@ -1009,31 +1145,94 @@ export function DashboardGrid({
       </div>
 
       <div className="grid grid-cols-1 gap-grid-gap xl:grid-cols-2">
-        {/* 1. Performance Trend */}
+        {/* 1. Performance Trend (full-width row for expected-range band, brush & small multiples) */}
         <ChartCardShell
           chartId="trend"
+          className="xl:col-span-2"
           isEmpty={trendData.points.length === 0}
-          onRetry={onRetry}
+          onRetry={
+            trendOptKey
+              ? () => {
+                  setTrendOptRetry((n) => n + 1);
+                  if (trendSlot.error) onRetry?.();
+                }
+              : onRetry
+          }
           title="Monthly Performance Trend"
           subtitle={
             !isStatistical || !trendOverlay ? (
-              'Conversion rate (%) overlaid on monthly session volume'
+              `${trendMetricCfg.label} by month · Drag horizontally on the chart to filter dates`
             ) : trendData.points.length < 2 ? (
               <>
-                Conversion rate (%) with its{' '}
+                {trendMetricCfg.label} with its{' '}
                 <Term id="confidence_interval">95% CI</Term>; one period shows no trend
                 or <Term id="changepoint">changepoint</Term>
               </>
             ) : (
               <>
-                Conversion rate with its <Term id="confidence_interval">95% CI</Term>{' '}
-                above monthly sessions; a step in a related metric is marked for context
+                {trendMetricCfg.label} with trailing expected-range band
+                {trendMetric === 'conversion_pct' && (
+                  <>
+                    {' '}
+                    and <Term id="confidence_interval">95% CI</Term>
+                  </>
+                )}{' '}
+                · Drag horizontally to brush dates
               </>
             )
           }
-          lensBanner={<TrendLensBanner overlay={trendOverlay} />}
+          headerControls={
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 text-xs text-ink-muted">
+                <span className="sr-only">Trend metric</span>
+                <select
+                  aria-label="Trend metric"
+                  data-testid="trend-metric-select"
+                  value={trendMetric}
+                  onChange={(e) => setTrendMetric(e.target.value as TrendMetric)}
+                  className="rounded-sm border border-border bg-surface-subtle px-2 py-1 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  {TREND_METRIC_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.shortLabel}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <div
+                role="group"
+                aria-label="Trend small multiples"
+                className="inline-flex rounded-sm border border-border bg-surface-muted p-0.5 text-xs"
+              >
+                {(
+                  [
+                    { id: null, label: 'None', testId: 'none' },
+                    { id: 'device', label: 'By device', testId: 'device' },
+                    { id: 'region', label: 'By region', testId: 'region' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.testId}
+                    type="button"
+                    data-testid={`trend-split-${item.testId}`}
+                    aria-pressed={trendSplitBy === item.id}
+                    onClick={() => setTrendSplitBy(item.id)}
+                    className={`rounded-sm px-2 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                      trendSplitBy === item.id
+                        ? 'bg-surface text-ink shadow-card'
+                        : 'text-ink-secondary hover:text-ink'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          }
+          lensBanner={<TrendLensBanner overlay={trendOverlay} metric={trendMetric} />}
           hasLensOverlay={trendOverlay !== null}
-          slot={trendSlot}
+          slot={activeTrendSlot}
           blindspots={blindspotsByTarget.trend}
           isStatistical={isStatistical}
           chartHeightPx={trendHeightPx}
@@ -1043,11 +1242,76 @@ export function DashboardGrid({
           renderLensOverlay={renderLensOverlay}
         >
           <PlotlyChart
-            key={isStatistical && trendOverlay ? 'trend-stat' : 'trend-trad'}
+            key={`trend-${trendMetric}-${isStatistical && trendOverlay ? 'stat' : 'trad'}`}
             data={trendPlot.traces}
             layout={trendPlot.layout}
             heightPx={trendHeightPx}
+            onSelected={handleTrendSelected}
           />
+
+          {trendSplitBy !== null && trendData.small_multiples.length > 0 && (
+            <div
+              data-testid="trend-small-multiples"
+              className="mt-4 border-t border-border pt-3"
+            >
+              <div className="mb-2 flex items-center justify-between text-xs text-ink-muted">
+                <span className="font-medium text-ink-secondary">
+                  {trendMetricCfg.label} by {trendSplitBy} (click a panel to filter)
+                </span>
+                <span>Shared y-axis scale</span>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {trendData.small_multiples.map((facet) => {
+                  const filterKey = trendSplitBy === 'device' ? 'devices' : 'regions';
+                  const isActive = (dashboardFilters[filterKey] ?? []).includes(facet.group);
+                  const latestPt = facet.points[facet.points.length - 1];
+                  const mini = buildSmallMultipleChart(
+                    facet.group,
+                    facet.points,
+                    trendMetric,
+                    isStatistical,
+                    smallMultiplesRange,
+                  );
+                  return (
+                    <div
+                      key={facet.group}
+                      data-testid={`small-multiple-${facet.group}`}
+                      className={`rounded-md border p-2.5 transition-colors ${
+                        isActive
+                          ? 'border-accent bg-accent-subtle/35'
+                          : 'border-border bg-surface-subtle/60 hover:border-border-strong'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        data-testid={`small-multiple-filter-${facet.group}`}
+                        aria-pressed={isActive}
+                        onClick={() => toggleChartFilter(filterKey, facet.group)}
+                        className="mb-1 flex w-full items-center justify-between gap-2 text-left text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      >
+                        <span className="font-semibold capitalize text-ink">
+                          {facet.group}
+                        </span>
+                        {latestPt && (
+                          <span className="tabular-nums font-medium text-ink-secondary">
+                            {trendMetricCfg.formatValue(
+                              pointMetricValue(latestPt, trendMetric),
+                            )}
+                          </span>
+                        )}
+                      </button>
+                      <PlotlyChart
+                        key={`sm-${trendSplitBy}-${facet.group}-${trendMetric}-${isStatistical ? 's' : 't'}`}
+                        data={mini.traces}
+                        layout={mini.layout}
+                        heightPx={135}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </ChartCardShell>
 
         {/* 2. Channel Funnel & Mix */}
@@ -1060,10 +1324,10 @@ export function DashboardGrid({
             isStatistical && channelOverlay ? (
               <>
                 <Term id="kitagawa">Rate vs. mix breakdown</Term> and each channel&apos;s
-                change with its <Term id="confidence_interval">95% CI</Term>
+                change with its <Term id="confidence_interval">95% CI</Term> · Click a channel to filter
               </>
             ) : (
-              `Acquisition channel conversion rate${channelPeriods}`
+              `Acquisition channel conversion rate${channelPeriods} · Click a channel bar to filter`
             )
           }
           summaryNote={channelPlot.overallNote}
@@ -1088,8 +1352,16 @@ export function DashboardGrid({
             data={channelPlot.traces}
             layout={channelPlot.layout}
             heightPx={channelHeightPx}
+            onClick={handleChannelClick}
           />
         </ChartCardShell>
+
+        {/* 2b. Channel Economics (standalone card next to Channel per L-VIZ Decision #1) */}
+        <ChannelEconomicsCard
+          coverage={economicsCoverage}
+          onInspectSql={onInspectSql}
+          onRetry={onRetry}
+        />
 
         {/* 3. Campaign Leaderboard */}
         <ChartCardShell
@@ -1124,7 +1396,7 @@ export function DashboardGrid({
                 </>
               )
             ) : (
-              'Attributed conversion rate ranked highest to lowest'
+              'Attributed conversion rate ranked highest to lowest · Click a campaign to filter its channel'
             )
           }
           headerControls={
@@ -1189,6 +1461,7 @@ export function DashboardGrid({
             data={campaignsPlot.traces}
             layout={campaignsPlot.layout}
             heightPx={campaignsHeightPx}
+            onClick={handleCampaignClick}
           />
         </ChartCardShell>
 

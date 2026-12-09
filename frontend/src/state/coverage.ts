@@ -4,6 +4,7 @@
  * range, the channel and order value charts the last two full quarters. Asking
  * anyway would only come back as `insufficient_data`.
  */
+import type { ComparisonMode } from './lens';
 import type { Filters } from './urlSync';
 
 /** Why a view has nothing to show, for a calm empty state rather than an error. */
@@ -56,10 +57,25 @@ const TWO_QUARTERS: Notice = {
   detail: 'This view compares the last two complete calendar quarters.',
 };
 
+/**
+ * Channel Economics answers the whole range by default and for a custom window, so only an
+ * explicit month-over-month or quarter-over-quarter comparison needs two full periods.
+ */
+export function economicsCoverage(
+  filters: Filters,
+  bounds: DateBounds | null,
+  boundsLoading: boolean,
+  comparisonMode: ComparisonMode | null = null,
+): Coverage {
+  const views = dashboardCoverage(filters, bounds, boundsLoading, comparisonMode);
+  return comparisonMode === 'mom' || comparisonMode === 'qoq' ? views.kpis : views.trend;
+}
+
 export function dashboardCoverage(
   filters: Filters,
   bounds: DateBounds | null,
   boundsLoading: boolean,
+  comparisonMode: ComparisonMode | null = null,
 ): Record<DashboardView, Coverage> {
   const all = (value: Coverage): Record<DashboardView, Coverage> => ({
     kpis: value,
@@ -83,11 +99,15 @@ export function dashboardCoverage(
       detail: `The dataset covers ${bounds.date_min} to ${bounds.date_max}.`,
     });
   }
-  const quarters: Coverage = countFullPeriods(start, end, 3) >= 2 ? 'ok' : TWO_QUARTERS;
+  if (comparisonMode === 'custom') {
+    return all('ok');
+  }
+  const monthsCoverage: Coverage = countFullPeriods(start, end, 1) >= 2 ? 'ok' : TWO_MONTHS;
+  const quartersCoverage: Coverage = countFullPeriods(start, end, 3) >= 2 ? 'ok' : TWO_QUARTERS;
   return {
     ...all('ok'),
-    kpis: countFullPeriods(start, end, 1) >= 2 ? 'ok' : TWO_MONTHS,
-    channel: quarters,
-    aov: quarters,
+    kpis: comparisonMode === 'qoq' ? quartersCoverage : monthsCoverage,
+    channel: comparisonMode === 'mom' ? monthsCoverage : quartersCoverage,
+    aov: comparisonMode === 'mom' ? monthsCoverage : quartersCoverage,
   };
 }

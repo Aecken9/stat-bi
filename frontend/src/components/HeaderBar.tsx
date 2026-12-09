@@ -5,6 +5,8 @@ import { DEFAULT_DATASET, hasReversedDates, syncStateToUrl } from '../state/urlS
 import {
   isValidIsoDate,
   useDashboardStore,
+  type ComparisonMode,
+  type ComparisonWindowSpec,
   type MultiFilterKey,
 } from '../state';
 
@@ -38,6 +40,211 @@ interface FilterDropdownProps {
 function formatDeviceLabel(value: string): string {
   if (!value) return value;
   return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
+const DEFAULT_CUSTOM_WINDOW: ComparisonWindowSpec = {
+  current_from: '2026-08-12',
+  current_to: '2026-11-30',
+  previous_from: '2026-04-23',
+  previous_to: '2026-08-11',
+};
+
+function ComparisonModeControl({
+  mode,
+  windowSpec,
+  dateBounds,
+  onChange,
+}: {
+  mode: ComparisonMode | null;
+  windowSpec: ComparisonWindowSpec | null;
+  dateBounds?: { min?: string | null; max?: string | null };
+  onChange: (mode: ComparisonMode | null, windowSpec?: ComparisonWindowSpec | null) => void;
+}) {
+  const [customOpen, setCustomOpen] = useState(false);
+  const [draft, setDraft] = useState<ComparisonWindowSpec>(
+    windowSpec ?? DEFAULT_CUSTOM_WINDOW,
+  );
+  const [error, setError] = useState<string | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (windowSpec) setDraft(windowSpec);
+  }, [windowSpec]);
+
+  useEffect(() => {
+    if (!customOpen) return;
+    function onPointerDown(event: MouseEvent) {
+      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        setCustomOpen(false);
+      }
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') setCustomOpen(false);
+    }
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [customOpen]);
+
+  const applyCustom = () => {
+    const valid =
+      isValidIsoDate(draft.current_from) &&
+      isValidIsoDate(draft.current_to) &&
+      isValidIsoDate(draft.previous_from) &&
+      isValidIsoDate(draft.previous_to);
+    if (!valid) {
+      setError('Enter valid YYYY-MM-DD dates for both periods.');
+      return;
+    }
+    if (draft.current_from > draft.current_to || draft.previous_from > draft.previous_to) {
+      setError('Each period start date must be on or before its end date.');
+      return;
+    }
+    setError(null);
+    setCustomOpen(false);
+    onChange('custom', draft);
+  };
+
+  const options: { id: 'default' | ComparisonMode; label: string }[] = [
+    { id: 'default', label: 'Default' },
+    { id: 'mom', label: 'MoM' },
+    { id: 'qoq', label: 'QoQ' },
+    { id: 'custom', label: 'Custom' },
+  ];
+
+  const activeId: 'default' | ComparisonMode = mode ?? 'default';
+
+  return (
+    <div ref={containerRef} className="relative inline-flex items-center gap-1.5">
+      <span className="text-[13px] font-medium text-ink-muted">Compare:</span>
+      <div
+        role="group"
+        aria-label="Global comparison mode"
+        data-testid="comparison-mode-group"
+        className="inline-flex items-center rounded-sm border border-border bg-surface p-0.5 text-[13px]"
+      >
+        {options.map((opt) => {
+          const isSelected = activeId === opt.id;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              data-testid={`comparison-mode-${opt.id}`}
+              aria-pressed={isSelected}
+              onClick={() => {
+                if (opt.id === 'custom') {
+                  setCustomOpen((prev) => !prev);
+                } else {
+                  setCustomOpen(false);
+                  setError(null);
+                  onChange(opt.id === 'default' ? null : opt.id, null);
+                }
+              }}
+              className={`rounded-sm px-2 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                isSelected
+                  ? 'bg-accent text-surface shadow-card'
+                  : 'text-ink-secondary hover:text-ink'
+              }`}
+            >
+              {opt.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {customOpen && (
+        <div
+          role="dialog"
+          aria-label="Custom comparison periods"
+          data-testid="custom-comparison-popover"
+          className="absolute right-0 top-full z-30 mt-1.5 w-72 rounded-md border border-border bg-surface p-3 shadow-elevated"
+        >
+          <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-ink-muted">
+            Custom comparison window
+          </div>
+          <div className="space-y-2.5 text-[13px]">
+            <div>
+              <div className="mb-1 text-xs font-medium text-ink-secondary">Current period</div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="date"
+                  aria-label="Current period start"
+                  data-testid="custom-current-from"
+                  value={draft.current_from}
+                  min={dateBounds?.min ?? undefined}
+                  max={dateBounds?.max ?? undefined}
+                  onChange={(e) => setDraft({ ...draft, current_from: e.target.value })}
+                  className="w-full rounded-sm border border-border bg-surface-subtle px-1.5 py-1 text-xs tabular-nums text-ink"
+                />
+                <span className="text-ink-muted">–</span>
+                <input
+                  type="date"
+                  aria-label="Current period end"
+                  data-testid="custom-current-to"
+                  value={draft.current_to}
+                  min={dateBounds?.min ?? undefined}
+                  max={dateBounds?.max ?? undefined}
+                  onChange={(e) => setDraft({ ...draft, current_to: e.target.value })}
+                  className="w-full rounded-sm border border-border bg-surface-subtle px-1.5 py-1 text-xs tabular-nums text-ink"
+                />
+              </div>
+            </div>
+            <div>
+              <div className="mb-1 text-xs font-medium text-ink-secondary">Previous period</div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="date"
+                  aria-label="Previous period start"
+                  data-testid="custom-previous-from"
+                  value={draft.previous_from}
+                  min={dateBounds?.min ?? undefined}
+                  max={dateBounds?.max ?? undefined}
+                  onChange={(e) => setDraft({ ...draft, previous_from: e.target.value })}
+                  className="w-full rounded-sm border border-border bg-surface-subtle px-1.5 py-1 text-xs tabular-nums text-ink"
+                />
+                <span className="text-ink-muted">–</span>
+                <input
+                  type="date"
+                  aria-label="Previous period end"
+                  data-testid="custom-previous-to"
+                  value={draft.previous_to}
+                  min={dateBounds?.min ?? undefined}
+                  max={dateBounds?.max ?? undefined}
+                  onChange={(e) => setDraft({ ...draft, previous_to: e.target.value })}
+                  className="w-full rounded-sm border border-border bg-surface-subtle px-1.5 py-1 text-xs tabular-nums text-ink"
+                />
+              </div>
+            </div>
+            {error && (
+              <p role="alert" className="text-xs font-medium text-critical">
+                {error}
+              </p>
+            )}
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setCustomOpen(false)}
+                className="rounded-sm border border-border px-2.5 py-1 text-xs font-medium text-ink-secondary hover:text-ink"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="custom-comparison-apply"
+                onClick={applyCustom}
+                className="rounded-sm bg-accent px-2.5 py-1 text-xs font-medium text-surface hover:bg-accent-hover"
+              >
+                Apply
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function FilterDropdown({
@@ -194,6 +401,11 @@ export function HeaderBar({
   const toggleFilterValue = useDashboardStore((s) => s.toggleFilterValue);
   const setFilterValues = useDashboardStore((s) => s.setFilterValues);
   const resetFilters = useDashboardStore((s) => s.resetFilters);
+  const filterHistory = useDashboardStore((s) => s.filterHistory);
+  const undoFilter = useDashboardStore((s) => s.undoFilter);
+  const comparisonMode = useDashboardStore((s) => s.comparisonMode);
+  const comparisonWindow = useDashboardStore((s) => s.comparisonWindow);
+  const setComparisonMode = useDashboardStore((s) => s.setComparisonMode);
 
   const datasetSelectId = useId();
   const dateFromId = useId();
@@ -633,18 +845,37 @@ export function HeaderBar({
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {!isUploadDataset && activeNav === 'dashboard' && (
+              <ComparisonModeControl
+                mode={comparisonMode}
+                windowSpec={comparisonWindow}
+                dateBounds={dateBounds}
+                onChange={setComparisonMode}
+              />
+            )}
+            {filterHistory.length > 0 && (
+              <button
+                type="button"
+                data-testid="filter-undo"
+                onClick={undoFilter}
+                className="inline-flex items-center gap-1 rounded-sm border border-accent/40 bg-accent-subtle px-2.5 py-1 text-[13px] font-medium text-accent-ink transition-colors hover:bg-accent hover:text-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <span aria-hidden="true">↩</span>
+                Undo filter
+              </button>
+            )}
             {activeFilterCount > 0 ? (
               <button
                 type="button"
                 data-testid="filter-reset"
                 onClick={resetFilters}
-                className="inline-flex items-center gap-1 rounded-sm border border-border bg-surface px-2.5 py-1 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                className="inline-flex items-center gap-1 rounded-sm border border-border bg-surface px-2.5 py-1 text-[13px] font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
                 Reset filters ({activeFilterCount})
               </button>
             ) : (
-              <span className="hidden text-xs text-ink-muted xl:inline">
+              <span className="hidden text-[13px] text-ink-muted xl:inline">
                 {!isUploadDataset
                   ? 'All segments · URL-synced'
                   : allowedFilters.has('date')
