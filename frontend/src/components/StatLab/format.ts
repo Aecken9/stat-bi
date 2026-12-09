@@ -257,11 +257,37 @@ const STAT_LABELS: Record<string, string> = {
   tail_dominated: 'Driven by a few orders',
   skew_body: 'Skewness excl. top 0.5%',
   kurtosis_body: 'Kurtosis excl. top 0.5%',
+  // Event Impact (difference-in-differences) statistics that carry no unit in their key.
+  pre_trend_p: 'Pre-event trend check p-value',
+  gap_lag1_autocorr: 'Week-to-week echo in the gap (lag-1 autocorrelation)',
 };
+
+/** Unit suffix of a unit-carrying statistic key, as the text shown after its name and value. */
+const DID_UNITS: Record<string, { name: string; suffix: string }> = {
+  ms: { name: 'ms', suffix: ' ms' },
+  pp: { name: 'percentage points', suffix: ' pp' },
+  pct: { name: '%', suffix: '%' },
+  usd: { name: 'USD', suffix: '' },
+  count: { name: 'per day', suffix: '' },
+};
+
+const DID_STEMS: Record<string, string> = {
+  att: 'Estimated effect on the treated group (difference-in-differences)',
+  se: 'Standard error of that effect',
+  gap_resid_sd: 'Typical week-to-week wobble in the gap',
+  pre_trend_slope: 'Gap drift per week before the event',
+};
+
+const DID_KEY = /^(att|se|gap_resid_sd|pre_trend_slope)_(ms|pp|pct|usd|count)(_per_wk)?$/;
 
 export function formatStatKey(key: string): string {
   const known = STAT_LABELS[key];
   if (known) return known;
+  const did = DID_KEY.exec(key);
+  if (did) {
+    const [, stem, unit] = did;
+    return `${DID_STEMS[stem]} (${DID_UNITS[unit].name})`;
+  }
   // Regression adds one raw and one adjusted coefficient per model term.
   const coefficient = /^(naive|adjusted)_(.+)$/.exec(key);
   if (coefficient) {
@@ -274,6 +300,11 @@ export function formatStatKey(key: string): string {
 
 export function formatStatValue(key: string, value: number | null | undefined): string {
   if (!isFiniteNumber(value)) return 'n/a';
+  const did = DID_KEY.exec(key);
+  if (did) {
+    const text = formatSigFigs(value, 3, false);
+    return did[2] === 'usd' ? text.replace(/^(−?)/, '$1$') : `${text}${DID_UNITS[did[2]].suffix}`;
+  }
   if (key.includes('p_value') || key.includes('q_value') || key.endsWith('_p')) {
     return formatPValue(value);
   }

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, post } from '../../api/client';
 import { describeError } from '../../api/errors';
 import type { components } from '../../api/types';
+import { useAnnounce } from '../../state/announce';
 import { useSessionBudgetStore } from '../../state/sessionBudget';
 import { DEFAULT_DATASET } from '../../state/urlSync';
 import { semanticColors, theme } from '../../theme';
@@ -87,6 +88,11 @@ export function ExploreView({
   const [data, setData] = useState<ExploreResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  useAnnounce(
+    !loading && data
+      ? `Scan finished: ${data.n_tests} tests, ${data.n_significant} clear after multiple-comparison control.`
+      : null,
+  );
 
   const recordExploreScan = useSessionBudgetStore((s) => s.recordExploreScan);
   const scanCounterRef = useRef<number>(0);
@@ -163,7 +169,7 @@ export function ExploreView({
               <h2 className="text-base font-semibold tracking-tight text-ink">
                 Explore &amp; Automated Root Cause
               </h2>
-              <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[11px] font-medium text-accent-ink">
+              <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[13px] font-medium text-accent-ink">
                 {datasetName}
               </span>
             </div>
@@ -360,7 +366,7 @@ export function ExploreView({
                 >
                   {data.n_tests}
                 </div>
-                <div className="mt-0.5 text-[11px] text-ink-muted">
+                <div className="mt-0.5 text-[13px] text-ink-muted">
                   Fast analytic scan · {data.comparison_window ?? 'Full range'}
                 </div>
               </div>
@@ -375,7 +381,7 @@ export function ExploreView({
                 >
                   {data.n_significant}
                 </div>
-                <div className="mt-0.5 text-[11px] text-ink-muted">
+                <div className="mt-0.5 text-[13px] text-ink-muted">
                   q &lt; {data.alpha} across all {data.n_tests} tests
                 </div>
               </div>
@@ -388,7 +394,7 @@ export function ExploreView({
                 >
                   {data.small_cells_suppressed}
                 </div>
-                <div className="mt-0.5 text-[11px] text-ink-muted">
+                <div className="mt-0.5 text-[13px] text-ink-muted">
                   Slices with n &lt; {data.min_n} dimmed &amp; adjusted
                 </div>
               </div>
@@ -398,7 +404,7 @@ export function ExploreView({
                 <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
                   {displayedFindings.length}
                 </div>
-                <div className="mt-0.5 text-[11px] text-ink-muted">
+                <div className="mt-0.5 text-[13px] text-ink-muted">
                   Every finding carries exact SQL + studio handoff
                 </div>
               </div>
@@ -454,7 +460,7 @@ export function ExploreView({
                     data-fdr-significant={finding.significant_after_fdr ? 'true' : 'false'}
                     className={`rounded-lg border p-4 shadow-card transition-colors ${
                       finding.small_cell
-                        ? 'border-dashed border-border-strong bg-surface-muted/70 opacity-75'
+                        ? 'border-dashed border-border-strong bg-surface-muted/70'
                         : finding.significant_after_fdr
                           ? 'border-accent/35 bg-surface'
                           : 'border-border bg-surface'
@@ -471,21 +477,21 @@ export function ExploreView({
                             size="sm"
                           />
                           <EvidenceBadge level={finding.evidence_level} size="sm" />
-                          <span className="rounded-sm border border-border bg-surface-subtle px-2 py-0.5 text-[11px] font-medium text-ink-secondary">
+                          <span className="rounded-sm border border-border bg-surface-subtle px-2 py-0.5 text-[13px] font-medium text-ink-secondary">
                             {FAMILY_LABELS[finding.family]}
                           </span>
                           <span
                             data-testid={`explore-scope-${finding.id}`}
-                            className="rounded-sm border border-border bg-surface px-2 py-0.5 text-[11px] text-ink-muted"
+                            className="rounded-sm border border-border bg-surface px-2 py-0.5 text-[13px] text-ink-muted"
                           >
                             {findingScope(finding, data.comparison_window).label}
                           </span>
                           {finding.significant_after_fdr ? (
-                            <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[11px] font-semibold text-accent-ink">
+                            <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[13px] font-semibold text-accent-ink">
                               FDR clear · {formatStatLabel('q', finding.q_value)}
                             </span>
                           ) : (
-                            <span className="rounded-sm bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-muted">
+                            <span className="rounded-sm bg-surface-muted px-2 py-0.5 text-[13px] font-medium text-ink-muted">
                               Did not clear BH-FDR · {formatStatLabel('q', finding.q_value)}
                             </span>
                           )}
@@ -496,7 +502,7 @@ export function ExploreView({
                                 color: semanticColors.caution.fg,
                                 borderColor: semanticColors.caution.border,
                               }}
-                              className="rounded-sm border px-2 py-0.5 text-[11px] font-semibold"
+                              className="rounded-sm border px-2 py-0.5 text-[13px] font-semibold"
                             >
                               Small cell (n &lt; {data.min_n})
                               {finding.adjusted_estimate !== null &&
@@ -533,7 +539,7 @@ export function ExploreView({
                             {formatStatLabel('raw p', finding.p_value)} ·{' '}
                             {formatStatLabel('BH q', finding.q_value)}
                           </span>
-                          <span className="truncate text-[11px]">
+                          <span className="truncate text-[13px]">
                             Method: {finding.verdict.method}
                           </span>
                         </div>
@@ -560,7 +566,7 @@ export function ExploreView({
                             )}
                           </div>
                           {ciText && (
-                            <div className="tabular-nums text-[11px] text-ink-muted">
+                            <div className="tabular-nums text-[13px] text-ink-muted">
                               95% CI {ciText}
                             </div>
                           )}

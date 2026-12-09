@@ -175,7 +175,7 @@ export function StatLabWorkbench({
               </span>
               <span
                 title={filters.dataset}
-                className="max-w-[220px] truncate rounded-sm bg-accent-subtle px-2 py-0.5 text-[11px] font-medium text-accent-ink"
+                className="max-w-[220px] truncate rounded-sm bg-accent-subtle px-2 py-0.5 text-[13px] font-medium text-accent-ink"
               >
                 {datasetName}
               </span>
@@ -185,7 +185,7 @@ export function StatLabWorkbench({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5 text-[13px]">
             <span className="font-medium text-ink-muted">Cohort:</span>
             {filterChips.length === 0 ? (
               <span className="rounded-sm border border-border bg-surface-subtle px-2 py-0.5 text-ink-secondary">
@@ -242,12 +242,12 @@ export function StatLabWorkbench({
                     {tab.label}
                   </span>
                   {isPresetTarget && (
-                    <span className="shrink-0 rounded-sm bg-accent-subtle px-1.5 py-0.5 text-[10px] font-semibold text-accent-ink">
+                    <span className="shrink-0 rounded-sm bg-accent-subtle px-1.5 py-0.5 text-[13px] font-semibold text-accent-ink">
                       Preset
                     </span>
                   )}
                 </div>
-                <span className="mt-0.5 text-[11px] leading-snug text-ink-muted">
+                <span className="mt-0.5 text-[13px] leading-snug text-ink-muted">
                   {tab.shortDescription}
                 </span>
               </button>

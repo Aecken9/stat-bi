@@ -101,7 +101,8 @@ export default function SqlWorkbenchInner({
   // Auto-clear export confirmation banner after a few seconds.
   useEffect(() => {
     if (!exportNotice) return;
-    const timer = window.setTimeout(() => setExportNotice(null), 4000);
+    // A warning about missing rows stays long enough to read.
+    const timer = window.setTimeout(() => setExportNotice(null), /cap/.test(exportNotice) ? 15000 : 4000);
     return () => window.clearTimeout(timer);
   }, [exportNotice]);
 
@@ -304,8 +305,8 @@ export default function SqlWorkbenchInner({
       if (controller.signal.aborted) return;
       const countSuffix =
         typeof outcome.rowCount === 'number'
-          ? ` (${outcome.rowCount.toLocaleString()} rows${outcome.truncated ? ', export cap reached' : ''})`
-          : '';
+          ? ` (${outcome.rowCount.toLocaleString()} rows${outcome.truncated ? ', stopped at the export cap, so rows are missing' : ''})`
+          : ' (row count unavailable: the file may have been cut at the 1,000,000-row export cap)';
       setExportNotice(`Downloaded ${outcome.filename}${countSuffix}`);
     } catch (err: unknown) {
       if (isAbortError(err) || controller.signal.aborted) return;
@@ -347,7 +348,7 @@ export default function SqlWorkbenchInner({
       {initial.label && (
         <div
           data-testid="sql-trace-origin"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-accent-subtle/50 px-4 py-1 text-[11px] text-accent-ink"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-accent-subtle/50 px-4 py-1 text-[13px] text-accent-ink"
         >
           <span className="truncate">
             Loaded from SQL Inspector: <strong>{initial.label}</strong>

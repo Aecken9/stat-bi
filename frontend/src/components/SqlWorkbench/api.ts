@@ -499,6 +499,35 @@ export interface CsvExportOutcome {
   filename: string;
   rowCount?: number;
   truncated?: boolean;
+  /** True when the row count and cap status were read from the file, not from the headers. */
+  derivedFromFile?: boolean;
+}
+
+/** The API stops an export at this many rows (`MAX_EXPORT_ROWS` in the backend). */
+export const EXPORT_ROW_CAP = 1_000_000;
+const MAX_COUNT_BYTES = 256 * 1024 * 1024;
+
+/** Data rows in a CSV file (header excluded), not counting newlines inside quoted cells. */
+export async function countCsvDataRows(blob: Blob): Promise<number | undefined> {
+  if (blob.size > MAX_COUNT_BYTES) return undefined;
+  const text = await blob.text();
+  let rows = 0;
+  let inQuotes = false;
+  let lineHasContent = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text.charCodeAt(i);
+    if (ch === 34) {
+      inQuotes = !inQuotes;
+      lineHasContent = true;
+    } else if (ch === 10 && !inQuotes) {
+      if (lineHasContent) rows += 1;
+      lineHasContent = false;
+    } else if (ch !== 13) {
+      lineHasContent = true;
+    }
+  }
+  if (lineHasContent) rows += 1;
+  return Math.max(0, rows - 1);
 }
 
 const DEFAULT_EXPORT_STALL_MS = 30_000;
@@ -665,5 +694,17 @@ export async function exportSqlCsv(
     truncatedHeader !== null ? truncatedHeader.toLowerCase() === 'true' : undefined;
 
   triggerBlobDownload(blob, filename);
-  return { filename, rowCount, truncated };
+  if (rowCount !== undefined || truncated !== undefined) {
+    return { filename, rowCount, truncated };
+  }
+  // A streamed export carries no count headers: read the row count from the file so a cut-off
+  // at the export cap is still reported.
+  const counted = await countCsvDataRows(blob);
+  if (counted === undefined) return { filename };
+  return {
+    filename,
+    rowCount: counted,
+    truncated: counted >= EXPORT_ROW_CAP,
+    derivedFromFile: true,
+  };
 }

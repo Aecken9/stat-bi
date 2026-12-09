@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ApiError, post } from '../../api/client';
 import { describeError } from '../../api/errors';
 import type { components } from '../../api/types';
+import { useAnnounce } from '../../state/announce';
 import { useSessionBudgetStore } from '../../state/sessionBudget';
 import { theme } from '../../theme';
 import { EvidenceBadge, Term, VerdictPill } from '../explain';
@@ -51,6 +52,7 @@ export function WhatChangedBrief({
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  useAnnounce(!loading && data?.headline ? `What changed: ${data.headline}` : null);
 
   const recordTests = useSessionBudgetStore((s) => s.recordTests);
 
@@ -123,6 +125,7 @@ export function WhatChangedBrief({
       {/* Header Strip */}
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 xl:px-5">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">
+          <h2 className="m-0 inline-flex text-sm font-normal">
           <button
             type="button"
             data-testid="what-changed-toggle"
@@ -144,6 +147,7 @@ export function WhatChangedBrief({
             </svg>
             <span>What changed</span>
           </button>
+          </h2>
 
           {data?.comparison_window && (
             <span
@@ -261,7 +265,7 @@ export function WhatChangedBrief({
                     >
                       <div className="space-y-2">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="tabular-nums rounded-sm bg-surface-muted px-1.5 py-0.5 font-mono text-[11px] font-semibold text-ink-secondary">
+                          <span className="tabular-nums rounded-sm bg-surface-muted px-1.5 py-0.5 font-mono text-[13px] font-semibold text-ink-secondary">
                             #{finding.rank}
                           </span>
                           <VerdictPill
@@ -271,7 +275,7 @@ export function WhatChangedBrief({
                             size="sm"
                           />
                           <EvidenceBadge level={finding.evidence_level} size="sm" />
-                          <span className="rounded-sm border border-border bg-surface px-1.5 py-0.5 text-[11px] text-ink-muted">
+                          <span className="rounded-sm border border-border bg-surface px-1.5 py-0.5 text-[13px] text-ink-muted">
                             {FAMILY_LABELS[finding.category]}
                           </span>
                         </div>
@@ -302,11 +306,11 @@ export function WhatChangedBrief({
                               finding.verdict.unit,
                             )}
                           </span>
-                          <span className="font-mono text-[11px] text-ink-muted">
+                          <span className="font-mono text-[13px] text-ink-muted">
                             {formatStatLabel('q', finding.q_value)}
                           </span>
                           {finding.dollar_impact && (
-                            <span className="rounded-sm bg-surface px-1.5 py-0.5 font-mono text-[11px] font-medium text-ink">
+                            <span className="rounded-sm bg-surface px-1.5 py-0.5 font-mono text-[13px] font-medium text-ink">
                               {formatAssociatedUsdPerMonth(finding.dollar_impact.per_month)}
                             </span>
                           )}

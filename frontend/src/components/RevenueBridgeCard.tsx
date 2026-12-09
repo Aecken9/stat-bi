@@ -4,6 +4,7 @@ import { isUsingMocks } from '../api/client';
 import type { components } from '../api/types';
 import { PlotlyChart } from '../charts/PlotlyChart';
 import { useDashboardStore } from '../state/lens';
+import { LoadingBlock } from './LoadingBlock';
 import { usePanel, type PanelState } from '../state/usePanel';
 import { semanticColors, theme } from '../theme';
 import { EvidenceBadge, Term, VerdictPill } from './explain';
@@ -297,7 +298,7 @@ export function RevenueBridgeCard({ onInspectSql, onRetry }: RevenueBridgeCardPr
             {response?.comparison_window && (
               <span
                 data-testid="bridge-window"
-                className="tabular-nums rounded-sm bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-secondary"
+                className="tabular-nums rounded-sm bg-surface-muted px-2 py-0.5 text-[13px] font-medium text-ink-secondary"
               >
                 {response.comparison_window}
               </span>
@@ -316,7 +317,7 @@ export function RevenueBridgeCard({ onInspectSql, onRetry }: RevenueBridgeCardPr
               />
             )}
             {slot.loading && response && (
-              <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[11px] font-medium text-accent-ink">
+              <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[13px] font-medium text-accent-ink">
                 Updating…
               </span>
             )}
@@ -332,7 +333,7 @@ export function RevenueBridgeCard({ onInspectSql, onRetry }: RevenueBridgeCardPr
             <div
               role="group"
               aria-label="Bridge target"
-              className="inline-flex rounded-sm border border-border bg-surface-muted p-0.5 text-[11px]"
+              className="inline-flex rounded-sm border border-border bg-surface-muted p-0.5 text-[13px]"
             >
               {(['revenue', 'net_profit'] as const).map((value) => (
                 <button
@@ -374,16 +375,12 @@ export function RevenueBridgeCard({ onInspectSql, onRetry }: RevenueBridgeCardPr
         ) : slot.notice ? (
           <EmptyPanel notice={slot.notice} heightPx={CHART_HEIGHT_PX} />
         ) : !data || !plot ? (
-          <div
-            style={{ height: `${CHART_HEIGHT_PX}px` }}
-            className="flex animate-pulse items-center justify-center rounded-md bg-surface-muted/60 text-xs text-ink-muted"
-          >
-            Loading the bridge…
-          </div>
+          <LoadingBlock heightPx={CHART_HEIGHT_PX}>Loading the bridge…</LoadingBlock>
         ) : (
           <div
-            className={`grid grid-cols-1 gap-4 transition-opacity xl:grid-cols-[3fr_2fr] ${
-              slot.loading ? 'opacity-60' : 'opacity-100'
+            aria-busy={slot.loading}
+            className={`grid grid-cols-1 gap-4 xl:grid-cols-[3fr_2fr] ${
+              slot.loading ? 'cursor-progress' : ''
             }`}
           >
             <div className="min-w-0">
@@ -400,7 +397,7 @@ export function RevenueBridgeCard({ onInspectSql, onRetry }: RevenueBridgeCardPr
                   {summary}
                 </p>
               )}
-              <table className="w-full tabular-nums text-[11px]" data-testid="bridge-table">
+              <table className="w-full tabular-nums text-[13px]" data-testid="bridge-table">
                 <thead>
                   <tr className="border-b border-border text-left text-ink-muted">
                     <th scope="col" className="py-1 pr-2 font-medium">
@@ -433,7 +430,7 @@ export function RevenueBridgeCard({ onInspectSql, onRetry }: RevenueBridgeCardPr
                           {fmtUsd(step.effect_usd, true)}{' '}
                           <span className="text-ink-muted">({fmtPct(step.effect_pct)})</span>
                           {overlay && (
-                            <div className="text-[10px] text-ink-muted">
+                            <div className="text-[13px] text-ink-muted">
                               {interval?.ci_low_usd != null && interval.ci_high_usd != null
                                 ? `[${fmtUsd(interval.ci_low_usd, true)}, ${fmtUsd(interval.ci_high_usd, true)}]`
                                 : 'exact'}
@@ -458,7 +455,7 @@ export function RevenueBridgeCard({ onInspectSql, onRetry }: RevenueBridgeCardPr
                 </tbody>
               </table>
               {overlay && (
-                <p className="text-[11px] leading-snug text-ink-muted">
+                <p className="text-[13px] leading-snug text-ink-muted">
                   Brackets: <Term id="confidence_interval">
                     {Math.round(overlay.ci_level * 100)}% intervals
                   </Term> from{' '}
@@ -466,13 +463,13 @@ export function RevenueBridgeCard({ onInspectSql, onRetry }: RevenueBridgeCardPr
                   resamples). Calendar days are exact.
                 </p>
               )}
-              <p className="text-[11px] leading-snug text-ink-muted">
+              <p className="text-[13px] leading-snug text-ink-muted">
                 The factors multiply to {target === 'net_profit' ? 'net profit' : 'revenue'}, and
                 their shares add up to the total change.
                 {data.segment_note ? ` The bridge ${data.segment_note}.` : ''}
               </p>
               {overlay && (
-                <details className="text-[11px] text-ink-muted" data-testid="bridge-details">
+                <details className="text-[13px] text-ink-muted" data-testid="bridge-details">
                   <summary className="cursor-pointer select-none font-medium text-ink-secondary hover:text-ink">
                     Statistical details
                   </summary>

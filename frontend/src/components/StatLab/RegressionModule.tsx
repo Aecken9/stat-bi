@@ -803,7 +803,7 @@ export function RegressionModule({
                   <span className="inline-flex items-center gap-1.5">
                     <label
                       htmlFor="regression-outcome"
-                      className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                      className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted"
                     >
                       Outcome (Y)
                     </label>
@@ -813,7 +813,7 @@ export function RegressionModule({
                     />
                   </span>
                   {activeOutcomeHint && (
-                    <span className="text-[10px] text-ink-muted">
+                    <span className="text-[13px] text-ink-muted">
                       {activeOutcomeHint}
                     </span>
                   )}
@@ -838,7 +838,7 @@ export function RegressionModule({
                   <span className="inline-flex items-center gap-1.5">
                     <label
                       htmlFor="regression-family"
-                      className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                      className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted"
                     >
                       Model Family
                     </label>
@@ -847,7 +847,7 @@ export function RegressionModule({
                       label="Explain Model Family"
                     />
                   </span>
-                  <span className="text-[10px] text-ink-muted">Auto</span>
+                  <span className="text-[13px] text-ink-muted">Auto</span>
                 </div>
                 <select
                   id="regression-family"
@@ -876,14 +876,14 @@ export function RegressionModule({
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div>
                 <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                  <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
                     <span>Primary Predictors (Naive &amp; Adjusted)</span>
                     <ConceptButton
                       id="input_predictors"
                       label="Explain Primary Predictors (drivers)"
                     />
                   </span>
-                  <span className="text-[11px] text-ink-muted">
+                  <span className="text-[13px] text-ink-muted">
                     {predictors.length} selected (min 1)
                   </span>
                 </div>
@@ -916,14 +916,14 @@ export function RegressionModule({
 
               <div>
                 <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                  <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
                     <span>Confounder Controls (Adjusted Model Only)</span>
                     <ConceptButton
                       id="driver_vs_confounder"
                       label="Explain Driver vs. Confounder Controls"
                     />
                   </span>
-                  <span className="text-[11px] text-ink-muted">
+                  <span className="text-[13px] text-ink-muted">
                     {controls.length} selected
                   </span>
                 </div>
@@ -960,7 +960,7 @@ export function RegressionModule({
                 data-testid="regression-control-roles"
                 className="rounded-md border border-border bg-surface-subtle px-3 py-2.5"
               >
-                <legend className="px-1 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                <legend className="px-1 text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
                   When was each control measured?
                 </legend>
                 <p className="text-xs text-ink-muted">
@@ -991,7 +991,7 @@ export function RegressionModule({
               <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs">
                 {basisAvailable && (
                   <label className="inline-flex items-center gap-2 text-ink">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                    <span className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
                       Outcome per
                     </span>
                     <select
@@ -1177,7 +1177,7 @@ export function RegressionModule({
               data-testid="regression-treatment-card"
               className="rounded-lg border border-border bg-surface p-4 shadow-card"
             >
-              <div className="text-[11px] font-medium text-ink-muted">
+              <div className="text-[13px] font-medium text-ink-muted">
                 <Term id="adjusted_association">Adjusted association</Term>
                 {treatmentName ? ` · ${treatmentName}` : ''}
               </div>
@@ -1203,7 +1203,7 @@ export function RegressionModule({
               className="rounded-lg border border-border bg-surface p-4 shadow-card"
             >
               <div
-                className="text-[11px] font-medium text-ink-muted"
+                className="text-[13px] font-medium text-ink-muted"
                 title="E-value (VanderWeele & Ding 2017): the risk ratio a hidden confounder would need with both the treatment and the outcome to explain the association away."
               >
                 Hidden-confounder strength needed (E-value)
@@ -1223,7 +1223,7 @@ export function RegressionModule({
             </div>
 
             <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
-              <div className="text-[11px] font-medium text-ink-muted">
+              <div className="text-[13px] font-medium text-ink-muted">
                 Treatment explained by controls (<Term id="vif">VIF</Term>)
               </div>
               <div className="mt-1 flex items-center gap-2">
@@ -1232,7 +1232,7 @@ export function RegressionModule({
                 </span>
                 {isFiniteNumber(response.treatment_vif) && (
                   <span
-                    className="inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[11px] font-semibold"
+                    className="inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[13px] font-semibold"
                     style={
                       response.treatment_vif >= TREATMENT_VIF_WARN
                         ? {
@@ -1255,7 +1255,7 @@ export function RegressionModule({
             </div>
 
             <div className="rounded-lg border border-border bg-surface p-4 shadow-card">
-              <div className="text-[11px] font-medium text-ink-muted">Observations (n)</div>
+              <div className="text-[13px] font-medium text-ink-muted">Observations (n)</div>
               <div className="mt-1 tabular-nums text-xl font-semibold text-ink">
                 {formatInt(response.fit.n)}
               </div>
@@ -1325,7 +1325,7 @@ export function RegressionModule({
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
-                    <thead className="border-b border-border text-[11px] font-semibold text-ink-muted">
+                    <thead className="border-b border-border text-[13px] font-semibold text-ink-muted">
                       <tr>
                         <th className="px-2 py-1.5">Model</th>
                         <th className="px-2 py-1.5 text-right">Estimate (95% CI)</th>
@@ -1340,7 +1340,7 @@ export function RegressionModule({
                             <span className="font-semibold text-ink">
                               {formatEffect(row.estimate, runFamily, usd)}
                             </span>{' '}
-                            <span className="text-[11px] text-ink-muted">
+                            <span className="text-[13px] text-ink-muted">
                               {formatInterval(row.ci_low, row.ci_high, (v) =>
                                 formatEffect(v, runFamily, usd),
                               )}
@@ -1498,11 +1498,11 @@ export function RegressionModule({
           {/* Coefficient & VIF Tables */}
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
             <div className="overflow-x-auto rounded-lg border border-border bg-surface shadow-card xl:col-span-2">
-              <div className="border-b border-border bg-surface-subtle px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+              <div className="border-b border-border bg-surface-subtle px-4 py-2.5 text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
                 Coefficient Comparison
               </div>
               <table className="w-full text-left text-xs">
-                <thead className="border-b border-border bg-surface-subtle/50 text-[11px] font-semibold text-ink-muted">
+                <thead className="border-b border-border bg-surface-subtle/50 text-[13px] font-semibold text-ink-muted">
                   <tr>
                     <th className="px-4 py-2">Term</th>
                     <th className="px-4 py-2 text-right">
@@ -1523,7 +1523,7 @@ export function RegressionModule({
                       <td className="px-4 py-2 font-mono text-xs font-medium text-ink">
                         <span>{formatTermLabel(dataset, row.term)}</span>
                         {row.reversed && (
-                          <span className="ml-2 rounded-sm border border-critical/30 bg-critical-subtle px-1.5 py-0.5 font-sans text-[10px] font-semibold text-critical">
+                          <span className="ml-2 rounded-sm border border-critical/30 bg-critical-subtle px-1.5 py-0.5 font-sans text-[13px] font-semibold text-critical">
                             Sign flip
                           </span>
                         )}
@@ -1534,7 +1534,7 @@ export function RegressionModule({
                             <span className="font-medium text-ink">
                               {formatCoef(row.naive.estimate, 3, true)}
                             </span>{' '}
-                            <span className="text-[11px] text-ink-muted">
+                            <span className="text-[13px] text-ink-muted">
                               {formatInterval(row.naive.ci_low, row.naive.ci_high, (v) =>
                                 formatCoef(v, 2),
                               )}
@@ -1550,7 +1550,7 @@ export function RegressionModule({
                             <span className="font-semibold text-ink">
                               {formatCoef(row.adjusted.estimate, 3, true)}
                             </span>{' '}
-                            <span className="text-[11px] text-ink-muted">
+                            <span className="text-[13px] text-ink-muted">
                               {formatInterval(
                                 row.adjusted.ci_low,
                                 row.adjusted.ci_high,
@@ -1572,11 +1572,11 @@ export function RegressionModule({
             </div>
 
             <div className="overflow-x-auto rounded-lg border border-border bg-surface shadow-card">
-              <div className="border-b border-border bg-surface-subtle px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+              <div className="border-b border-border bg-surface-subtle px-4 py-2.5 text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
                 <Term id="vif">VIF</Term> Diagnostics
               </div>
               <table className="w-full text-left text-xs">
-                <thead className="border-b border-border bg-surface-subtle/50 text-[11px] font-semibold text-ink-muted">
+                <thead className="border-b border-border bg-surface-subtle/50 text-[13px] font-semibold text-ink-muted">
                   <tr>
                     <th className="px-4 py-2">Term</th>
                     <th className="px-4 py-2 text-right">VIF</th>
@@ -1603,7 +1603,7 @@ export function RegressionModule({
                           </td>
                           <td className="px-4 py-2 text-right">
                             <span
-                              className={`inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[11px] font-medium ${
+                              className={`inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[13px] font-medium ${
                                 flagged
                                   ? 'border-warning/30 bg-warning-subtle text-warning'
                                   : 'border-signal/25 bg-signal-subtle text-signal'
@@ -1619,7 +1619,7 @@ export function RegressionModule({
                   )}
                 </tbody>
               </table>
-              <p className="border-t border-border px-4 py-2 text-[11px] text-ink-muted">
+              <p className="border-t border-border px-4 py-2 text-[13px] text-ink-muted">
                 One row per input. A factor with several levels shows GVIF^(1/df), so the same
                 &lt; 5 rule applies.
               </p>

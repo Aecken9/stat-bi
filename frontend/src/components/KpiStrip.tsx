@@ -420,7 +420,7 @@ function KpiDetails({
   return (
     // A popover below the summary, so opening one tile does not stretch the whole row.
     <details
-      className="group relative text-[11px] text-ink-muted"
+      className="group relative text-[13px] text-ink-muted"
       data-testid={`kpi-details-${kpi.id}`}
     >
       <summary className="cursor-pointer select-none font-medium text-ink-secondary hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
@@ -466,11 +466,11 @@ function LensFooter({
           detail={verdictDetail(verdict, perDay)}
         />
         {tested && (
-          <span className="tabular-nums text-[11px] text-ink-muted">{fmtP(verdict.p_value)}</span>
+          <span className="tabular-nums text-[13px] text-ink-muted">{fmtP(verdict.p_value)}</span>
         )}
       </div>
       {tested ? (
-        <div className="tabular-nums text-[11px] leading-snug text-ink-secondary">
+        <div className="tabular-nums text-[13px] leading-snug text-ink-secondary">
           <Term id="interval_change_vs_level" className="font-medium text-ink-muted">
             {Math.round(verdict.ci_level * 100)}% CI of the change
           </Term>{' '}
@@ -483,10 +483,10 @@ function LensFooter({
           {perDay ? ' per day' : ''}
         </div>
       ) : (
-        <div className="text-[11px] leading-snug text-ink-muted">{verdict.method}</div>
+        <div className="text-[13px] leading-snug text-ink-muted">{verdict.method}</div>
       )}
       {verdict.threshold != null && (
-        <div className="tabular-nums text-[11px] leading-snug text-ink-muted">
+        <div className="tabular-nums text-[13px] leading-snug text-ink-muted">
           <Term id="tost">Worth acting on</Term>: ±
           {fmtVerdictValue(verdict.threshold, verdict.unit, false)}
           {perDay ? ' per day' : ''}
@@ -584,7 +584,7 @@ export function KpiStrip({
             role="alert"
             className="flex flex-wrap items-center gap-2 rounded-md border border-warning/30 bg-warning-subtle px-3.5 py-2 text-xs text-warning"
           >
-            <span className="rounded-sm bg-surface/80 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide">
+            <span className="rounded-sm bg-surface/80 px-1.5 py-0.5 text-[13px] font-semibold uppercase tracking-wide">
               Audit unavailable
             </span>
             <span className="text-ink-secondary">{blindspotsError}</span>
@@ -632,8 +632,9 @@ export function KpiStrip({
         </div>
       ) : (
         <div
-          className={`grid grid-cols-1 gap-grid-gap transition-opacity sm:grid-cols-2 lg:grid-cols-5 ${
-            isRefetching ? 'opacity-65' : 'opacity-100'
+          aria-busy={isRefetching}
+          className={`grid grid-cols-1 gap-grid-gap sm:grid-cols-2 lg:grid-cols-5 ${
+            isRefetching ? 'cursor-progress' : ''
           }`}
         >
           {kpis.map((kpi, index) => {
@@ -667,7 +668,7 @@ export function KpiStrip({
                         aria-label={`Change ${lensChip(kpi, verdict)}`}
                         data-testid={`kpi-delta-${kpi.id}`}
                         style={chipStyle(verdict)}
-                        className="inline-flex shrink-0 items-center rounded-sm border px-1.5 py-0.5 tabular-nums text-[11px] font-medium"
+                        className="inline-flex shrink-0 items-center rounded-sm border px-1.5 py-0.5 tabular-nums text-[13px] font-medium"
                       >
                         {lensChip(kpi, verdict)}
                       </span>
@@ -676,10 +677,10 @@ export function KpiStrip({
                         aria-label={delta.label}
                         title={kpi.delta_pct === null ? delta.label : undefined}
                         data-testid={`kpi-delta-${kpi.id}`}
-                        className={`inline-flex shrink-0 items-center gap-0.5 rounded-sm border px-1.5 py-0.5 tabular-nums text-[11px] font-medium ${deltaToneClasses}`}
+                        className={`inline-flex shrink-0 items-center gap-0.5 rounded-sm border px-1.5 py-0.5 tabular-nums text-[13px] font-medium ${deltaToneClasses}`}
                       >
                         {delta.arrow !== null && (
-                          <span aria-hidden="true" className="text-[9px]">
+                          <span aria-hidden="true" className="text-[13px]">
                             {delta.arrow}
                           </span>
                         )}

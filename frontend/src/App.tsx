@@ -33,6 +33,7 @@ import { usePanel } from './state/usePanel';
 import { datasetLabel } from './state/datasetLabel';
 import { DEFAULT_DATASET } from './state/urlSync';
 import { holdsUserView } from './tour/restore';
+import { LiveAnnouncer } from './components/LiveAnnouncer';
 
 type HealthResponse = components['schemas']['HealthResponse'];
 type Dataset = components['schemas']['Dataset'];
@@ -520,6 +521,18 @@ export default function App() {
 
   return (
     <div className="flex min-h-screen bg-canvas text-ink">
+      {/* First stop for keyboard users: jump over the rail and the filter bar. */}
+      <a
+        href="#main-content"
+        onClick={(event) => {
+          event.preventDefault();
+          document.getElementById('main-content')?.focus();
+        }}
+        className="sr-only z-[60] rounded-md bg-accent px-4 py-2 text-sm font-semibold text-surface focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-accent"
+      >
+        Skip to main content
+      </a>
+      <LiveAnnouncer />
       {/* Left Navigation Rail */}
       <aside
         aria-label="Primary navigation"
@@ -540,7 +553,7 @@ export default function App() {
           </div>
         </div>
 
-        <nav className="flex-1 space-y-1 p-2 xl:p-3">
+        <nav aria-label="Views" className="flex-1 space-y-1 p-2 xl:p-3">
           {NAV_ITEMS.map((item) => {
             const isActive = activeNav === item.id;
             return (
@@ -558,13 +571,13 @@ export default function App() {
                 <NavIcon id={item.id} />
                 <div className="min-w-0 xl:flex-1">
                   <div className="flex items-center justify-center gap-2 xl:justify-between">
-                    <span className="text-[11px] font-medium leading-tight xl:text-sm">
+                    <span className="text-[13px] font-medium leading-tight xl:text-sm">
                       {item.label}
                     </span>
                     {item.id === 'dashboard' &&
                       lens === 'statistical' &&
                       navBadgeCount > 0 && (
-                        <span className="tabular-nums absolute right-1.5 top-1 rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-semibold leading-none text-surface xl:static">
+                        <span className="tabular-nums absolute right-1.5 top-1 rounded-full bg-accent px-1.5 py-0.5 text-[13px] font-semibold leading-none text-surface xl:static">
                           {navBadgeCount}
                         </span>
                       )}
@@ -583,7 +596,7 @@ export default function App() {
           {!isUploadDataset && audit.error ? (
             <div
               title="Audit unavailable"
-              className="rounded-md border border-warning/30 bg-warning-subtle px-1 py-2 text-center text-[10px] font-medium text-warning xl:px-3 xl:text-left xl:text-[11px]"
+              className="rounded-md border border-warning/30 bg-warning-subtle px-1 py-2 text-center text-[13px] font-medium text-warning xl:px-3 xl:text-left xl:text-[13px]"
             >
               <span className="xl:hidden">No audit</span>
               <span className="hidden xl:inline">Audit unavailable</span>
@@ -600,15 +613,16 @@ export default function App() {
                     )
                   : handleInspectSql('Blindspot Auditor', audit.data?.sql ?? [])
               }
-              aria-label={isUploadDataset ? 'Inspect Overview SQL' : 'Inspect Audit SQL'}
               title={isUploadDataset ? 'Inspect Overview SQL' : 'Inspect Audit SQL'}
-              className="flex w-full flex-col items-center justify-between gap-1 rounded-md border border-border bg-surface-subtle px-1 py-2 text-[11px] font-medium xl:flex-row xl:px-3 xl:text-xs text-ink-secondary transition-colors hover:border-border-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex w-full flex-col items-center justify-between gap-1 rounded-md border border-border bg-surface-subtle px-1 py-2 text-[13px] font-medium xl:flex-row xl:px-3 xl:text-xs text-ink-secondary transition-colors hover:border-border-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <span className="xl:hidden">SQL</span>
-              <span className="hidden xl:inline">
+              <span aria-hidden="true" className="xl:hidden">
+                SQL
+              </span>
+              <span className="sr-only xl:not-sr-only">
                 {isUploadDataset ? 'Inspect Overview SQL' : 'Inspect Audit SQL'}
               </span>
-              <span className="tabular-nums rounded-sm bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+              <span className="tabular-nums rounded-sm bg-surface-muted px-1.5 py-0.5 font-mono text-[13px] text-ink-muted">
                 {isUploadDataset
                   ? (overview?.sql.length ?? 0)
                   : (audit.data?.sql.length ?? 0)}
@@ -622,17 +636,17 @@ export default function App() {
           >
             <div className="flex items-center justify-center text-xs font-medium text-ink-secondary xl:justify-between">
               <span className="hidden xl:inline">Data Source</span>
-              <span className="rounded-sm bg-accent-subtle px-1.5 py-0.5 font-mono text-[11px] text-accent-ink">
+              <span className="rounded-sm bg-accent-subtle px-1.5 py-0.5 font-mono text-[13px] text-accent-ink">
                 {mocksEnabled ? 'MOCK' : 'API'}
               </span>
             </div>
-            <p className="mt-1 truncate font-mono text-[11px] text-ink-secondary xl:hidden">
+            <p className="mt-1 truncate font-mono text-[13px] text-ink-secondary xl:hidden">
               {healthLabel.split(' · ')[0]}
             </p>
-            <p className="mt-1 hidden truncate font-mono text-[11px] text-ink-secondary xl:block">
+            <p className="mt-1 hidden truncate font-mono text-[13px] text-ink-secondary xl:block">
               {healthLabel}
             </p>
-            <p className="mt-0.5 hidden text-[11px] text-ink-muted xl:block">
+            <p className="mt-0.5 hidden text-[13px] text-ink-muted xl:block">
               DuckDB semantic layer
             </p>
           </div>
@@ -654,7 +668,7 @@ export default function App() {
         {/* Guided Tour Banner Slot (L-TOUR) */}
         <div data-slot="guided-tour" />
 
-        <main className="flex-1 p-4 xl:p-6">
+        <main id="main-content" tabIndex={-1} className="flex-1 p-4 outline-none xl:p-6">
           {activeNav === 'dashboard' && (
             <div className="mx-auto w-full max-w-[1800px] space-y-6">
               {isUploadDataset ? (
@@ -780,7 +794,7 @@ export default function App() {
                               {ds.source === 'builtin' ? ds.name : datasetLabel(ds.id, datasets)}
                             </span>
                             <span
-                              className={`rounded-sm px-2 py-0.5 text-[11px] font-medium ${
+                              className={`rounded-sm px-2 py-0.5 text-[13px] font-medium ${
                                 ds.source === 'builtin'
                                   ? 'bg-signal-subtle text-signal'
                                   : 'bg-accent-subtle text-accent-ink'
@@ -793,7 +807,7 @@ export default function App() {
                             {Object.entries(ds.row_counts).map(([table, count]) => (
                               <span
                                 key={table}
-                                className="tabular-nums rounded-sm border border-border bg-surface px-2 py-0.5 font-mono text-[11px] text-ink-secondary"
+                                className="tabular-nums rounded-sm border border-border bg-surface px-2 py-0.5 font-mono text-[13px] text-ink-secondary"
                               >
                                 {table}: {count.toLocaleString()}
                               </span>

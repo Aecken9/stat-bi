@@ -97,7 +97,7 @@ export function SchemaPanel({
     if (entries.length === 0) return null;
     return (
       <div className="space-y-1">
-        <div className="px-2 pt-2 text-[11px] font-semibold uppercase tracking-wide text-ink-muted">
+        <div className="px-2 pt-2 text-[13px] font-semibold uppercase tracking-wide text-ink-muted">
           {heading} ({entries.length})
         </div>
         {entries.map(({ obj, matchedColumns }) => {
@@ -150,13 +150,13 @@ export function SchemaPanel({
                 {checkedCount > 0 && (
                   <span
                     title={`${checkedCount} checked in working set`}
-                    className="tabular-nums shrink-0 rounded-full bg-accent-subtle px-1.5 py-0.5 text-[10px] font-semibold leading-none text-accent-ink"
+                    className="tabular-nums shrink-0 rounded-full bg-accent-subtle px-1.5 py-0.5 text-[13px] font-semibold leading-none text-accent-ink"
                   >
                     {checkedCount}
                   </span>
                 )}
 
-                <span className="tabular-nums shrink-0 font-mono text-[11px] text-ink-muted">
+                <span className="tabular-nums shrink-0 font-mono text-[13px] text-ink-muted">
                   {obj.row_count.toLocaleString()}
                 </span>
               </div>
@@ -164,7 +164,7 @@ export function SchemaPanel({
               {isExpanded && (
                 <div className="ml-4 mt-0.5 space-y-0.5 border-l border-border pl-2 pb-1">
                   <div className="flex items-center justify-between px-1 py-0.5">
-                    <span className="text-[11px] text-ink-muted">
+                    <span className="text-[13px] text-ink-muted">
                       {matchedColumns.length}{' '}
                       {matchedColumns.length === 1 ? 'column' : 'columns'}
                     </span>
@@ -172,7 +172,7 @@ export function SchemaPanel({
                       type="button"
                       data-testid={`schema-insert-select-${obj.name}`}
                       onClick={() => onInsertSelectForTable(obj)}
-                      className="rounded-sm px-1.5 py-0.5 text-[11px] font-medium text-accent-ink hover:bg-accent-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      className="rounded-sm px-1.5 py-0.5 text-[13px] font-medium text-accent-ink hover:bg-accent-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                     >
                       Insert SELECT
                     </button>
@@ -260,7 +260,7 @@ export function SchemaPanel({
             <path d="M10.5 10.5L13.5 13.5" strokeLinecap="round" />
           </svg>
         </div>
-        <p className="mt-1.5 text-[11px] text-ink-muted">
+        <p className="mt-1.5 text-[13px] text-ink-muted">
           Check columns for the working set; click any name to insert at cursor.
         </p>
       </div>

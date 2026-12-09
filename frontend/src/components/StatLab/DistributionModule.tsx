@@ -654,7 +654,7 @@ export function DistributionModule({
                 <div className="flex items-center gap-1.5">
                   <label
                     htmlFor="distribution-metric"
-                    className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                    className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted"
                   >
                     Metric
                   </label>
@@ -680,7 +680,7 @@ export function DistributionModule({
 
               {novaCart && (
                 <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                  <div className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
                     Segment
                   </div>
                   <div
@@ -712,7 +712,7 @@ export function DistributionModule({
               )}
 
               <div>
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                <div className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
                   <Term id="qq_plot">Q-Q Scale</Term>
                 </div>
                 <div
@@ -752,7 +752,7 @@ export function DistributionModule({
               </button>
             </div>
 
-            <p className="mt-2.5 text-[11px] text-ink-muted">
+            <p className="mt-2.5 text-[13px] text-ink-muted">
               {novaCart ? (
                 <>
                   Separate Retail and Wholesale by customer segment instead of dropping top orders.
@@ -801,7 +801,7 @@ export function DistributionModule({
               {novaCart && (
                 <span
                   data-testid="distribution-active-segment"
-                  className="rounded-sm border border-border bg-surface-subtle px-2 py-0.5 text-[11px] font-medium text-ink-secondary"
+                  className="rounded-sm border border-border bg-surface-subtle px-2 py-0.5 text-[13px] font-medium text-ink-secondary"
                 >
                   Segment:{' '}
                   <strong className="font-semibold text-ink">
@@ -813,11 +813,11 @@ export function DistributionModule({
                   </strong>
                 </span>
               )}
-              <span className="rounded-sm border border-border bg-surface-subtle px-2 py-0.5 text-[11px] text-ink-secondary">
+              <span className="rounded-sm border border-border bg-surface-subtle px-2 py-0.5 text-[13px] text-ink-secondary">
                 {fenceMethodLabel(response.fence_method)}
               </span>
             </div>
-            <span className="text-[11px] font-medium text-ink-secondary">
+            <span className="text-[13px] font-medium text-ink-secondary">
               {isMoneyMetric
                 ? 'The mean is what adds up to revenue; the median is the typical order.'
                 : 'The mean is what adds up to the total; the median is the typical observation.'}
@@ -835,17 +835,17 @@ export function DistributionModule({
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             <div className="overflow-x-auto rounded-lg border border-border bg-surface shadow-card lg:col-span-2">
               <div className="flex items-center justify-between border-b border-border bg-surface-subtle px-4 py-2.5">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                <span className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
                   Location Estimator Comparison
                 </span>
                 {loading && (
-                  <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[11px] font-medium text-accent-ink">
+                  <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[13px] font-medium text-accent-ink">
                     Updating…
                   </span>
                 )}
               </div>
               <table className="w-full text-left text-xs">
-                <thead className="border-b border-border bg-surface-subtle/50 text-[11px] font-semibold text-ink-muted">
+                <thead className="border-b border-border bg-surface-subtle/50 text-[13px] font-semibold text-ink-muted">
                   <tr>
                     <th className="px-4 py-2">Estimator</th>
                     <th className="px-4 py-2 text-right">Value</th>
@@ -893,7 +893,7 @@ export function DistributionModule({
                     <tr className="hover:bg-surface-subtle/60">
                       <td className="px-4 py-2.5 font-medium text-ink">
                         Excl. top 1%{' '}
-                        <span className="text-[11px] font-normal text-ink-muted">
+                        <span className="text-[13px] font-normal text-ink-muted">
                           (robustness check · {formatInt(top1TailRow.n_removed)} rows)
                         </span>
                       </td>
@@ -918,7 +918,7 @@ export function DistributionModule({
 
             <div className="grid grid-cols-2 gap-3 rounded-lg border border-border bg-surface p-4 shadow-card">
               <div>
-                <div className="text-[11px] font-medium text-ink-muted">
+                <div className="text-[13px] font-medium text-ink-muted">
                   <Term id="skewness">Skewness (γ₁)</Term>
                 </div>
                 <div
@@ -929,7 +929,7 @@ export function DistributionModule({
                 </div>
                 <span
                   data-testid="distribution-skew-badge"
-                  className={`mt-1 inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[10px] font-semibold ${
+                  className={`mt-1 inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[13px] font-semibold ${
                     tailDominated || isHeavilySkewed
                       ? 'border-warning/30 bg-warning-subtle text-warning'
                       : 'border-border bg-surface-subtle text-ink-secondary'
@@ -946,7 +946,7 @@ export function DistributionModule({
               </div>
 
               <div>
-                <div className="text-[11px] font-medium text-ink-muted">
+                <div className="text-[13px] font-medium text-ink-muted">
                   <Term id="kurtosis">Excess Kurtosis</Term>
                 </div>
                 <div
@@ -955,7 +955,7 @@ export function DistributionModule({
                 >
                   {formatSigFigs(response.summary.kurtosis, 3)}
                 </div>
-                <div className="mt-1 text-[11px] text-ink-muted">
+                <div className="mt-1 text-[13px] text-ink-muted">
                   {tailDominated
                     ? `Driven by a few ${rowNoun}`
                     : 'Normal = 0'}
@@ -963,14 +963,14 @@ export function DistributionModule({
               </div>
 
               <div>
-                <div className="text-[11px] font-medium text-ink-muted">
+                <div className="text-[13px] font-medium text-ink-muted">
                   Sample Size (n)
                 </div>
                 <div className="mt-1 tabular-nums text-lg font-semibold text-ink">
                   {formatInt(response.summary.n)}
                 </div>
                 {novaCart && (
-                  <div className="text-[11px] text-ink-muted">
+                  <div className="text-[13px] text-ink-muted">
                     {response.segment === 'retail'
                       ? 'Retail segment'
                       : response.segment === 'wholesale'
@@ -981,7 +981,7 @@ export function DistributionModule({
               </div>
 
               <div>
-                <div className="text-[11px] font-medium text-ink-muted">
+                <div className="text-[13px] font-medium text-ink-muted">
                   <Term id="outlier_fences">Flagged ({response.fence_method ?? 'iqr'})</Term>
                 </div>
                 <div
@@ -990,7 +990,7 @@ export function DistributionModule({
                 >
                   {formatInt(response.outliers.length)}
                 </div>
-                <div className="text-[11px] tabular-nums text-ink-muted">
+                <div className="text-[13px] tabular-nums text-ink-muted">
                   {nIqrOutliers !== null && response.fence_method === 'medcouple'
                     ? `vs. ${formatInt(nIqrOutliers)} classic 1.5×IQR`
                     : nMedcoupleOutliers !== null && response.fence_method === 'iqr'
@@ -1012,7 +1012,7 @@ export function DistributionModule({
                   ? 'Amber bar gathers the top 1% overflow tail above the 99th percentile.'
                   : 'Distribution with Median (typical) and Mean (revenue-additive) markers.'}
               </p>
-              <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-border bg-surface-subtle px-3 py-1.5 text-[11px]">
+              <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-border bg-surface-subtle px-3 py-1.5 text-[13px]">
                 <span className="inline-flex items-center gap-1.5 tabular-nums font-medium text-accent-ink">
                   <span
                     aria-hidden="true"
@@ -1073,7 +1073,7 @@ export function DistributionModule({
                 <div
                   role="group"
                   aria-label="Q-Q plot scale"
-                  className="inline-flex rounded-sm border border-border bg-surface-muted p-0.5 text-[11px]"
+                  className="inline-flex rounded-sm border border-border bg-surface-muted p-0.5 text-[13px]"
                 >
                   {QQ_OPTIONS.map((opt) => (
                     <button
@@ -1100,7 +1100,7 @@ export function DistributionModule({
               {clippedPoints.length > 0 && (
                 <div
                   data-testid="distribution-qq-clipped-banner"
-                  className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/30 bg-warning-subtle px-3 py-1.5 text-[11px] text-warning"
+                  className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/30 bg-warning-subtle px-3 py-1.5 text-[13px] text-warning"
                 >
                   <span>
                     <strong>{formatInt(clippedPoints.length)}</strong> extreme{' '}
@@ -1157,12 +1157,12 @@ export function DistributionModule({
                       {formatSigFigs(response.concentration.top_0_1_pct_share, 3)}% of{' '}
                       {totalNoun}
                     </span>
-                    <span className="tabular-nums rounded-sm border border-border bg-surface-subtle px-2 py-1 text-[11px] font-medium text-ink-secondary">
+                    <span className="tabular-nums rounded-sm border border-border bg-surface-subtle px-2 py-1 text-[13px] font-medium text-ink-secondary">
                       Top 1%{top1Rows !== null ? ` (${formatInt(top1Rows)})` : ''} ={' '}
                       {formatSigFigs(response.concentration.top_1_pct_share, 3)}%
                     </span>
                     {gini !== null && (
-                      <span className="tabular-nums rounded-sm border border-border bg-surface-subtle px-2 py-1 text-[11px] text-ink-muted">
+                      <span className="tabular-nums rounded-sm border border-border bg-surface-subtle px-2 py-1 text-[13px] text-ink-muted">
                         <Term id="gini_coefficient">Gini</Term> {formatSigFigs(gini, 3)}
                       </span>
                     )}
@@ -1190,7 +1190,7 @@ export function DistributionModule({
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
                   <Term id="top_tail_trimming">Top-Tail Sensitivity</Term>
                 </h4>
-                <span className="rounded-sm border border-border bg-surface-subtle px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-ink-secondary">
+                <span className="rounded-sm border border-border bg-surface-subtle px-2 py-0.5 text-[13px] font-semibold uppercase tracking-wide text-ink-secondary">
                   Robustness check
                 </span>
               </div>
@@ -1213,7 +1213,7 @@ export function DistributionModule({
               </div>
               {response.tail_sensitivity && response.tail_sensitivity.length > 0 && (
                 <div className="mt-2 overflow-x-auto rounded-md border border-border">
-                  <table className="w-full text-left text-[11px]">
+                  <table className="w-full text-left text-[13px]">
                     <thead className="border-b border-border bg-surface-subtle text-ink-muted">
                       <tr>
                         <th className="px-2.5 py-1.5">Top removed</th>
@@ -1250,16 +1250,16 @@ export function DistributionModule({
           <div className="overflow-x-auto rounded-lg border border-border bg-surface shadow-card">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-subtle px-4 py-2.5">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                <span className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
                   Top Flagged Observations ({fenceMethodLabel(response.fence_method)})
                 </span>
-                <span className="tabular-nums text-[11px] text-ink-muted">
+                <span className="tabular-nums text-[13px] text-ink-muted">
                   Showing {topOutliers.length} of {formatInt(response.outliers.length)}
                 </span>
               </div>
               <div
                 data-testid="distribution-fence-comparison"
-                className="flex flex-wrap items-center gap-2 tabular-nums text-[11px] text-ink-secondary"
+                className="flex flex-wrap items-center gap-2 tabular-nums text-[13px] text-ink-secondary"
               >
                 {nMedcoupleOutliers !== null && (
                   <span
@@ -1297,12 +1297,12 @@ export function DistributionModule({
               </div>
             </div>
             {flagColumn && (
-              <p className="border-b border-border bg-warning-subtle px-4 py-2 text-[11px] text-warning">
+              <p className="border-b border-border bg-warning-subtle px-4 py-2 text-[13px] text-warning">
                 In a 0/1 column the fence flags every rare value: they are uncommon, not wrong.
               </p>
             )}
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-border bg-surface-subtle/50 text-[11px] font-semibold text-ink-muted">
+              <thead className="border-b border-border bg-surface-subtle/50 text-[13px] font-semibold text-ink-muted">
                 <tr>
                   <th className="px-4 py-2">Record ID</th>
                   <th className="px-4 py-2 text-right">Value</th>

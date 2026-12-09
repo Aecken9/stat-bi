@@ -109,14 +109,14 @@ export function DatasetOverview({
       <section className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border bg-surface px-5 py-4 shadow-card">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded-sm bg-accent-subtle px-2 py-0.5 font-mono text-[11px] font-semibold text-accent-ink">
+            <span className="rounded-sm bg-accent-subtle px-2 py-0.5 font-mono text-[13px] font-semibold text-accent-ink">
               Uploaded CSV
             </span>
             <h2 className="truncate text-base font-semibold tracking-tight text-ink">
               {datasetName}
             </h2>
             {loading && (
-              <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[11px] font-medium text-accent-ink">
+              <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[13px] font-medium text-accent-ink">
                 Updating…
               </span>
             )}
@@ -148,7 +148,7 @@ export function DatasetOverview({
             </span>
           </div>
           {hasDateFilter && overview.date_column && (
-            <p className="text-[11px] text-ink-muted">
+            <p className="text-[13px] text-ink-muted">
               These cards profile the whole table. The date range filters Stat Lab
               analyses.
             </p>

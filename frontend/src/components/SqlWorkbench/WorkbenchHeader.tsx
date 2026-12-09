@@ -49,6 +49,37 @@ export function WorkbenchHeader({
   const dataButtonRef = useRef<HTMLButtonElement>(null);
   const menuId = useId();
   const limitSelectId = useId();
+  const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  // Opening the list moves focus to the current source, so the arrow keys work at once.
+  useEffect(() => {
+    if (!dataMenuOpen) return;
+    const selectedIndex = Math.max(
+      0,
+      datasets.findIndex((d) => d.id === activeDatasetId),
+    );
+    optionRefs.current[selectedIndex]?.focus();
+  }, [dataMenuOpen, datasets, activeDatasetId]);
+
+  function handleOptionKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    const options = optionRefs.current.filter((o): o is HTMLButtonElement => o !== null);
+    if (options.length === 0) return;
+    const current = options.findIndex((o) => o === document.activeElement);
+    let next: number | null = null;
+    if (event.key === 'ArrowDown') next = (current + 1) % options.length;
+    else if (event.key === 'ArrowUp') next = (current - 1 + options.length) % options.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = options.length - 1;
+    else if (event.key === 'Tab') {
+      // Leaving the list closes it; focus then moves on from the Data button.
+      setDataMenuOpen(false);
+      dataButtonRef.current?.focus();
+      return;
+    }
+    if (next === null) return;
+    event.preventDefault();
+    options[next].focus();
+  }
 
   useEffect(() => {
     dataPopoverOpenRef.current = dataMenuOpen;
@@ -95,7 +126,7 @@ export function WorkbenchHeader({
       {/* Left: Title, Data switcher button, active dataset & row count */}
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <div className="flex shrink-0 items-center gap-2">
-          <span className="rounded-sm bg-accent-subtle px-1.5 py-0.5 font-mono text-[11px] font-semibold text-accent-ink">
+          <span className="rounded-sm bg-accent-subtle px-1.5 py-0.5 font-mono text-[13px] font-semibold text-accent-ink">
             SQL
           </span>
           <h2
@@ -118,6 +149,12 @@ export function WorkbenchHeader({
             aria-expanded={dataMenuOpen}
             aria-controls={menuId}
             onClick={() => setDataMenuOpen((prev) => !prev)}
+            onKeyDown={(event) => {
+              if (event.key === 'ArrowDown' && !dataMenuOpen) {
+                event.preventDefault();
+                setDataMenuOpen(true);
+              }
+            }}
             className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-surface-subtle px-2.5 py-1 text-xs font-medium text-ink transition-colors hover:border-border-strong hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
             <svg
@@ -149,33 +186,41 @@ export function WorkbenchHeader({
 
           {dataMenuOpen && (
             <div
-              id={menuId}
-              role="listbox"
-              aria-label="Choose dataset source"
               data-testid="sql-data-menu"
               className="absolute left-0 top-full z-40 mt-1.5 w-80 rounded-md border border-border bg-surface p-1.5 shadow-elevated"
             >
-              <div className="border-b border-border px-2 pb-1.5 pt-0.5 text-[11px] font-semibold uppercase tracking-wide text-ink-muted">
+              <div aria-hidden="true" className="border-b border-border px-2 pb-1.5 pt-0.5 text-[13px] font-semibold uppercase tracking-wide text-ink-muted">
                 Available data sources
               </div>
-              <div className="mt-1 max-h-64 space-y-0.5 overflow-y-auto">
+              <div
+                id={menuId}
+                role="listbox"
+                aria-label="Choose dataset source"
+                className="mt-1 max-h-64 space-y-0.5 overflow-y-auto"
+                onKeyDown={handleOptionKeyDown}
+              >
                 {datasets.length === 0 ? (
                   <p className="px-2 py-2 text-xs text-ink-muted">
                     No datasets loaded.
                   </p>
                 ) : (
-                  datasets.map((ds) => {
+                  datasets.map((ds, index) => {
                     const selected = ds.id === activeDatasetId;
                     const rows = datasetTotalRows(ds);
                     return (
                       <button
                         key={ds.id}
+                        ref={(el) => {
+                          optionRefs.current[index] = el;
+                        }}
                         type="button"
+                        tabIndex={selected ? 0 : -1}
                         role="option"
                         aria-selected={selected}
                         data-testid={`sql-data-option-${ds.id}`}
                         onClick={() => {
                           setDataMenuOpen(false);
+                          dataButtonRef.current?.focus();
                           if (ds.id !== activeDatasetId) {
                             onSelectDataset(ds.id);
                           }
@@ -188,12 +233,12 @@ export function WorkbenchHeader({
                       >
                         <div className="min-w-0 flex-1">
                           <div className="truncate font-medium">{ds.name}</div>
-                          <div className="mt-0.5 font-mono text-[11px] text-ink-muted">
+                          <div className="mt-0.5 font-mono text-[13px] text-ink-muted">
                             {ds.id} · {rows.toLocaleString()} rows
                           </div>
                         </div>
                         <span
-                          className={`shrink-0 rounded-sm px-1.5 py-0.5 text-[10px] font-semibold ${
+                          className={`shrink-0 rounded-sm px-1.5 py-0.5 text-[13px] font-semibold ${
                             ds.source === 'builtin'
                               ? 'bg-signal-subtle text-signal'
                               : 'bg-accent-subtle text-accent-ink'
@@ -219,7 +264,7 @@ export function WorkbenchHeader({
             {displayName}
           </span>
           <span
-            className={`shrink-0 rounded-sm px-1.5 py-0.5 text-[10px] font-medium ${
+            className={`shrink-0 rounded-sm px-1.5 py-0.5 text-[13px] font-medium ${
               sourceKind === 'builtin'
                 ? 'bg-signal-subtle text-signal'
                 : 'bg-accent-subtle text-accent-ink'
@@ -228,7 +273,7 @@ export function WorkbenchHeader({
             {sourceKind === 'builtin' ? 'Built-in' : 'CSV'}
           </span>
           {totalRows !== null && (
-            <span className="tabular-nums hidden shrink-0 font-mono text-[11px] text-ink-muted xl:inline">
+            <span className="tabular-nums hidden shrink-0 font-mono text-[13px] text-ink-muted xl:inline">
               {totalRows.toLocaleString()} rows
             </span>
           )}
@@ -240,7 +285,7 @@ export function WorkbenchHeader({
         <div className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-surface-subtle px-2 py-1 text-xs">
           <label
             htmlFor={limitSelectId}
-            className="text-[11px] font-medium text-ink-muted"
+            className="text-[13px] font-medium text-ink-muted"
           >
             Limit
           </label>
@@ -275,7 +320,7 @@ export function WorkbenchHeader({
             <path d="M2.5 2l7.5 4-7.5 4V2z" />
           </svg>
           <span>{running ? 'Running…' : 'Run'}</span>
-          <kbd className="hidden rounded-sm bg-surface/20 px-1 py-0.5 font-mono text-[10px] font-normal text-surface/90 xl:inline">
+          <kbd className="hidden rounded-sm bg-black/20 px-1 py-0.5 font-mono text-[13px] font-normal text-surface xl:inline">
             Ctrl+↵
           </kbd>
         </button>

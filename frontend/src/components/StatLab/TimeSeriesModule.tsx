@@ -572,7 +572,7 @@ export function TimeSeriesModule({
                 <div className="flex items-center gap-1.5">
                   <label
                     htmlFor="timeseries-metric"
-                    className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                    className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted"
                   >
                     Metric
                   </label>
@@ -600,7 +600,7 @@ export function TimeSeriesModule({
                 <div className="w-[195px]">
                   <label
                     htmlFor="timeseries-statistic"
-                    className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                    className="block text-[13px] font-semibold uppercase tracking-wider text-ink-muted"
                   >
                     Statistic
                   </label>
@@ -624,7 +624,7 @@ export function TimeSeriesModule({
                 <div className="flex items-center gap-1.5">
                   <label
                     htmlFor="timeseries-freq"
-                    className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                    className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted"
                   >
                     Frequency
                   </label>
@@ -649,7 +649,7 @@ export function TimeSeriesModule({
                 <div className="flex items-center gap-1.5">
                   <label
                     htmlFor="timeseries-horizon"
-                    className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted"
+                    className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted"
                   >
                     Horizon ({freq === 'W' ? 'weeks' : 'days'})
                   </label>
@@ -673,7 +673,7 @@ export function TimeSeriesModule({
                   aria-describedby={horizonValid ? undefined : 'timeseries-horizon-error'}
                 />
                 {!horizonValid && (
-                  <p id="timeseries-horizon-error" className="mt-1 text-[11px] text-critical">
+                  <p id="timeseries-horizon-error" className="mt-1 text-[13px] text-critical">
                     Enter a whole number, 1–365.
                   </p>
                 )}
@@ -690,7 +690,7 @@ export function TimeSeriesModule({
             </div>
 
             {supportsDeviceFilter && (
-              <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border/70 pt-2.5 text-[11px] text-ink-muted">
+              <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border/70 pt-2.5 text-[13px] text-ink-muted">
                 <span className="inline-flex items-center gap-1 font-semibold uppercase tracking-wider">
                   Global device filter
                   <ConceptButton
@@ -783,7 +783,7 @@ export function TimeSeriesModule({
                       backgroundColor: semanticColors.adjusted.bg,
                       borderColor: semanticColors.adjusted.border,
                     }}
-                    className="inline-flex items-center rounded-sm border px-2 py-0.5 text-[11px] font-medium"
+                    className="inline-flex items-center rounded-sm border px-2 py-0.5 text-[13px] font-medium"
                   >
                     Latency:{' '}
                     {activeRunStatistic === 'mean' ? (
@@ -880,7 +880,7 @@ export function TimeSeriesModule({
                   className="rounded-md border border-border bg-surface-subtle px-3.5 py-2.5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-1.5">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                    <span className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
                       <Term id="level_shift">Level-Shift Intervention</Term>
                     </span>
                     {response.level_shift?.removed_from_stl && (
@@ -890,7 +890,7 @@ export function TimeSeriesModule({
                           backgroundColor: semanticColors.adjusted.bg,
                           borderColor: semanticColors.adjusted.border,
                         }}
-                        className="rounded-sm border px-1.5 py-0.5 text-[10px] font-semibold"
+                        className="rounded-sm border px-1.5 py-0.5 text-[13px] font-semibold"
                       >
                         Removed from STL
                       </span>
@@ -904,7 +904,7 @@ export function TimeSeriesModule({
                           on {response.level_shift.date}
                         </span>
                       </div>
-                      <div className="mt-0.5 tabular-nums text-[11px] text-ink-secondary">
+                      <div className="mt-0.5 tabular-nums text-[13px] text-ink-secondary">
                         Trend- &amp; weekday-adjusted · <Term id="confidence_interval">95% CI</Term>:{' '}
                         {formatInterval(
                           response.level_shift.ci_low,
@@ -925,7 +925,7 @@ export function TimeSeriesModule({
                   data-testid="timeseries-cusum-p"
                   className="rounded-md border border-border bg-surface-subtle px-3.5 py-2.5"
                 >
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                  <div className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
                     <Term id="bootstrap">Block-Bootstrap</Term>{' '}
                     <Term id="cusum">CUSUM</Term>
                   </div>
@@ -934,7 +934,7 @@ export function TimeSeriesModule({
                       <div className="mt-1 tabular-nums text-sm font-semibold text-ink">
                         {formatCusumP(response.cusum_p.value, response.cusum_p)}
                       </div>
-                      <div className="mt-0.5 tabular-nums text-[11px] text-ink-secondary">
+                      <div className="mt-0.5 tabular-nums text-[13px] text-ink-secondary">
                         {response.cusum_p.block_length != null
                           ? `Block length ${response.cusum_p.block_length} ${periodUnitLabel}`
                           : 'Automatic block length'}
@@ -954,7 +954,7 @@ export function TimeSeriesModule({
                   className="rounded-md border border-border bg-surface-subtle px-3.5 py-2.5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-1.5">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                    <span className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
                       <Term id="residual_spread">Residual Spread</Term>
                     </span>
                     {response.variance_change && (
@@ -972,7 +972,7 @@ export function TimeSeriesModule({
                                 borderColor: semanticColors.neutral.border,
                               }
                         }
-                        className="rounded-sm border px-1.5 py-0.5 text-[10px] font-semibold"
+                        className="rounded-sm border px-1.5 py-0.5 text-[13px] font-semibold"
                       >
                         {response.variance_change.detected ? 'Spread shifted' : 'Spread stable'}
                       </span>
@@ -990,7 +990,7 @@ export function TimeSeriesModule({
                           </span>
                         )}
                       </div>
-                      <div className="mt-0.5 tabular-nums text-[11px] text-ink-secondary">
+                      <div className="mt-0.5 tabular-nums text-[13px] text-ink-secondary">
                         {formatVarianceP(response.variance_change.p_value)} on{' '}
                         <Term id="residuals">STL residuals</Term>
                       </div>
@@ -1030,7 +1030,7 @@ export function TimeSeriesModule({
                           backgroundColor: semanticColors.adjusted.bg,
                           borderColor: semanticColors.adjusted.border,
                         }}
-                        className="inline-flex items-center rounded-sm border px-2 py-0.5 text-[11px] font-medium"
+                        className="inline-flex items-center rounded-sm border px-2 py-0.5 text-[13px] font-medium"
                       >
                         Step removed before STL
                       </span>
@@ -1059,7 +1059,7 @@ export function TimeSeriesModule({
                   </p>
                 </div>
                 {loading && (
-                  <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[11px] font-medium text-accent-ink">
+                  <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[13px] font-medium text-accent-ink">
                     Updating…
                   </span>
                 )}
@@ -1110,7 +1110,7 @@ export function TimeSeriesModule({
                             backgroundColor: semanticColors.adjusted.bg,
                             borderColor: semanticColors.adjusted.border,
                           }}
-                          className="inline-flex items-center rounded-sm border px-2 py-0.5 text-[11px] font-medium"
+                          className="inline-flex items-center rounded-sm border px-2 py-0.5 text-[13px] font-medium"
                         >
                           Post-break fit from {response.forecast_fit_from}
                         </span>
@@ -1128,7 +1128,7 @@ export function TimeSeriesModule({
 
                 {lastForecast && (
                   <div className="rounded-md border border-border bg-surface-subtle px-3 py-1.5 text-right text-xs">
-                    <div className="text-[11px] text-ink-muted">
+                    <div className="text-[13px] text-ink-muted">
                       Horizon end ({lastForecast.date})
                     </div>
                     <div className="tabular-nums font-semibold text-ink">
@@ -1149,7 +1149,7 @@ export function TimeSeriesModule({
                   className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface-subtle px-3.5 py-2 text-xs"
                 >
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                    <span className="text-[13px] font-semibold uppercase tracking-wider text-ink-muted">
                       <Term id="rolling_origin_backtest">Rolling-origin backtest</Term>
                     </span>
                     <span
@@ -1189,7 +1189,7 @@ export function TimeSeriesModule({
                       95% PI covered {(response.backtest.coverage_95 * 100).toFixed(1)}%
                     </span>
                   </div>
-                  <span className="tabular-nums text-[11px] text-ink-muted">
+                  <span className="tabular-nums text-[13px] text-ink-muted">
                     {response.backtest.windows} rolling origins ·{' '}
                     {response.backtest.horizon ?? response.forecast.length}-step horizon
                   </span>
