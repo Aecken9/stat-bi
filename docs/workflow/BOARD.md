@@ -59,7 +59,7 @@ From 2026-12-05 (user): lean on Gemini again (quota full): Gemini reviews and fi
 | L-VIZ | W6b | G / Neon | `backend/app/routers/channel_economics.py`, new `services/viz_*.py`, additive trend/KPI updates in `routers/{charts,kpis}.py`, `frontend/src/components/{ChannelEconomics*,DashboardGrid,KpiStrip,HeaderBar}.tsx`, `frontend/src/{charts,state}/**`, `dashboard-channel-economics` + trend mocks (shared-file rules: `briefs/W6-COMMON.md`) | L-CONTRACT-W6 | `briefs/W6-L-VIZ.md` | briefed |
 | L-INSIGHTS | W6b | G / Neon | `backend/app/routers/insights.py`, new `services/insights*.py`, `backend/tests/test_insights_*.py`, `frontend/src/components/insights/**`, additive session-budget state + `App.tsx`/`HeaderBar.tsx` slots, `insights-*.json` mocks (shared-file rules: `briefs/W6-COMMON.md`) | L-CONTRACT-W6 | `briefs/W6-L-INSIGHTS.md` | briefed |
 | L-DID | W6b | C / Sonnet | `backend/app/routers/event_impact.py`, new `services/did.py`, additive `event_impact` options in `services/profiler.py` & `routers/datasets.py`, `backend/tests/test_*did*` + `test_api_event_impact.py`, `StatLab/EventImpactModule.tsx`, additive 5th tab in `StatLabWorkbench.tsx` + `urlSync.ts`, `statlab-event-impact` mock (shared-file rules: `briefs/W6-COMMON.md`) | L-CONTRACT-W6 | `briefs/W6-L-DID.md` | briefed |
-| L-SQL-API | W6b | C / Sonnet | `backend/app/routers/sql_workbench.py`, `backend/app/services/{sql_workbench,sql_guard}.py`, `backend/tests/test_sql_*.py`, additive `SqlTimeoutError` handler in `main.py`, `sql-*.json` mocks (shared-file rules: `briefs/W6-COMMON.md`) | L-CONTRACT-W6 | `briefs/W6-L-SQL-API.md` | briefed |
+| L-SQL-API | W6b | C / Sonnet | `backend/app/routers/sql_workbench.py`, `backend/app/services/{sql_workbench,sql_guard}.py`, `backend/tests/test_sql_*.py`, additive `SqlTimeoutError` handler in `main.py`, `sql-*.json` mocks (shared-file rules: `briefs/W6-COMMON.md`) | L-CONTRACT-W6 | `briefs/W6-L-SQL-API.md` | review |
 | L-SQL-UI | W6b | G / Neon | `frontend/src/components/SqlWorkbench/**`, additive triggers in `HeaderBar.tsx` & `SqlDrawer.tsx` & `App.tsx`, CodeMirror deps in `frontend/package*.json` (shared-file rules: `briefs/W6-COMMON.md`) | L-CONTRACT-W6 | `briefs/W6-L-SQL-UI.md` | briefed |
 
 ## Contract Change Requests
@@ -83,6 +83,8 @@ From 2026-12-05 (user): lean on Gemini again (quota full): Gemini reviews and fi
 | 16 | L-KPI | `docs/contracts/API.md` (mock list, line 15) | Add `dashboard-chart-revenue_bridge` to the mock-name list. Then L-KPI (or the orchestrator) copies `frontend/src/mocks/w5/dashboard-chart-revenue_bridge.json`, already the full live response, to `frontend/src/mocks/dashboard-chart-revenue_bridge.json` | Wave 5 pin 3 says L-KPI adds the name to the mock list when the bridge serves real numbers, but the W5b lanes may not edit `docs/contracts/**`. `test_mock_files_match_the_names_in_api_md` fails if the main fixture exists without the name, so the card's mock mode reads the `w5/` example for now. **Also asks approval for the `backend/tests/test_schemas.py` edits already on the branch** (W5b-COMMON wants a CCR for any schema-test change; pins 0, 2 and 3 force all four): (a) the KPI fixture test checks the verdict's interval on the change instead of `lens` (pin 2 drops `lens`); (b) the T1 fixture test reads `verdict.state == "inconclusive"` and the verdict p within 5e-3 of the pooled p (clustering moves it, 0.3081 to 0.3126 live); (c) `test_w5_example_changes_its_fixture` skips a `{}` patch (pin 0: the applied part leaves the patch); (d) the bridge stub test becomes `test_revenue_bridge_answers_with_the_pinned_models` (strict model validation of `data` and `lens_overlay`) | accepted (orchestrator, 2026-12-08): the test_schemas.py edits approved; the mock name, main fixture and ENDPOINTS entry added on master |
 | 17 | L-LENS-CARDS | `backend/tests/test_schemas.py` | In `test_w5_example_changes_its_fixture`, let a fully applied patch be `{}`: `patch = json.loads((W5_DIR / f"{name}.json").read_text(encoding="utf-8"))`, then `if name != BRIDGE and patch: assert w5(name) != load(name)`. Then empty `w5/dashboard-chart-channel.json`, `w5/dashboard-chart-campaigns.json` and `w5/dashboard-blindspots.json` | API.md pin 0 asks the lane that fills a field to remove that part from the `w5/` patch, but this lane fills all of those three patches, and an empty patch fails the test. They are left as they were, so `test_schemas` still validates their illustrative values (e.g. `tau_pp: 0.715`, the old Simpson wording) laid over the live fixtures. The trend patch keeps only `expected_range` (not delivered, see the handoff) | accepted 2026-12-08 (orchestrator): keep the fully applied patches, no `test_schemas.py` change; the trend patch keeps `expected_range` for W6 L-VIZ |
 | 18 | L-W5-POLISH | `docs/contracts/API.md` (Wave 2 pin 4 & Wave 5 pin 6), `frontend/src/components/StatLab/{types,HypothesisModule}.tsx`, `frontend/src/mocks/statlab-hypothesis.json` | Add a clustered t-test identifier (e.g. `two_proportion_cluster_t`) to the allowed `result.test` values for two-group binary hypothesis tests when `clustered_by` is set and the statistic is `t` (with `G − 1` df) instead of `z`, and decide whether `result.t` / `df` should replace or sit alongside `result.z` | API.md Wave 2 pin 4 currently allows only `two_proportion_z` for two-group binary results (Wave 5 pin 6 added only `quantile_diff`), and fixture key checks plus `BinaryHypothesisResult` in `frontend/src/components/StatLab/types.ts` pin `result.test == "two_proportion_z"` and `result.z`. Consequently `services/hypothesis.py` emits `result.test = "two_proportion_z"` even when `interpretation.details.statistics` reports clustered `t` (`t = -1.010`, `df = 6351`). Left unchanged to respect the contract | accepted (orchestrator, 2026-12-08): implemented in PR #31 (L-CONTRACT-W6) as `two_proportion_t_clustered` (`HypothesisTestName`); follow-up for L-LAB-TESTS owner in W6 to emit it |
+| 19 | L-SQL-API | `backend/tests/test_schemas.py` | Approve two edits beyond the pre-authorized `W6_STUB_ENDPOINTS` removal (already on the branch): (a) `test_w6_sql_export_stub_and_error_routes` drops its stub-export header asserts (kept: the 404 and event-impact cases); (b) in `test_sql_query_and_export_endpoints_enforce_sql_guard`, the literal-`?` case asserts `status in (200, 404)` instead of `200` | Both call the live SQL routes through the module `client`, which has no seeded database in CI, so a live route answers 404. The forbidden, syntax and `bad_filter` cases still pass without a database (`precheck_sql` runs before the dataset is opened). The live 200 and export headers are asserted in `test_sql_workbench.py` (`api_client`) | open |
+| 20 | L-SQL-API | `docs/contracts/API.md` (Wave 6 pin 4b.1), `docs/DESIGN.md` §6.1 | Decide the hard memory cap for workbench queries: either (a) run them in a worker process under an OS memory limit (Windows Job Object / `RLIMIT_AS`) that is killed on timeout, or (b) record that the pinned in-process design is accepted for a local single-user app with the residual risk below | **Security review (Claude cross-reviewer) still holds this as a BLOCKER (B3).** DuckDB 2.0.1 builds some values in one step that `conn.interrupt()` cannot stop and that `memory_limit` does not fully track. The guard now bounds every size-controlled function (`range`/`generate_series` lists, `repeat`, `lpad`/`rpad`, `list_resize`, `format`/`printf`, `bar`, `bitstring`) by a statement-wide 256 KB budget, but growth through `replace`/`regexp_replace` nesting and `\|\|` chains across CTE columns cannot be bounded statically: a 279-char nested `replace` reached 2.26 GB at 8 levels (10 GB extrapolated at 9). Only an OS-level cap closes it; that changes pin 4b's execution model, so it is not done in this lane | open |
 
 ## Handoff Log
 <!-- Append one block per finished lane, via docs/workflow/playbooks/lane-handoff.md -->
@@ -1125,3 +1127,61 @@ threshold defaults, any generator change).
 - Orchestrator decisions recorded in the W6 briefs (Decisions sections). CCR #18 accepted (`two_proportion_t_clustered`); L-LAB-TESTS emit is a W6 follow-up.
 - Follow-up: campaign hierarchy τ = 0 at REML makes campaigns pool fully to their channel; consider a weak prior on τ (W7 or later).
 - W6b dispatched: L-VIZ (G, API 8021 / Vite 5191), L-INSIGHTS (G, 8022/5192), L-DID (C, 8023/5193), L-SQL-API (C, 8024/5194), L-SQL-UI (G, 8025/5195). Cross-provider reviews: Claude reviews G lanes, Gemini reviews C lanes; L-SQL-API also gets a security review.
+
+### L-SQL-API — 2026-12-08 — Claude / Sonnet 5.5
+- Delivered:
+  - `backend/app/routers/sql_workbench.py`: live `GET /api/sql/schema/{dataset}`, `POST /api/sql/query` and `POST /api/sql/export` (pin 4a). The order is: `precheck_sql` (no database opened), then `bad_filter` on a parameter count mismatch or a string over 10,000 chars, then the hardened `get_conn(dataset, read_only=True)`, then `validate_sql(..., allowed_tables=<the dataset's main tables and views>)`, then execution. Unknown or unbuilt datasets return `404 dataset_not_found` with no server path. Export streams with `Content-Disposition`; small results take a buffered fast path with `X-StatLens-Row-Count` and `X-StatLens-Truncated`; a `BackgroundTask` closes the export.
+  - New `backend/app/services/sql_workbench.py` (pure):
+    - Catalog: `list_catalog` (views first, then tables, alphabetical, with exact `COUNT(*)`), `allowed_tables` and `column_role`.
+    - Execution: `QueryBudget` (a watchdog `threading.Timer` calls `conn.interrupt()` per DuckDB call from a shared 10 s budget; it is cancelled and joined), `run_query` (fetches `limit + 1` in cell-bounded batches with a 32 MB result cap) and `CsvExport`. `CsvExport` prefetches the first batch so early errors come back as JSON. A `weakref.finalize` gives back its slot and connection exactly once: on end, on error, on close, through a 600 s wall-clock watchdog, or on GC of a stream that never started.
+    - Limits and errors: a semaphore allows 4 concurrent queries, with a 0.5 s wait and then `408`. JSON and CSV cells are serialized per pin 4a. DuckDB errors become `sql_syntax_error` with a 1-based `line`/`column` re-based onto the unstripped SQL. Paths are redacted, and IO and permission errors get a fixed message.
+  - `backend/app/services/sql_guard.py` (all W6a tests still green):
+    - `precheck_sql` (`DEFERRED_CATALOG`).
+    - Proper CTE scoping: a CTE's body cannot see its own name, except in the recursive term. CTEs named after system views are refused, which closes a read of `duckdb_databases`/`pg_settings` paths and settings by shadowing.
+    - `SHOW <table>`, which the pin allows and W6a refused.
+    - Offline mode refuses system views.
+    - Statement-wide byte budget for size-controlled scalar functions (see CCR #20).
+    - `RecursionError` returns `sql_forbidden` instead of 500.
+  - `backend/app/main.py`: `SqlTimeoutError` returns `408 sql_timeout`.
+  - Tests:
+    - `backend/tests/test_sql_workbench.py`: 39 tests, live NovaCart and an upload.
+    - `backend/tests/test_sql_security.py`: 36 tests. The bypass battery has about 190 attacks, run through both endpoints, on NovaCart and on an upload. They also run straight on the hardened connection without the guard: 91 "primary" attacks must fail there by themselves, and the guard-only rest are information leaks or policy cases.
+    - Also covered: no side effects, upload isolation, resource exhaustion (timeout or memory error within 8 s, with no `Timer` threads left), dashboards answering while a workbench query times out, and slot release when a client disconnects before the stream starts or stops reading.
+  - `frontend/src/mocks/sql-schema-novacart.json`: regenerated from the live response (only `nullable` on `vw_order_values`/`vw_sessions` changed, because DuckDB reports view columns as nullable). `sql-query.json` already equals the live answer except `elapsed_ms`; a test asserts both.
+  - `backend/tests/test_schemas.py`: SQL names removed from `W6_STUB_ENDPOINTS` (pre-authorized), plus the two edits in CCR #19.
+- Verified:
+  - `cd backend && uv run ruff check .`: `All checks passed!`
+  - `uv run ruff format --check .`: `65 files already formatted`
+  - `uv run python -m pytest -q`: `1184 passed, 1 failed`. The failure is `test_traps.py::test_same_seed_builds_identical_tables`: its child process died with Windows `0xC0000142` (DLL init, the Smart App Control issue), and it passes alone (`1 passed`). The previous full run on this branch was `1183 passed`, 0 failed, 0 skipped.
+  - `cd frontend && npm ci && npm run lint && npm run build && VITE_USE_MOCKS=1 npm run build`: clean.
+  - `npx playwright test` on lane ports 8024/5194 (uncommitted `vite.lane.config.ts` and `playwright.lane.config.ts`): `15 passed`.
+  - Live uvicorn on :8024:
+    - File reads, multi-statement, `PRAGMA`, `COPY` and `current_setting` return `400 sql_forbidden` in under 0.15 s.
+    - A cross join returns `408` after 10.2 s, while the dashboard KPIs, trend and channel answer 200 in 0.10–0.46 s during it.
+    - A 59,000-row export streams in 1.0 s.
+    - After 6 disconnects mid-export, a query still answers in 0.09 s.
+- Measured (seeded NovaCart):
+  - Schema: 9 views, then 5 tables. `fact_sessions` 59,000, `fact_orders` 7,634, `total_rows` 71,272.
+  - Queries: `vw_sessions` with `limit=50` returns 50 rows, `truncated=true`. `WHERE channel = ?` with `["Paid Social"]` returns 8,794 rows, equal to a direct query.
+  - Export cap patched to 25: 25 rows, `X-StatLens-Truncated: true`.
+  - Timeout patched to 0.2 s: `408 sql_timeout`.
+  - DuckDB 2.0.1 hazards found: scalar `range(2e9)`, `list_resize([1], 5e8)` and `repeat([1,2,3], 3e8)` ignore `interrupt()` for over 120 s (now refused).
+  - What the primary control alone lets through, and the guard blocks: `PRAGMA database_list` (absolute db path), `duckdb_settings()` (temp dir path), `CHECKPOINT`, `VACUUM`, and `CREATE TEMP TABLE/MACRO`.
+- Deviations from brief / new deps:
+  - No new dependencies.
+  - Additions beyond the pins, in-lane:
+    - `precheck_sql` before the dataset is opened.
+    - Amplifier byte budget.
+    - Cap of 4 concurrent queries; a busy workbench returns `408 sql_timeout`.
+    - A 32 MB displayed-result cap that sets `truncated` with fewer than `limit` rows.
+    - 600 s export wall clock.
+    - 10,000-char parameter strings.
+  - An out-of-memory error maps to `400 sql_syntax_error`, because only three SQL codes exist.
+  - A timeout or out-of-memory error after streaming has started aborts the chunked response, so the client gets an incomplete download and no in-body marker (L-SQL-UI: treat a failed download as an error).
+  - CSV cells are not formula-escaped, to keep data exact.
+  - `role` for result columns comes from name and type only (no data read).
+- Open questions / follow-ups:
+  - **Security review: B1 (CTE shadowing) and B2 (slot leak) fixed and re-verified by the Claude cross-reviewer. B3 is still a blocker pending the CCR #20 decision** (OS-level memory cap vs. accepted residual risk). The re-review's non-blocking items are fixed: the deep-expression 500, the stalled-reader slot, summed `format` widths, lambdas over unsized lists, multibyte pad fills, and siblings counted.
+  - A path that contains an apostrophe can leak its tail in a non-IO DuckDB message. This is a small risk, since IO errors already get a fixed message.
+  - CCR #19 (`test_schemas.py` edits).
+  - Gemini cross-provider review is still due.
