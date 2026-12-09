@@ -1,4 +1,5 @@
 // Methods validation page (L-VALIDATE): it renders the committed simulation results.
+import AxeBuilder from '@axe-core/playwright';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { expect, kpiStrip, test } from './test';
@@ -35,7 +36,7 @@ test('Methods page shows every module with its simulation results', async ({ pag
   await page.getByRole('button', { name: /^Methods/ }).click();
   const view = page.getByTestId('methods-view');
   await expect(view).toBeVisible();
-  await expect(view.getByRole('heading', { name: 'Methods validation', level: 2 })).toBeVisible();
+  await expect(view.getByRole('heading', { name: 'Methods validation', level: 1 })).toBeVisible();
   // Neither the dashboard header nor its title applies to this page.
   await expect(page.getByRole('heading', { name: 'Executive BI Dashboard' })).toHaveCount(0);
   // The dashboard it replaced is gone while the page is open.
@@ -53,7 +54,7 @@ test('Methods page shows every module with its simulation results', async ({ pag
   for (const name of modules) {
     const section = page.getByTestId(`methods-module-${slug(name)}`);
     await expect(section, name).toBeVisible();
-    await expect(section.getByRole('heading', { name, level: 3 })).toBeVisible();
+    await expect(section.getByRole('heading', { name, level: 2 })).toBeVisible();
     const expected = results.checks.filter((c) => c.module === name).length;
     await expect(section.locator('tbody tr'), name).toHaveCount(expected);
     await expect(section.locator('[data-status]'), name).toHaveCount(expected);
@@ -88,4 +89,30 @@ test('leaving the Methods page returns to the dashboard, still on the Traditiona
     'aria-current',
     'page',
   );
+});
+
+test('Methods page has no serious accessibility violations', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: /^Methods/ }).click();
+  await expect(page.getByTestId('power-curves').locator('.js-plotly-plot').first()).toBeVisible();
+  const { violations } = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  const serious = violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
+  expect(
+    serious.map((v) => `${v.id}: ${v.nodes.slice(0, 4).map((n) => n.target.join(' '))}`),
+  ).toEqual([]);
+});
+
+test('starting the guided tour leaves the Methods page for the step it points at', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.getByTestId('tour-launcher').click();
+  await expect(page.getByTestId('guided-tour-bar')).toBeVisible();
+  await page.getByRole('button', { name: /^Methods/ }).click();
+  await expect(page.getByTestId('methods-view')).toBeVisible();
+
+  await page.getByTestId('guided-tour-bar').getByRole('button', { name: /next/i }).click();
+  await expect(page.getByTestId('methods-view')).toHaveCount(0);
 });

@@ -72,7 +72,7 @@ export function MethodsView({ results = validationResults }: MethodsViewProps) {
   return (
     <div data-testid="methods-view" className="mx-auto w-full max-w-[1440px] space-y-6">
       <header className="rounded-lg border border-border bg-surface p-card shadow-card">
-        <h2 className="text-lg font-semibold text-ink">Methods validation</h2>
+        <h1 className="text-lg font-semibold text-ink">Methods validation</h1>
         <p className="mt-2 max-w-[78ch] text-[13px] leading-relaxed text-ink-secondary">
           How often is each method wrong? To find out, we simulate datasets where we know the
           answer: no real difference, a difference of a known size, a planted paradox, a planted
@@ -97,9 +97,9 @@ export function MethodsView({ results = validationResults }: MethodsViewProps) {
       </header>
 
       <section aria-labelledby="methods-summary" className="space-y-3">
-        <h3 id="methods-summary" className="text-sm font-semibold text-ink">
+        <h2 id="methods-summary" className="text-sm font-semibold text-ink">
           At a glance
-        </h3>
+        </h2>
         <div className="flex flex-wrap items-center gap-3 text-[13px] text-ink-secondary">
           <span
             data-testid="methods-summary-count"
@@ -179,9 +179,9 @@ export function MethodsView({ results = validationResults }: MethodsViewProps) {
       </section>
 
       <section aria-labelledby="methods-how" className="space-y-3">
-        <h3 id="methods-how" className="text-sm font-semibold text-ink">
+        <h2 id="methods-how" className="text-sm font-semibold text-ink">
           How to read a row
-        </h3>
+        </h2>
         <dl className="grid grid-cols-1 gap-3 text-[13px] md:grid-cols-2 xl:grid-cols-5">
           {(Object.keys(METRIC_LABELS) as (keyof typeof METRIC_LABELS)[]).map((metric) => (
             <div key={metric} className="rounded-md border border-border bg-surface px-3 py-2">
@@ -203,9 +203,9 @@ export function MethodsView({ results = validationResults }: MethodsViewProps) {
       </section>
 
       <section aria-labelledby="methods-power" className="space-y-3">
-        <h3 id="methods-power" className="text-sm font-semibold text-ink">
+        <h2 id="methods-power" className="text-sm font-semibold text-ink">
           Power curves
-        </h3>
+        </h2>
         <p className="max-w-[78ch] text-[13px] leading-relaxed text-ink-secondary">
           <Term id="power">Power</Term> is how often a real effect is found. It climbs with the
           size of the effect; the dashed line is what theory predicts for the same data, and the
@@ -223,9 +223,9 @@ export function MethodsView({ results = validationResults }: MethodsViewProps) {
           className="scroll-mt-4 space-y-3 rounded-lg border border-border bg-surface p-card shadow-card"
         >
           <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h3 id={`methods-h-${slug(group.name)}`} className="text-sm font-semibold text-ink">
+            <h2 id={`methods-h-${slug(group.name)}`} className="text-sm font-semibold text-ink">
               {group.name}
-            </h3>
+            </h2>
             <span className="tabular-nums text-[13px] text-ink-secondary">
               {group.passed} of {group.guarantees} within target
               {group.checks.length > group.guarantees &&

@@ -173,8 +173,22 @@ export default function App() {
   const [methodsOpen, setMethodsOpen] = useState<boolean>(false);
   // What the main column shows: the Methods page, or the active section.
   const shownNav: NavSection | null = methodsOpen ? null : activeNav;
-  // Any navigation made elsewhere (a tour step, browser history) leaves the Methods page.
+  // Any navigation made elsewhere leaves the Methods page: a section change, browser history, or
+  // a button on the guided tour, whose steps point at the data views.
   useEffect(() => setMethodsOpen(false), [activeNav]);
+  useEffect(() => {
+    if (!methodsOpen) return;
+    const leave = () => setMethodsOpen(false);
+    const onClick = (event: MouseEvent) => {
+      if ((event.target as Element).closest('[data-testid="guided-tour-bar"]')) leave();
+    };
+    window.addEventListener('popstate', leave);
+    document.addEventListener('click', onClick, true);
+    return () => {
+      window.removeEventListener('popstate', leave);
+      document.removeEventListener('click', onClick, true);
+    };
+  }, [methodsOpen]);
 
   const [healthLabel, setHealthLabel] = useState<string>('Checking connection…');
   const [datasets, setDatasets] = useState<Dataset[]>([]);
@@ -701,7 +715,7 @@ export default function App() {
         )}
 
         {/* Guided Tour Banner Slot (L-TOUR) */}
-        <div data-slot="guided-tour" />
+        <div data-slot="guided-tour" hidden={methodsOpen} />
 
         <main id="main-content" tabIndex={-1} className="flex-1 p-4 outline-none xl:p-6">
           {shownNav === 'dashboard' && (
