@@ -726,8 +726,9 @@ First flagship NovaCart case: the **2026-08-12** mobile checkout latency step (`
     2. *Enough clusters* (`n_clusters >= 12`; when `G < 12`, uses `t(G - 1)` and fails this assumption with a caveat —
        wild cluster bootstrap is deferred to W7).
     3. *No serial correlation across relative weeks* (weekly gap inference handles arbitrary within-week correlation and
-       shared shocks, but assumes week-to-week gap residuals are approximately uncorrelated; note lag-1 residual
-       autocorrelation when `|r_1| > 0.4`).
+       shared shocks, but assumes week-to-week gap residuals are approximately uncorrelated). One-sided (orchestrator,
+       2026-12-09): `passed = false` only when the lag-1 residual autocorrelation `r_1 > 0.4` (positive correlation makes
+       the SE too small); when `r_1 < -0.4` it passes with a note that the SE is conservative; otherwise it passes.
     4. *No concurrent control shock* (reports `control_diff`).
 - **Response (`EventImpactResponse`):**
   - Echoes: `metric`, `event_date`, `segment_by`, `treated`, `control`, `freq`.
@@ -771,6 +772,12 @@ Because DuckDB shares one database instance per file per process (so per-cursor 
 second connection with different config fails), **the hardened read-only connection in `app.db.database.get_conn(...,
 read_only=True)` is the primary security control**, and `services/sql_guard.py` is the **second defense-in-depth
 layer**. Resource caps are mandatory on both NovaCart and upload connections.
+
+**Accepted residual risk (user decision, 2026-12-09, CCR #20):** a short query can build multi-GB scalar values
+(nested `replace()`, `||` chains across CTE columns) that `memory_limit` does not fully track and `interrupt()` cannot
+stop, so a hostile query can exhaust the API process's memory. No data is exposed. Accepted for the local single-user
+app; an OS-level sandbox (worker process with a hard memory cap, killed on timeout) is required before any shared or
+hosted deployment and is scheduled for W7 hardening.
 
 1. **Primary control — hardened read-only connection (`app.db.database.READ_ONLY_CONFIG`):**
    Every read-only connection (NovaCart and uploads) opens with `read_only=True` and:
