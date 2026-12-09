@@ -8,6 +8,7 @@ export interface SqlDrawerProps {
   title: string;
   traces: SqlTraceEntry[];
   onClose: () => void;
+  onOpenInWorkbench?: (entry: SqlTraceEntry) => void;
 }
 
 const SQL_KEYWORDS = new Set([
@@ -190,7 +191,13 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-export function SqlDrawer({ open, title, traces, onClose }: SqlDrawerProps) {
+export function SqlDrawer({
+  open,
+  title,
+  traces,
+  onClose,
+  onOpenInWorkbench,
+}: SqlDrawerProps) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -371,13 +378,25 @@ export function SqlDrawer({ open, title, traces, onClose }: SqlDrawerProps) {
                         </h3>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => void handleCopy(entryKey, entry.sql)}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-sm border border-border bg-surface-subtle px-2 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                      >
-                        {isCopied ? 'Copied' : 'Copy SQL'}
-                      </button>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {onOpenInWorkbench && (
+                          <button
+                            type="button"
+                            data-testid="open-trace-in-workbench"
+                            onClick={() => onOpenInWorkbench(entry)}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-sm border border-accent/35 bg-accent-subtle px-2 py-1 text-[11px] font-medium text-accent-ink transition-colors hover:bg-accent hover:text-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                          >
+                            Open in SQL Workbench
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handleCopy(entryKey, entry.sql)}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-sm border border-border bg-surface-subtle px-2 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        >
+                          {isCopied ? 'Copied' : 'Copy SQL'}
+                        </button>
+                      </div>
                     </div>
 
                     <pre className="overflow-x-auto p-4 font-mono text-xs leading-relaxed">
