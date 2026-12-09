@@ -187,14 +187,19 @@ export function countSqlPlaceholders(sql: string): number {
 export function formatSqlLiteral(value: unknown): string {
   if (value === null || value === undefined) return 'NULL';
   if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE';
-  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : 'NULL';
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return 'NULL';
+    // Wrap negative numbers so `10 - ?` never becomes `10 --5` (SQL line comment).
+    return value < 0 ? `(${value})` : String(value);
+  }
   const str = typeof value === 'string' ? value : JSON.stringify(value);
   return `'${str.replace(/'/g, "''")}'`;
 }
 
 /**
  * Splice parameter values into unquoted `?` placeholders so users who prefer
- * literal SQL can click "Inline parameters".
+ * literal SQL can click "Inline parameters". Pads with spaces when adjacent to
+ * operators or tokens so `10 -?` becomes `10 - (-5)` rather than a comment.
  */
 export function inlineSqlParameters(sql: string, params: unknown[]): string {
   const spans = findSqlPlaceholders(sql);
@@ -205,7 +210,14 @@ export function inlineSqlParameters(sql: string, params: unknown[]): string {
   for (const span of spans) {
     out += sql.slice(cursor, span.start);
     if (span.index < params.length) {
-      out += formatSqlLiteral(params[span.index]);
+      const literal = formatSqlLiteral(params[span.index]);
+      const prevChar = span.start > 0 ? sql[span.start - 1] : '';
+      const nextChar = span.end < sql.length ? sql[span.end] : '';
+      const needLeadingSpace =
+        prevChar !== '' && !/[\s(,]/.test(prevChar);
+      const needTrailingSpace =
+        nextChar !== '' && !/[\s),;.]/.test(nextChar);
+      out += `${needLeadingSpace ? ' ' : ''}${literal}${needTrailingSpace ? ' ' : ''}`;
     } else {
       out += '?';
     }

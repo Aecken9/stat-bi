@@ -16,6 +16,7 @@ export interface WorkbenchHeaderProps {
   onChangeLimit: (limit: number) => void;
   onRun: () => void;
   onDownloadCsv: () => void;
+  onCancelExport: () => void;
   onClose: () => void;
   closeButtonRef: React.RefObject<HTMLButtonElement>;
   dataPopoverOpenRef: React.MutableRefObject<boolean>;
@@ -38,6 +39,7 @@ export function WorkbenchHeader({
   onChangeLimit,
   onRun,
   onDownloadCsv,
+  onCancelExport,
   onClose,
   closeButtonRef,
   dataPopoverOpenRef,
@@ -278,33 +280,44 @@ export function WorkbenchHeader({
           </kbd>
         </button>
 
-        <button
-          type="button"
-          data-testid="sql-export-csv"
-          disabled={!canRun || exporting}
-          onClick={onDownloadCsv}
-          className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <svg
-            className="h-3.5 w-3.5 shrink-0"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.6"
-            aria-hidden="true"
+        {exporting ? (
+          <button
+            type="button"
+            data-testid="sql-export-cancel"
+            onClick={onCancelExport}
+            className="inline-flex items-center gap-1.5 rounded-sm border border-warning/40 bg-warning-subtle px-2.5 py-1.5 text-xs font-medium text-warning transition-colors hover:border-warning hover:bg-warning hover:text-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
-            <path
-              d="M8 2.5v7.5m0 0L5.25 7.25M8 10l2.75-2.75"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <path
-              d="M2.5 11.5v1.25A1.25 1.25 0 003.75 14h8.5a1.25 1.25 0 001.25-1.25V11.5"
-              strokeLinecap="round"
-            />
-          </svg>
-          <span>{exporting ? 'Exporting…' : 'Download CSV'}</span>
-        </button>
+            <span>Cancel export</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            data-testid="sql-export-csv"
+            disabled={!canRun}
+            onClick={onDownloadCsv}
+            className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <svg
+              className="h-3.5 w-3.5 shrink-0"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              aria-hidden="true"
+            >
+              <path
+                d="M8 2.5v7.5m0 0L5.25 7.25M8 10l2.75-2.75"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <path
+                d="M2.5 11.5v1.25A1.25 1.25 0 003.75 14h8.5a1.25 1.25 0 001.25-1.25V11.5"
+                strokeLinecap="round"
+              />
+            </svg>
+            <span>Download CSV</span>
+          </button>
+        )}
 
         <button
           ref={closeButtonRef}

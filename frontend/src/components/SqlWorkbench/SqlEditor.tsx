@@ -4,7 +4,6 @@ import {
   type CompletionContext,
   type CompletionResult,
 } from '@codemirror/autocomplete';
-import { indentWithTab } from '@codemirror/commands';
 import { StandardSQL, sql as sqlLang } from '@codemirror/lang-sql';
 import {
   Compartment,
@@ -514,6 +513,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
         return { from, options, validFor: /^[A-Za-z0-9_]*$/ };
       };
 
+      // Keep Tab free for keyboard focus navigation (WCAG 2.1.2 No Keyboard Trap).
       const runKeymap = Prec.highest(
         keymap.of([
           {
@@ -523,7 +523,6 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
               return true;
             },
           },
-          indentWithTab,
         ]),
       );
 
@@ -532,6 +531,9 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
         extensions: [
           runKeymap,
           basicSetup,
+          EditorView.contentAttributes.of({
+            'aria-label': 'SQL query editor',
+          }),
           sqlCompartmentRef.current.of(
             sqlLang({ dialect: StandardSQL, upperCaseKeywords: true }),
           ),
@@ -625,7 +627,6 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
       <div
         ref={containerRef}
         data-testid="sql-codemirror-editor"
-        aria-label="SQL query editor"
         className="h-48 min-h-[140px] w-full shrink-0 border-b border-border bg-surface lg:h-56"
       />
     );

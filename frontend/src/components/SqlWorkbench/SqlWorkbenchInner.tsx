@@ -67,11 +67,18 @@ export default function SqlWorkbenchInner({
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [error, setError] = useState<SqlErrorState | null>(null);
 
-  // Track whether the editor still needs a starter query once the schema arrives.
+  // Track whether the editor still needs a starter query once the schema arrives,
+  // and remember the last auto-generated starter so dataset switches preserve user edits.
   const needsDefaultQueryRef = useRef<boolean>(!initial.sql?.trim());
+  const lastDefaultSqlRef = useRef<string | null>(null);
   const editorRef = useRef<SqlEditorHandle>(null);
   const queryAbortRef = useRef<AbortController | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
+
+  // Focus the Close button once the lazy workbench mounts for predictable keyboard entry.
+  useEffect(() => {
+    closeButtonRef.current?.focus();
+  }, [closeButtonRef]);
 
   // Keep latest values in refs so Ctrl+Enter in CodeMirror always executes fresh state.
   const latestStateRef = useRef({
@@ -112,6 +119,7 @@ export default function SqlWorkbenchInner({
         if (needsDefaultQueryRef.current) {
           needsDefaultQueryRef.current = false;
           const starter = defaultQueryForSchema(res);
+          lastDefaultSqlRef.current = starter;
           setSql(starter);
         }
       })
@@ -127,12 +135,23 @@ export default function SqlWorkbenchInner({
 
   const handleSelectDataset = useCallback((nextDatasetId: string) => {
     queryAbortRef.current?.abort();
+    queryAbortRef.current = null;
     exportAbortRef.current?.abort();
-    needsDefaultQueryRef.current = true;
+    exportAbortRef.current = null;
+    setRunning(false);
+    setExporting(false);
+
+    const currentSql = latestStateRef.current.sql;
+    const isUnchangedDefault =
+      !currentSql.trim() || currentSql === lastDefaultSqlRef.current;
+    needsDefaultQueryRef.current = isUnchangedDefault;
+
     setActiveDatasetId(nextDatasetId);
     setSchema(null);
     setWorkingSet([]);
-    setParams([]);
+    if (isUnchangedDefault) {
+      setParams([]);
+    }
     setResult(null);
     setError(null);
     setExportNotice(null);
@@ -241,12 +260,23 @@ export default function SqlWorkbenchInner({
       );
       if (controller.signal.aborted) return;
       setResult(res);
-      setRunning(false);
     } catch (err: unknown) {
       if (isAbortError(err) || controller.signal.aborted) return;
+      setResult(null);
       setError(toSqlErrorState(err));
-      setRunning(false);
+    } finally {
+      if (queryAbortRef.current === controller) {
+        queryAbortRef.current = null;
+        setRunning(false);
+      }
     }
+  }, []);
+
+  const handleCancelExport = useCallback(() => {
+    exportAbortRef.current?.abort();
+    exportAbortRef.current = null;
+    setExporting(false);
+    setExportNotice('CSV export cancelled');
   }, []);
 
   const handleDownloadCsv = useCallback(async () => {
@@ -277,11 +307,14 @@ export default function SqlWorkbenchInner({
           ? ` (${outcome.rowCount.toLocaleString()} rows${outcome.truncated ? ', export cap reached' : ''})`
           : '';
       setExportNotice(`Downloaded ${outcome.filename}${countSuffix}`);
-      setExporting(false);
     } catch (err: unknown) {
       if (isAbortError(err) || controller.signal.aborted) return;
       setError(toSqlErrorState(err));
-      setExporting(false);
+    } finally {
+      if (exportAbortRef.current === controller) {
+        exportAbortRef.current = null;
+        setExporting(false);
+      }
     }
   }, []);
 
@@ -304,6 +337,7 @@ export default function SqlWorkbenchInner({
         onChangeLimit={setLimit}
         onRun={() => void handleRun()}
         onDownloadCsv={() => void handleDownloadCsv()}
+        onCancelExport={handleCancelExport}
         onClose={onClose}
         closeButtonRef={closeButtonRef}
         dataPopoverOpenRef={dataPopoverOpenRef}

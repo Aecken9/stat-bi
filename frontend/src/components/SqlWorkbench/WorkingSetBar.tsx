@@ -39,8 +39,7 @@ export function WorkingSetBar({
   onInlineParams,
 }: WorkingSetBarProps) {
   const showParamsRow = params.length > 0 || placeholderCount > 0;
-  const paramMismatch =
-    placeholderCount > 0 && params.length !== placeholderCount;
+  const paramMismatch = params.length !== placeholderCount;
 
   // Detect duplicate column names across tables in working set so we qualify them cleanly.
   const nameCounts = new Map<string, number>();
@@ -149,28 +148,30 @@ export function WorkingSetBar({
             </span>
 
             {params.map((val, idx) => (
-              <label
+              <span
                 key={idx}
                 data-testid={`sql-param-chip-${idx}`}
                 className="inline-flex items-center gap-1 rounded-sm border border-warning/35 bg-surface px-1.5 py-0.5 font-mono text-xs"
               >
-                <span className="font-semibold text-warning">?{idx + 1}</span>
-                <span className="text-ink-muted">=</span>
-                <input
-                  type="text"
-                  aria-label={`Parameter ${idx + 1}`}
-                  value={formatParamChipText(val)}
-                  onChange={(e) =>
-                    onChangeParam(idx, parseParamChipText(e.target.value))
-                  }
-                  size={Math.max(6, Math.min(24, formatParamChipText(val).length + 1))}
-                  className="bg-transparent font-mono text-xs text-ink focus:outline-none"
-                />
+                <label className="inline-flex items-center gap-1">
+                  <span className="font-semibold text-warning">?{idx + 1}</span>
+                  <span className="text-ink-muted">=</span>
+                  <input
+                    type="text"
+                    aria-label={`Parameter ${idx + 1}`}
+                    value={formatParamChipText(val)}
+                    onChange={(e) =>
+                      onChangeParam(idx, parseParamChipText(e.target.value))
+                    }
+                    size={Math.max(6, Math.min(24, formatParamChipText(val).length + 1))}
+                    className="bg-transparent font-mono text-xs text-ink focus:outline-none"
+                  />
+                </label>
                 <button
                   type="button"
                   onClick={() => onRemoveParam(idx)}
                   aria-label={`Remove parameter ${idx + 1}`}
-                  className="rounded-sm p-0.5 text-ink-muted hover:bg-surface-muted hover:text-ink"
+                  className="rounded-sm p-0.5 text-ink-muted hover:bg-surface-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   <svg
                     className="h-3 w-3"
@@ -183,13 +184,18 @@ export function WorkingSetBar({
                     <path d="M3 3l6 6M9 3l-6 6" strokeLinecap="round" />
                   </svg>
                 </button>
-              </label>
+              </span>
             ))}
 
             {paramMismatch && (
-              <span className="text-xs font-medium text-warning">
-                Query expects {placeholderCount}{' '}
-                {placeholderCount === 1 ? 'parameter' : 'parameters'}.
+              <span
+                data-testid="sql-param-mismatch"
+                role="status"
+                className="text-xs font-medium text-warning"
+              >
+                {placeholderCount === 0
+                  ? `Query has no ? placeholders (${params.length} extra bound ${params.length === 1 ? 'value' : 'values'}).`
+                  : `Query expects ${placeholderCount} ${placeholderCount === 1 ? 'parameter' : 'parameters'} (have ${params.length}).`}
               </span>
             )}
           </div>
@@ -218,10 +224,11 @@ export function WorkingSetBar({
             {params.length > 0 && (
               <button
                 type="button"
+                data-testid="sql-clear-params"
                 onClick={onClearParams}
-                className="rounded-sm border border-border bg-surface px-2 py-0.5 text-xs font-medium text-ink-secondary hover:border-border-strong hover:text-ink"
+                className="rounded-sm border border-border bg-surface px-2 py-0.5 text-xs font-medium text-ink-secondary hover:border-border-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
-                Clear
+                Clear values
               </button>
             )}
           </div>

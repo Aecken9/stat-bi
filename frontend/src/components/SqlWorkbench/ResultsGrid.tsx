@@ -23,12 +23,53 @@ interface SortState {
 }
 
 const PAGE_SIZE_OPTIONS = [100, 250, 500] as const;
-const NUMBER_FORMATTER = new Intl.NumberFormat('en-US', {
-  maximumFractionDigits: 6,
-});
 const INTEGER_FORMATTER = new Intl.NumberFormat('en-US', {
   maximumFractionDigits: 0,
 });
+
+function computeColumnFractionDigits(
+  rows: unknown[][],
+  colIdx: number,
+  col: SqlResultColumn,
+): number | null {
+  if (col.role !== 'numeric') return null;
+  let maxDecimals = 0;
+  let hasFraction = false;
+  const sampleLimit = Math.min(rows.length, 200);
+  for (let i = 0; i < sampleLimit; i += 1) {
+    const val = rows[i]?.[colIdx];
+    if (typeof val !== 'number' || !Number.isFinite(val)) continue;
+    const abs = Math.abs(val);
+    if (abs > 0 && abs < 1e-4) continue;
+    if (!Number.isInteger(val)) {
+      hasFraction = true;
+      const parts = String(val).split('.');
+      if (parts[1]) {
+        maxDecimals = Math.max(maxDecimals, Math.min(4, parts[1].length));
+      }
+    }
+  }
+  return hasFraction ? Math.max(2, maxDecimals) : 0;
+}
+
+function formatNumericValue(num: number, fixedDecimals: number | null): string {
+  const abs = Math.abs(num);
+  // Never round non-zero tiny values (e.g. p-values like 6.56e-19) down to "0".
+  if (abs > 0 && abs < 1e-4) {
+    return num.toExponential(2);
+  }
+  if (abs >= 1e12) {
+    return num.toPrecision(4);
+  }
+  if (fixedDecimals === 0 && Number.isInteger(num)) {
+    return INTEGER_FORMATTER.format(num);
+  }
+  const digits = fixedDecimals ?? 2;
+  return num.toLocaleString('en-US', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: Math.max(digits, 6),
+  });
+}
 
 function defaultColWidth(col: SqlResultColumn): number {
   const headerEstimate = col.name.length * 8 + 68;
@@ -47,6 +88,7 @@ function defaultColWidth(col: SqlResultColumn): number {
 function formatCellValue(
   value: unknown,
   col: SqlResultColumn,
+  fixedDecimals: number | null,
 ): { text: string; isNull: boolean; alignRight: boolean; mono: boolean } {
   if (value === null || value === undefined) {
     return { text: 'NULL', isNull: true, alignRight: col.role === 'numeric' || col.role === 'id', mono: true };
@@ -73,10 +115,12 @@ function formatCellValue(
   if (col.role === 'numeric' || typeof value === 'number') {
     const num = typeof value === 'number' ? value : Number(value);
     if (Number.isFinite(num)) {
-      const formatted = Number.isInteger(num)
-        ? INTEGER_FORMATTER.format(num)
-        : NUMBER_FORMATTER.format(num);
-      return { text: formatted, isNull: false, alignRight: true, mono: true };
+      return {
+        text: formatNumericValue(num, fixedDecimals),
+        isNull: false,
+        alignRight: true,
+        mono: true,
+      };
     }
     return { text: String(value), isNull: false, alignRight: true, mono: true };
   }
@@ -225,6 +269,13 @@ export function ResultsGrid({
     return indexed.map((item) => item.row);
   }, [result, sort]);
 
+  const columnDecimals = useMemo(() => {
+    if (!result) return [];
+    return result.columns.map((col, idx) =>
+      computeColumnFractionDigits(result.rows, idx, col),
+    );
+  }, [result]);
+
   const totalRows = sortedRows.length;
   const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
   const safePage = Math.min(page, totalPages - 1);
@@ -350,7 +401,11 @@ export function ResultsGrid({
                       </td>
                       {result.columns.map((col, colIdx) => {
                         const width = colWidths[colIdx] ?? defaultColWidth(col);
-                        const cell = formatCellValue(row[colIdx], col);
+                        const cell = formatCellValue(
+                          row[colIdx],
+                          col,
+                          columnDecimals[colIdx] ?? null,
+                        );
                         return (
                           <td
                             key={colIdx}

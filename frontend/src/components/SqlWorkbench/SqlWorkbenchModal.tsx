@@ -76,6 +76,13 @@ export function SqlWorkbenchModal({
         ) {
           return;
         }
+        // First Escape while the SQL editor has focus leaves the editor without closing
+        // the modal (so users don't accidentally discard an unsaved query).
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && active.closest('.cm-editor')) {
+          closeButtonRef.current?.focus();
+          return;
+        }
         onClose();
       }}
       onClick={(event) => {

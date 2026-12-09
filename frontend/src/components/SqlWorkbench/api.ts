@@ -501,10 +501,94 @@ export interface CsvExportOutcome {
   truncated?: boolean;
 }
 
+const DEFAULT_EXPORT_STALL_MS = 30_000;
+
+async function readStreamWithStallTimeout(
+  res: Response,
+  signal?: AbortSignal,
+  stallTimeoutMs: number = DEFAULT_EXPORT_STALL_MS,
+): Promise<Blob> {
+  if (!res.body) {
+    return res.blob();
+  }
+
+  const reader = res.body.getReader();
+  const chunks: BlobPart[] = [];
+  let stalled = false;
+
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  if (signal) {
+    if (signal.aborted) {
+      onAbort();
+      throw new DOMException('The operation was aborted.', 'AbortError');
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
+
+  try {
+    while (true) {
+      let timerId: number | undefined;
+      const readPromise = reader.read();
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timerId = window.setTimeout(() => {
+          stalled = true;
+          void reader.cancel().catch(() => {});
+          reject(
+            new SqlApiError(
+              408,
+              'sql_timeout',
+              'CSV download was interrupted or timed out before completing. Try narrowing your query and retrying.',
+            ),
+          );
+        }, stallTimeoutMs);
+      });
+
+      let result: ReadableStreamReadResult<Uint8Array>;
+      try {
+        result = await Promise.race([readPromise, timeoutPromise]);
+      } finally {
+        if (timerId !== undefined) window.clearTimeout(timerId);
+      }
+
+      if (result.done) break;
+      if (result.value && result.value.byteLength > 0) {
+        // Copy into a plain ArrayBuffer-backed Uint8Array for strict BlobPart typing.
+        const copy = new Uint8Array(result.value.byteLength);
+        copy.set(result.value);
+        chunks.push(copy);
+      }
+    }
+  } catch (err: unknown) {
+    if (err instanceof SqlApiError) throw err;
+    if (signal?.aborted && !stalled) {
+      throw new DOMException('The operation was aborted.', 'AbortError');
+    }
+    throw new SqlApiError(
+      408,
+      'sql_timeout',
+      'CSV download was interrupted or timed out before completing. Try narrowing your query and retrying.',
+    );
+  } finally {
+    if (signal) {
+      signal.removeEventListener('abort', onAbort);
+    }
+    try {
+      reader.releaseLock();
+    } catch {
+      // Already released/cancelled
+    }
+  }
+
+  return new Blob(chunks, { type: 'text/csv;charset=utf-8' });
+}
+
 export async function exportSqlCsv(
   request: SqlExportRequest,
   fallbackResult: SqlQueryResponse | null,
   signal?: AbortSignal,
+  stallTimeoutMs: number = DEFAULT_EXPORT_STALL_MS,
 ): Promise<CsvExportOutcome> {
   const defaultFilename = makeCsvFilename(request.dataset);
 
@@ -548,8 +632,9 @@ export async function exportSqlCsv(
 
   let blob: Blob;
   try {
-    blob = await res.blob();
+    blob = await readStreamWithStallTimeout(res, signal, stallTimeoutMs);
   } catch (err: unknown) {
+    if (err instanceof SqlApiError) throw err;
     if (err instanceof DOMException && err.name === 'AbortError') throw err;
     throw new SqlApiError(
       408,
