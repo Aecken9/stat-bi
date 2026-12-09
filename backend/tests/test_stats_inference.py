@@ -20,6 +20,7 @@ from statsmodels.stats.weightstats import ttost_ind
 
 from app.services import SEED, InsufficientDataError
 from app.services.inference import (
+    _fit_variances,
     adjusted_boxplot_fences,
     bca_mean,
     bca_mean_difference,
@@ -32,7 +33,6 @@ from app.services.inference import (
     cooks_distance,
     cusum_statistic,
     e_value,
-    _fit_variances,
     hierarchical_shrinkage,
     mde_sentence,
     mean_mde,
@@ -892,7 +892,7 @@ def test_penalized_tau_keeps_campaigns_off_the_boundary():
     # Within a channel campaigns now differ, but stay pooled: spread far below the raw spread.
     within = [u.adjusted_pct for u in result.units if u.group == "A"]
     assert len(set(within)) == len(within)
-    assert np.ptp(within) < 0.25 * np.ptp(100 * k[:: 4] / n[:: 4])
+    assert np.ptp(within) < 0.25 * np.ptp(100 * k[::4] / n[::4])
     # A supplied tau is used as given, never penalized.
     fixed = hierarchical_shrinkage(k, n, groups, tau=0.05)
     assert fixed.tau == 0.05 and fixed.tau_ci_low is None

@@ -219,11 +219,9 @@ def test_economics_spend_is_prorated_by_days_inside_the_window(api_client, level
     )
     nov_spend = whole_nov.overall.spend
     assert nov_spend == pytest.approx(5257.0)  # a whole month keeps its full monthly spend
-    if level == "channel":
-        assert first.overall.spend == pytest.approx(nov_spend * 15 / 30)
-        assert second.overall.spend == pytest.approx(nov_spend * 15 / 30)
-    # (Campaign rows only exist where the campaign had sessions in the window, so a campaign
-    # with none in one half drops out of that half's total; its other rows still pro-rate.)
+    # Campaign level too: a campaign with no sessions in one half keeps its spend there (W7a).
+    assert first.overall.spend == pytest.approx(nov_spend * 15 / 30)
+    assert second.overall.spend == pytest.approx(nov_spend * 15 / 30)
 
     # Whole months: no pro-rating note; partial months: the note explains the pro-rating.
     assert "pro-rated" not in (whole_nov.spend_note or "")
@@ -501,3 +499,19 @@ def test_kpi_sparklines_include_monthly_points_with_retail_aov(api_client, novac
     ).fetchone()[0]
     sep_spark = next(p for p in by_id["aov"].sparkline or [] if p.period == "2026-09")
     assert sep_spark.value == pytest.approx(sep_retail, abs=1e-3)
+
+
+def test_campaign_level_keeps_the_spend_of_campaigns_without_sessions_in_a_one_day_window(
+    api_client,
+):
+    one_day = _econ(
+        api_client,
+        level="campaign",
+        lens="traditional",
+        filters=NOVACART | {"date_from": "2026-08-01", "date_to": "2026-08-01"},
+    )
+    assert one_day.overall.spend == pytest.approx(5257.0 / 31.0)  # was 87.65: 9 of 18 campaigns
+    assert len(one_day.rows) == 18
+    idle = [r for r in one_day.rows if r.sessions == 0]
+    assert len(idle) == 9 and all(r.spend and r.spend > 0 for r in idle)
+    assert all(r.roas == 0.0 for r in idle)  # spent and earned nothing: a real zero, not missing

@@ -839,8 +839,38 @@ ORDER BY is_overall ASC, channel ASC, quarter ASC
     )
 
 
-def get_campaigns(conn: duckdb.DuckDBPyConnection, filters: Any = None) -> QueryResult:
+def _idle_campaign_scope(
+    filters: Any, spend_expr: str, spend_params: Sequence[Any] = ()
+) -> tuple[str, list[Any]]:
+    """WHERE fragment (on alias ``cp``) for campaigns that spent in the window with no sessions.
+
+    Spend is known per campaign, month and channel, never per region, device or tier, so a
+    campaign with no sessions in the filtered slice can only be told apart from one the slice
+    excludes when those three filters are off; with any of them on, no such campaign qualifies.
+    Channel filters apply to the campaign's own channel. ``spend_expr`` is the SQL that gives the
+    campaign's spend in the window and ``spend_params`` the values of its placeholders, which
+    come back first in ``params`` because the expression is repeated. Returns ``(sql, params)``.
+    """
+    _from, _to, channels, regions, devices, tiers = _extract_filters(filters)
+    if regions or devices or tiers:
+        return "FALSE", []
+    sql = f"{spend_expr} > 0"
+    params: list[Any] = list(spend_params)
+    if channels:
+        sql += f" AND cp.channel IN ({', '.join('?' for _ in channels)})"
+        params.extend(channels)
+    return f"({sql})", params
+
+
+def get_campaigns(
+    conn: duckdb.DuckDBPyConnection, filters: Any = None, *, include_idle: bool = False
+) -> QueryResult:
     """Return per-campaign performance leaderboard ranked by conversion rate descending.
+
+    A campaign with no sessions in the window is left out, unless ``include_idle`` is set: then
+    one that still spent in the window (see ``_idle_campaign_scope``) comes back with zero
+    sessions, orders and revenue, so its spend is not lost. Statistics that need trials must
+    drop those rows (``sessions > 0``); the default keeps every existing caller unchanged.
 
     Frame columns (one row per campaign with matching attributed sessions):
     - ``campaign_id`` (int)
@@ -888,6 +918,23 @@ def get_campaigns(conn: duckdb.DuckDBPyConnection, filters: Any = None) -> Query
             f"ELSE 0.0 END"
         )
 
+    if include_idle:
+        idle_sql, idle_params = _idle_campaign_scope(filters, spend_expr, spend_params)
+        join_sql = f"""FROM vw_campaign_performance AS cp
+    LEFT JOIN session_agg AS sa
+        ON sa.campaign_id = cp.campaign_id
+    WHERE sa.campaign_id IS NOT NULL OR {idle_sql}"""
+        idle_spend_params = [*spend_params, *idle_params]  # the SELECT's, then the idle scope's
+        sessions_sql = "COALESCE(sa.sessions, 0) AS sessions"
+        orders_sql = "COALESCE(sa.orders, 0) AS orders"
+        revenue_sql = "COALESCE(sa.revenue, 0.0) AS revenue"
+    else:
+        join_sql = """FROM session_agg AS sa
+    INNER JOIN vw_campaign_performance AS cp
+        ON cp.campaign_id = sa.campaign_id"""
+        idle_spend_params = list(spend_params)
+        sessions_sql, orders_sql, revenue_sql = "sa.sessions", "sa.orders", "sa.revenue"
+
     sql = f"""
 WITH session_agg AS (
     SELECT
@@ -906,14 +953,12 @@ campaign_metrics AS (
         cp.channel,
         cp.start_date,
         cp.end_date,
-        sa.sessions,
-        sa.orders,
+        {sessions_sql},
+        {orders_sql},
         COALESCE(100.0 * sa.orders / NULLIF(sa.sessions, 0), 0.0) AS conversion_pct,
         {spend_expr} AS spend,
-        sa.revenue
-    FROM session_agg AS sa
-    INNER JOIN vw_campaign_performance AS cp
-        ON cp.campaign_id = sa.campaign_id
+        {revenue_sql}
+    {join_sql}
 )
 SELECT
     campaign_id,
@@ -934,7 +979,7 @@ ORDER BY conversion_pct DESC, campaign_id ASC
         conn,
         "Campaign leaderboard",
         sql,
-        [*session_params, *spend_params],
+        [*session_params, *idle_spend_params],
     )
 
 
@@ -1995,7 +2040,12 @@ def get_campaign_economics_summary(
     conn: duckdb.DuckDBPyConnection,
     filters: Any = None,
 ) -> QueryResult:
-    """Return per-campaign sessions, orders, spend, revenue, and net margin."""
+    """Return per-campaign sessions, orders, spend, revenue, and net margin.
+
+    A campaign that spent in the window but had no sessions in it still gets a row (zero
+    sessions, orders, revenue and margin), so the spend is not lost; see ``_idle_campaign_scope``
+    for when a campaign qualifies.
+    """
     where_sql, session_params = build_filter_clause(
         filters,
         extra_conditions=["campaign_id IS NOT NULL"],
@@ -2005,6 +2055,7 @@ def get_campaign_economics_summary(
     # Each campaign spends `monthly_spend` in every calendar month between its start and end
     # dates; a month the filter only partly covers contributes its pro-rated share.
     share_sql, spend_params = _month_overlap_share("m", date_from, date_to)
+    idle_sql, idle_params = _idle_campaign_scope(filters, "COALESCE(sp.spend, 0.0)")
 
     sql = f"""
 WITH session_agg AS (
@@ -2044,23 +2095,24 @@ SELECT
     cp.campaign_id,
     cp.campaign_name,
     cp.channel,
-    sa.sessions,
-    sa.orders,
+    COALESCE(sa.sessions, 0) AS sessions,
+    COALESCE(sa.orders, 0) AS orders,
     COALESCE(sp.spend, 0.0) AS spend,
-    sa.revenue,
-    sa.net_margin
-FROM session_agg AS sa
-INNER JOIN vw_campaign_performance AS cp
-    ON cp.campaign_id = sa.campaign_id
+    COALESCE(sa.revenue, 0.0) AS revenue,
+    COALESCE(sa.net_margin, 0.0) AS net_margin
+FROM vw_campaign_performance AS cp
+LEFT JOIN session_agg AS sa
+    ON sa.campaign_id = cp.campaign_id
 LEFT JOIN spend_agg AS sp
-    ON sp.campaign_id = sa.campaign_id
-ORDER BY spend DESC, sa.revenue DESC, cp.campaign_id ASC
+    ON sp.campaign_id = cp.campaign_id
+WHERE sa.campaign_id IS NOT NULL OR {idle_sql}
+ORDER BY spend DESC, revenue DESC, cp.campaign_id ASC
 """
     return _run_query(
         conn,
         "Campaign economics summary",
         sql,
-        [*session_params, *spend_params],
+        [*session_params, *spend_params, *idle_params],
     )
 
 

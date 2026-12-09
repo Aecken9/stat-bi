@@ -708,3 +708,60 @@ def test_sql_injection_in_filter_values_treated_as_data(strict_readonly_conn):
     )
     assert counts["fact_sessions"] == 59000
     assert counts["fact_orders"] == 7634
+
+
+# --- Campaign spend survives windows with no sessions (W7a) ---------------------------------
+
+ONE_DAY = {"date_from": "2026-08-01", "date_to": "2026-08-01"}
+
+
+def test_campaign_economics_keeps_spend_of_campaigns_with_no_sessions_in_the_window(novacart):
+    """A day with 12 sessions across 9 campaigns still carries every campaign's spend: 31st of
+    each monthly spend (August is 31 days): 5,257 / 31 = 169.58, where the INNER JOIN kept only
+    the 9 campaigns that had a session (87.65)."""
+    result = bq.get_campaign_economics_summary(novacart, ONE_DAY)
+    frame = result.frame
+    assert len(frame) == 18
+    assert frame["spend"].sum() == pytest.approx(5257.0 / 31.0)
+    assert frame.loc[frame["sessions"] > 0, "spend"].sum() == pytest.approx(87.65, abs=0.01)
+    idle = frame[frame["sessions"] == 0]
+    assert len(idle) == 9
+    assert (idle[["orders", "revenue", "net_margin"]] == 0).all().all()
+    assert (idle["spend"] > 0).all()
+    # Same sessions, orders and revenue as before: only zero rows were added.
+    assert frame["sessions"].sum() == 12
+    assert_trace_reexecutes(novacart, result)
+
+
+def test_campaign_economics_idle_spend_follows_channel_filters_and_not_slices(novacart):
+    email = bq.get_campaign_economics_summary(novacart, {**ONE_DAY, "channels": ["Email"]}).frame
+    assert set(email["channel"]) == {"Email"} and len(email) == 4
+    assert email["spend"].sum() == pytest.approx((145 + 115 + 98 + 122) / 31.0)
+    # Spend cannot be split by region, so a region slice keeps only campaigns with sessions.
+    sliced = bq.get_campaign_economics_summary(novacart, {**ONE_DAY, "regions": ["West"]}).frame
+    assert 0 < len(sliced) < 18 and (sliced["sessions"] > 0).all()
+    # Outside every campaign's dates there is nothing to carry.
+    assert bq.get_campaign_economics_summary(novacart, {"date_from": "2026-12-01"}).frame.empty
+
+
+def test_campaign_leaderboard_includes_idle_spend_only_on_request(novacart):
+    default = bq.get_campaigns(novacart, ONE_DAY)
+    assert len(default.frame) == 9 and (default.frame["sessions"] > 0).all()
+    idle = bq.get_campaigns(novacart, ONE_DAY, include_idle=True)
+    assert len(idle.frame) == 18
+    zero = idle.frame[idle.frame["sessions"] == 0]
+    assert len(zero) == 9
+    assert (zero[["orders", "conversion_pct", "revenue"]] == 0).all().all()
+    assert (zero["roi"] == -1.0).all()  # spent, earned nothing
+    # The sessions side is untouched.
+    seen = idle.frame[idle.frame["sessions"] > 0].set_index("campaign_id")
+    kept = default.frame.set_index("campaign_id")
+    assert seen.sort_index()[["sessions", "orders", "spend"]].equals(
+        kept.sort_index()[["sessions", "orders", "spend"]]
+    )
+    assert_trace_reexecutes(novacart, idle)
+    # Channel filters apply to the campaign's own channel; slices drop the idle rows.
+    paid = bq.get_campaigns(novacart, {**ONE_DAY, "channels": ["Referral"]}, include_idle=True)
+    assert set(paid.frame["channel"]) == {"Referral"}
+    sliced = bq.get_campaigns(novacart, {**ONE_DAY, "regions": ["West"]}, include_idle=True)
+    assert 0 < len(sliced.frame) < 18 and (sliced.frame["sessions"] > 0).all()

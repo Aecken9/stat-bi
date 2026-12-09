@@ -258,8 +258,9 @@ def test_revenue_per_session_does_not_crown_a_small_campaign(campaigns):
     assert low < alumni["revenue_per_session_adjusted"] < alumni["revenue_per_session"]
     assert alumni["revenue_per_session_adjusted"] < high
     # Referral's adjusted conversion x Referral's AOV ($111.11); seeded draws for the interval.
-    assert alumni["revenue_per_session_adjusted"] == pytest.approx(16.58, abs=0.01)  # W7a, tau > 0; was 16.39
-    assert (low, high) == pytest.approx((11.76, 22.88), abs=0.01)  # was (11.95, 21.84)
+    # W7a: tau > 0 (was 16.39 and (11.95, 21.84) with tau = 0)
+    assert alumni["revenue_per_session_adjusted"] == pytest.approx(16.58, abs=0.01)
+    assert (low, high) == pytest.approx((11.76, 22.88), abs=0.01)
     assert model["aov_tau_usd"] == 0.0
     assert model["order_sd_usd"] == pytest.approx(105.76, abs=0.01)  # retail orders
     email = lens["Win-Back Series"]

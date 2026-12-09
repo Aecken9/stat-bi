@@ -2166,11 +2166,12 @@ def hierarchical_shrinkage(
     material when tau is well identified. omega is left unpenalized (channels are few but
     REML puts it in the interior; penalizing it would move the channel rates). Both
     parameters keep profile-likelihood intervals of the plain REML, so a `tau` interval can
-    start at 0 although the point estimate does not. Given them, the posterior of every campaign's logit is
-    Gaussian (a Bayesian linear model with prior precisions 0, 1/omega^2 and 1/tau^2), which
-    gives the credible intervals; ranks come from `n_draws` joint posterior draws. Empirical
-    Bayes: uncertainty in tau and omega is not propagated, so intervals are slightly narrow when
-    there are few channels. Adjusted rates are expit of the posterior mean (posterior medians).
+    start at 0 although the point estimate does not. Given them, the posterior of every
+    campaign's logit is Gaussian (a Bayesian linear model with prior precisions 0, 1/omega^2 and
+    1/tau^2), which gives the credible intervals; ranks come from `n_draws` joint posterior
+    draws. Empirical Bayes: uncertainty in tau and omega is not propagated, so intervals are
+    slightly narrow when there are few channels. Adjusted rates are expit of the posterior mean
+    (posterior medians).
     """
     _check_alpha(alpha)
     k, n = to_float_array(successes, "successes"), to_float_array(trials, "trials")
@@ -2256,6 +2257,6 @@ def hierarchical_shrinkage(
     tau_ci_pp = tuple(None if v is None else to_pp * v for v in tau_ci)
     return HierarchicalShrinkage(
         units, shrunk_groups, 100 * overall, tau_hat, *tau_ci, to_pp * tau_hat, *tau_ci_pp,
-        omega_hat, *omega_ci, "two-level normal approximation on the empirical logit (REML; tau penalized)",
+        omega_hat, *omega_ci, "two-level normal approximation on the empirical logit (REML)",
         n_draws, alpha, seed,
     )  # fmt: skip
