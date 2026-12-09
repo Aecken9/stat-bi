@@ -15,15 +15,20 @@ Follows `docs/contracts/API.md` Wave 6 pin 1e and `docs/stats-audit.md` §7:
   converting orders is distributionally identical to drawing ``K* ~ Binomial(N, K / N)`` and
   summing ``K*`` orders drawn with replacement from the observed ``(gross_revenue, net_margin)``
   pairs.
-- When comparing two periods (``comparison_mode`` set), ``economics_verdict`` judges the change
-  in ``net_contribution_per_session`` (USD) — or ``margin_per_session`` when spend is hidden —
-  via ``services/inference.verdict``.
+- Every row draws from its own seeded stream (``SeedSequence(SEED, spawn_key=(crc32(key),))``),
+  so a row's CI is identical whether it is shown alone (filtered) or among all channels.
+- When comparing two periods (``comparison_mode`` set), ``economics_period_verdict`` judges the
+  change in ``net_contribution_per_session`` (USD) — or ``margin_per_session`` when spend is
+  hidden — via ``services/inference.verdict``. The equivalence threshold defaults to
+  ``VERDICT_THRESHOLD_PCT`` (5%) of the previous period's absolute value, so
+  ``no_meaningful_change`` is reachable.
 - Pure functions only (no FastAPI imports).
 """
 
 from __future__ import annotations
 
 import math
+import zlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -39,6 +44,9 @@ N_BOOT_ECONOMICS = 1000
 N_BOOT_VERDICT = 1999
 SMALL_CELL_MIN_SESSIONS = 30
 SMALL_CELL_MIN_ORDERS = 5
+# Default smallest change worth acting on: 5% of the previous period's |value| (the same 5%
+# default the per-day flows use).
+VERDICT_THRESHOLD_PCT = 5.0
 
 
 @dataclass(frozen=True)
@@ -52,6 +60,12 @@ class EconomicsEntityOrders:
 def is_small_cell(sessions: int, orders: int) -> bool:
     """Wave 6 pin 1e: small cell when sessions < 30 or orders < 5."""
     return sessions < SMALL_CELL_MIN_SESSIONS or orders < SMALL_CELL_MIN_ORDERS
+
+
+def _entity_rng(seed: int, level: str, key: Any) -> np.random.Generator:
+    """Deterministic per-row stream: depends only on ``(seed, level, key)``, never on row order."""
+    spawn_key = zlib.crc32(f"{level}:{key}".encode())
+    return np.random.default_rng(np.random.SeedSequence(seed, spawn_key=(spawn_key,)))
 
 
 def _safe_ratio(num: float, den: float) -> float | None:
@@ -186,6 +200,7 @@ def build_channel_economics(
     level: Literal["channel", "campaign"],
     spend_hidden: bool,
     statistical: bool,
+    spend_prorated: bool = False,
     n_boot: int = N_BOOT_ECONOMICS,
     seed: int = SEED,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], str | None]:
@@ -202,9 +217,10 @@ def build_channel_economics(
     orders_by_key:
         Map from ``channel`` (channel level) or ``campaign_id`` (campaign level) to per-order
         ``(gross_revenue, net_margin)`` arrays for session-level bootstrapping.
+    spend_prorated:
+        True when the date window cuts a month, so monthly spend was pro-rated by the days
+        inside the window; explained in ``spend_note``.
     """
-    rng = np.random.default_rng(seed)
-
     rows_out: list[dict[str, Any]] = []
     unpaid_names: list[str] = []
 
@@ -258,7 +274,7 @@ def build_channel_economics(
                 entity_orders.net_margin if entity_orders is not None else np.empty(0, dtype=float)
             )
             ci_payload = bootstrap_row_ci(
-                rng,
+                _entity_rng(seed, level, lookup_key),
                 sessions=sessions,
                 spend=spend,
                 revenues=rev_arr,
@@ -344,6 +360,12 @@ def build_channel_economics(
     else:
         spend_note = "Overall cost per order and ROAS are computed over paid rows (spend > 0) only."
 
+    if spend_prorated and not spend_hidden:
+        spend_note = (
+            f"{spend_note} Monthly ad spend is pro-rated by the days of each month inside the "
+            "selected dates (for example, 15 of 30 days counts 50% of that month's spend)."
+        )
+
     return rows_out, overall, spend_note
 
 
@@ -356,6 +378,7 @@ def economics_period_verdict(
     curr_spend: float | None,
     curr_margins: np.ndarray,
     spend_hidden: bool,
+    threshold_pct: float = VERDICT_THRESHOLD_PCT,
     n_boot: int = N_BOOT_VERDICT,
     seed: int = SEED,
 ) -> dict[str, Any]:
@@ -363,10 +386,15 @@ def economics_period_verdict(
 
     Uses a seeded session-level bootstrap (``SEED = 20261203``) for the difference
     ``current - previous`` and maps it to Wave 5 ``Verdict`` via ``services/inference.verdict``.
+    The smallest change worth acting on is ``threshold_pct`` percent (default 5) of the previous
+    period's absolute value; with a previous value of ~0 there is no equivalence test.
     """
     metric_name = "margin per session" if spend_hidden else "net contribution per session"
 
-    if min(prev_sessions, curr_sessions) < SMALL_CELL_MIN_SESSIONS:
+    if (
+        min(prev_sessions, curr_sessions) < SMALL_CELL_MIN_SESSIONS
+        or min(int(prev_margins.size), int(curr_margins.size)) < SMALL_CELL_MIN_ORDERS
+    ):
         return {
             "state": "insufficient_data",
             "estimate": None,
@@ -378,7 +406,10 @@ def economics_period_verdict(
             "threshold": None,
             "p_value": None,
             "tost_p": None,
-            "method": f"Too few sessions to compare {metric_name} (fewer than 30)",
+            "method": (
+                f"Too few sessions or orders to compare {metric_name} "
+                f"(fewer than {SMALL_CELL_MIN_SESSIONS} sessions or {SMALL_CELL_MIN_ORDERS} orders)"
+            ),
             "basis": "mean",
         }
 
@@ -388,6 +419,9 @@ def economics_period_verdict(
     prev_val = (float(prev_margins.sum()) - p_spend) / prev_sessions
     curr_val = (float(curr_margins.sum()) - c_spend) / curr_sessions
     diff = curr_val - prev_val
+    threshold: float | None = threshold_pct / 100.0 * abs(prev_val)
+    if threshold is not None and threshold <= 1e-9:
+        threshold = None  # a previous value of ~0 gives no scale for "small"
     rel_pct = 100.0 * (diff / abs(prev_val)) if abs(prev_val) > 1e-12 else None
 
     rng = np.random.default_rng(seed)
@@ -413,19 +447,33 @@ def economics_period_verdict(
     p_floor = 1.0 / (n_boot + 1)
     p_value = max(p_floor, p_value)
 
+    tost_p: float | None = None
+    if threshold is not None:
+        # Bootstrap TOST: the larger of the two one-sided tail shares beyond +/-threshold.
+        p_lower = (int(np.sum(diffs <= -threshold)) + 1) / (n_boot + 1)
+        p_upper = (int(np.sum(diffs >= threshold)) + 1) / (n_boot + 1)
+        tost_p = float(min(1.0, max(p_lower, p_upper)))
+
     verdict_res = inf.verdict(
         diff,
         ci_low,
         ci_high,
-        threshold=None,
+        threshold=threshold,
         p_value=p_value,
-        tost_p=None,
+        tost_p=tost_p,
         ci_level=CI_LEVEL,
     )
     method = (
         f"Session-level bootstrap difference in {metric_name} "
         f"({n_boot:,} resamples, seed {seed}, floor {p_floor:.4g}); "
-        f"{prev_sessions:,} vs {curr_sessions:,} sessions"
+        f"{prev_sessions:,} vs {curr_sessions:,} sessions; ad spend is treated as fixed, not "
+        "resampled; "
+        + (
+            f"no-meaningful-change threshold +/-${threshold:.2f} "
+            f"({threshold_pct:g}% of the previous period's ${abs(prev_val):.2f})"
+            if threshold is not None
+            else "no equivalence threshold (previous value is zero)"
+        )
     )
     return {
         "state": verdict_res.state,
@@ -435,9 +483,9 @@ def economics_period_verdict(
         "ci_level": CI_LEVEL,
         "relative_pct": rel_pct,
         "unit": "usd",
-        "threshold": None,
+        "threshold": verdict_res.threshold,
         "p_value": float(min(max(p_value, 0.0), 1.0)),
-        "tost_p": None,
+        "tost_p": verdict_res.tost_p,
         "method": method,
         "basis": "mean",
     }

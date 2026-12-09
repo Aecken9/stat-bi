@@ -1581,6 +1581,38 @@ ORDER BY month
     return _run_query(conn, "Monthly KPI sparklines", sql, params)
 
 
+def _month_overlap_share(
+    month_col: str,
+    date_from: dt.date | None,
+    date_to: dt.date | None,
+) -> tuple[str, list[Any]]:
+    """SQL fraction (0..1) of the calendar month starting at ``month_col`` inside the filter.
+
+    ``(days of the month within [date_from, date_to]) / (days in the month)``. With no bounds, or
+    when the bounds cover the whole month, the share is exactly 1, so whole-month ranges keep
+    their full monthly spend. Returns ``(sql, params)`` with one ``?`` per bound that is set.
+    """
+    if date_from is None and date_to is None:
+        return "1.0", []
+    params: list[Any] = []
+    if date_from is not None:
+        lo = f"GREATEST({month_col}, CAST(? AS DATE))"
+        params.append(date_from.isoformat())
+    else:
+        lo = month_col
+    month_end = f"last_day({month_col})"
+    if date_to is not None:
+        hi = f"LEAST({month_end}, CAST(? AS DATE))"
+        params.append(date_to.isoformat())
+    else:
+        hi = month_end
+    sql = (
+        f"(GREATEST(0, date_diff('day', {lo}, {hi}) + 1) "
+        f"/ (date_diff('day', {month_col}, {month_end}) + 1.0))"
+    )
+    return sql, params
+
+
 def get_channel_economics_summary(
     conn: duckdb.DuckDBPyConnection,
     filters: Any = None,
@@ -1602,6 +1634,8 @@ def get_channel_economics_summary(
         spend_conds.append(f"channel IN ({placeholders})")
         spend_params.extend(channels)
     spend_where = f"WHERE {' AND '.join(spend_conds)}" if spend_conds else ""
+    # Monthly spend is pro-rated by the days of each month inside [date_from, date_to].
+    share_sql, share_params = _month_overlap_share("month", date_from, date_to)
 
     sql = f"""
 WITH session_agg AS (
@@ -1618,7 +1652,7 @@ WITH session_agg AS (
 spend_agg AS (
     SELECT
         channel,
-        COALESCE(SUM(CAST(spend AS DOUBLE)), 0.0) AS spend
+        COALESCE(SUM(CAST(spend AS DOUBLE) * {share_sql}), 0.0) AS spend
     FROM vw_channel_funnel
     {spend_where}
     GROUP BY channel
@@ -1639,7 +1673,7 @@ ORDER BY COALESCE(sp.spend, 0.0) DESC, sa.revenue DESC, sa.channel ASC
         conn,
         "Channel economics summary",
         sql,
-        [*session_params, *spend_params],
+        [*session_params, *share_params, *spend_params],
     )
 
 
@@ -1654,31 +1688,9 @@ def get_campaign_economics_summary(
     )
     date_from, date_to, _channels, _regions, _devices, _tiers = _extract_filters(filters)
 
-    spend_params: list[Any] = []
-    if date_from is None and date_to is None:
-        spend_expr = "CAST(cp.spend AS DOUBLE)"
-    else:
-        if date_from is not None:
-            start_expr = "GREATEST(cp.start_date, CAST(? AS DATE))"
-            spend_params.append(date_from.isoformat())
-        else:
-            start_expr = "cp.start_date"
-        if date_to is not None:
-            end_expr = "LEAST(cp.end_date, CAST(? AS DATE))"
-            spend_params.append(date_to.isoformat())
-        else:
-            end_expr = "cp.end_date"
-        if date_from is not None:
-            spend_params.append(date_from.isoformat())
-        if date_to is not None:
-            spend_params.append(date_to.isoformat())
-        spend_expr = (
-            f"CASE WHEN {start_expr} <= {end_expr} "
-            f"THEN CAST(cp.monthly_spend AS DOUBLE) "
-            f"* (date_diff('month', date_trunc('month', {start_expr}), "
-            f"date_trunc('month', {end_expr})) + 1) "
-            f"ELSE 0.0 END"
-        )
+    # Each campaign spends `monthly_spend` in every calendar month between its start and end
+    # dates; a month the filter only partly covers contributes its pro-rated share.
+    share_sql, spend_params = _month_overlap_share("m", date_from, date_to)
 
     sql = f"""
 WITH session_agg AS (
@@ -1691,6 +1703,28 @@ WITH session_agg AS (
     FROM vw_sessions
     {where_sql}
     GROUP BY campaign_id
+),
+campaign_months AS (
+    SELECT
+        campaign_id,
+        CAST(monthly_spend AS DOUBLE) AS monthly_spend,
+        CAST(
+            unnest(
+                generate_series(
+                    CAST(date_trunc('month', start_date) AS DATE),
+                    CAST(date_trunc('month', end_date) AS DATE),
+                    INTERVAL 1 MONTH
+                )
+            ) AS DATE
+        ) AS m
+    FROM vw_campaign_performance
+),
+spend_agg AS (
+    SELECT
+        campaign_id,
+        COALESCE(SUM(monthly_spend * {share_sql}), 0.0) AS spend
+    FROM campaign_months
+    GROUP BY campaign_id
 )
 SELECT
     cp.campaign_id,
@@ -1698,12 +1732,14 @@ SELECT
     cp.channel,
     sa.sessions,
     sa.orders,
-    {spend_expr} AS spend,
+    COALESCE(sp.spend, 0.0) AS spend,
     sa.revenue,
     sa.net_margin
 FROM session_agg AS sa
 INNER JOIN vw_campaign_performance AS cp
     ON cp.campaign_id = sa.campaign_id
+LEFT JOIN spend_agg AS sp
+    ON sp.campaign_id = sa.campaign_id
 ORDER BY spend DESC, sa.revenue DESC, cp.campaign_id ASC
 """
     return _run_query(

@@ -16,6 +16,7 @@ import calendar
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
 from typing import Any
 
 import numpy as np
@@ -73,10 +74,28 @@ def calendar_days_in_period(period: str) -> int:
     return calendar.monthrange(year, month)[1]
 
 
+def days_in_range(period: str, date_from: date | None = None, date_to: date | None = None) -> int:
+    """Days of the ``YYYY-MM`` month that fall inside ``[date_from, date_to]`` (inclusive).
+
+    With no bounds this is the full calendar length. When a filter truncates a month (e.g.
+    ``date_to = 2026-11-15`` leaves 15 days of November), flow metrics must be normalized by the
+    days actually observed, otherwise a half-month total looks like a collapse against a band
+    built from whole months.
+    """
+    year, month = int(period.split("-")[0]), int(period.split("-")[1])
+    first = date(year, month, 1)
+    last = date(year, month, calendar.monthrange(year, month)[1])
+    start = max(first, date_from) if date_from is not None else first
+    end = min(last, date_to) if date_to is not None else last
+    return max(0, (end - start).days + 1)
+
+
 def compute_expected_range(
     points: Sequence[Mapping[str, Any]],
     metric: TrendMetric = "conversion_pct",
     *,
+    date_from: date | None = None,
+    date_to: date | None = None,
     max_window: int = DEFAULT_MAX_WINDOW,
     min_window: int = DEFAULT_MIN_WINDOW,
     ci_level: float = DEFAULT_CI_LEVEL,
@@ -96,6 +115,10 @@ def compute_expected_range(
         Minimum number of prior months required before emitting a band (default 3).
     ci_level:
         Two-sided prediction interval coverage (default 0.95).
+    date_from, date_to:
+        The active filter's inclusive date bounds. Flow metrics are normalized per day by the days
+        of each baseline month that lie inside the range, and the band is scaled back by the days
+        of the target month inside the range (not the full calendar month).
     """
     if metric not in TREND_METRICS:
         raise ValueError(f"Unsupported trend metric {metric!r}")
@@ -120,7 +143,9 @@ def compute_expected_range(
         val = float(raw)
         if not math.isfinite(val):
             continue
-        days = calendar_days_in_period(period)
+        days = days_in_range(period, date_from, date_to)
+        if is_flow and days == 0:
+            continue
         series.append((period, val, days))
 
     entries: list[ExpectedRangeEntry] = []
@@ -173,6 +198,9 @@ def compute_expected_range(
 def build_expected_range_overlay(
     points: Sequence[Mapping[str, Any]],
     metric: TrendMetric = "conversion_pct",
+    *,
+    date_from: date | None = None,
+    date_to: date | None = None,
 ) -> tuple[list[dict[str, Any]] | None, dict[str, Any] | None]:
     """Return ``(expected_range, expected_range_meta)`` ready for ``TrendLensAdditions``.
 
@@ -180,7 +208,7 @@ def build_expected_range_overlay(
     ``ExpectedRangePoint`` validation always passes; ``expected_range_meta`` holds the per-period
     trailing window count ``k`` and ``t_crit`` for tooltips and Statistical Details.
     """
-    entries = compute_expected_range(points, metric)
+    entries = compute_expected_range(points, metric, date_from=date_from, date_to=date_to)
     if not entries:
         return None, None
     range_points = [e.as_point_dict() for e in entries]

@@ -105,7 +105,9 @@ def trend(
     intervals = [(p["period"], wilson_ci(p["orders"], p["sessions"])) for p in points]
     latency, span, since = latency_history(queries, filters)
     shifts = latency_shifts(latency, span, since)
-    expected_range, expected_range_meta = build_expected_range_overlay(points, metric=metric)
+    expected_range, expected_range_meta = build_expected_range_overlay(
+        points, metric=metric, date_from=filters.date_from, date_to=filters.date_to
+    )
     overlay: dict[str, Any] = {
         "conversion_ci": [
             {"period": period, "ci_low": ci.ci_low_pct, "ci_high": ci.ci_high_pct}

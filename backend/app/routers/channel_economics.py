@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import calendar
+import datetime as dt
 from typing import Any
 
 import numpy as np
@@ -19,6 +21,11 @@ from app.services.viz_economics import (
 )
 
 router = APIRouter()
+
+
+def _cuts_a_month(start: dt.date, end: dt.date) -> bool:
+    """True when ``[start, end]`` begins mid-month or ends before a month's last day."""
+    return start.day != 1 or end.day != calendar.monthrange(end.year, end.month)[1]
 
 
 @router.post(
@@ -52,6 +59,9 @@ def channel_economics(body: ChannelEconomicsRequest, db: Db) -> Any:
             default_mode="mom",
         )
         comparison_window_label: str | None = resolved.label
+        spend_prorated = _cuts_a_month(resolved.current_from, resolved.current_to) or _cuts_a_month(
+            resolved.previous_from, resolved.previous_to
+        )
         active_filters = body.filters.model_copy(
             update={"date_from": resolved.current_from, "date_to": resolved.current_to}
         )
@@ -60,6 +70,7 @@ def channel_economics(body: ChannelEconomicsRequest, db: Db) -> Any:
         )
     else:
         comparison_window_label = None if start > end else f"{range_name(start, end)} · whole range"
+        spend_prorated = start <= end and _cuts_a_month(start, end)
         active_filters = body.filters
         prev_filters = None
 
@@ -79,6 +90,7 @@ def channel_economics(body: ChannelEconomicsRequest, db: Db) -> Any:
         level=level,
         spend_hidden=spend_hidden,
         statistical=statistical,
+        spend_prorated=spend_prorated,
     )
 
     if comparing and statistical and prev_filters is not None:

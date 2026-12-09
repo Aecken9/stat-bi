@@ -196,7 +196,7 @@ function panelTitle(text: string, top: number): Partial<Annotation> {
     showarrow: false,
     font: {
       family: theme.typography.fontSans,
-      size: 11,
+      size: 12,
       color: theme.colors.textMuted,
     },
     text,
@@ -563,7 +563,7 @@ export function buildTrendLensMetricChart(
       bordercolor: color,
       borderwidth: 1,
       borderpad: 3,
-      font: { family: theme.typography.fontSans, size: 10, color },
+      font: { family: theme.typography.fontSans, size: 12, color },
       text: formatChangepointLabel(cp),
     });
   }

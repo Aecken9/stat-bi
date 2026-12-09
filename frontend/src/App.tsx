@@ -20,7 +20,7 @@ import {
 import { StatLabWorkbench } from './components/StatLab';
 import { toModuleError } from './components/StatLab/format';
 import type { ModuleErrorState, StatLabPreset } from './components/StatLab/types';
-import { dashboardCoverage } from './state/coverage';
+import { dashboardCoverage, economicsCoverage } from './state/coverage';
 import { focusWhenShown, statLabTab } from './state/focus';
 import { useDashboardStore, type NavSection } from './state/lens';
 import { usePanel } from './state/usePanel';
@@ -638,6 +638,12 @@ export default function App() {
 
                   <DashboardGrid
                     charts={charts}
+                    economicsCoverage={economicsCoverage(
+                      dashboardFilters,
+                      filterOptions,
+                      loadingFilterOptions,
+                      comparisonMode,
+                    )}
                     blindspots={allBlindspots}
                     onRetry={retry}
                     onInspectSql={handleInspectSql}

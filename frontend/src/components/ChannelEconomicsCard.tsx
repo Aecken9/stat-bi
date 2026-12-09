@@ -4,6 +4,7 @@ import type { components } from '../api/types';
 import { PlotlyChart } from '../charts/PlotlyChart';
 import { hexToRgba } from '../charts/layout';
 import { useDashboardStore } from '../state/lens';
+import type { Coverage } from '../state/coverage';
 import { usePanel } from '../state/usePanel';
 import { semanticColors, theme } from '../theme';
 import { EvidenceBadge, Term, VerdictPill } from './explain';
@@ -29,6 +30,8 @@ type EconomicsMetricKey =
   | 'margin_per_session';
 
 export interface ChannelEconomicsCardProps {
+  /** `ok` (default), or why the date range cannot answer this view (a calm empty state). */
+  coverage?: Coverage;
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
   onRetry?: () => void;
 }
@@ -248,6 +251,7 @@ function buildEconomicsChart(
 }
 
 export function ChannelEconomicsCard({
+  coverage = 'ok',
   onInspectSql,
   onRetry,
 }: ChannelEconomicsCardProps) {
@@ -279,6 +283,7 @@ export function ChannelEconomicsCard({
     enabled: true,
     path: '/api/dashboard/channel-economics',
     body: JSON.stringify(requestBody),
+    coverage,
     attempt,
   });
 
@@ -335,14 +340,14 @@ export function ChannelEconomicsCard({
             {data?.overall.cost_per_order != null && data.overall.roas != null && (
               <span
                 data-testid="economics-paid-summary"
-                className="tabular-nums rounded-sm bg-surface-muted px-2 py-0.5 text-xs font-medium text-ink-secondary"
+                className="tabular-nums rounded-sm bg-surface-muted px-2 py-0.5 text-[13px] font-medium text-ink-secondary"
               >
                 Paid CPO {fmtUsd(data.overall.cost_per_order)} · ROAS{' '}
                 {fmtRoas(data.overall.roas)}
               </span>
             )}
             {slot.loading && data && (
-              <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-xs font-medium text-accent-ink">
+              <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[13px] font-medium text-accent-ink">
                 Updating…
               </span>
             )}
@@ -351,7 +356,7 @@ export function ChannelEconomicsCard({
             Cost per order, ROAS, and net contribution per session — click any bar or row to filter
           </p>
           {data && (
-            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-ink-muted">
+            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[13px] text-ink-muted">
               {data.comparison_window && (
                 <span
                   data-testid="economics-window"
@@ -367,6 +372,15 @@ export function ChannelEconomicsCard({
                   detail={`Unit economics: ${verdictDetail(verdict, false)}`}
                 />
               )}
+              {verdict && verdict.threshold != null && (
+                <span
+                  data-testid="economics-verdict-threshold"
+                  className="tabular-nums rounded-sm bg-surface-muted px-2 py-0.5 font-medium text-ink-secondary"
+                >
+                  No-change band ±{fmtUsd(verdict.threshold)} per session (5% of the previous
+                  period)
+                </span>
+              )}
               {isStatistical && (
                 <EvidenceBadge
                   level={data.evidence_level}
@@ -381,7 +395,7 @@ export function ChannelEconomicsCard({
           <div
             role="group"
             aria-label="Economics granularity"
-            className="inline-flex rounded-sm border border-border bg-surface-muted p-0.5 text-xs"
+            className="inline-flex rounded-sm border border-border bg-surface-muted p-0.5 text-[13px]"
           >
             {(['channel', 'campaign'] as const).map((lvl) => (
               <button
@@ -405,7 +419,7 @@ export function ChannelEconomicsCard({
             type="button"
             disabled={slot.loading || sql.length === 0}
             onClick={() => onInspectSql('Channel Economics', sql)}
-            className="inline-flex items-center gap-1 rounded-sm border border-border bg-surface-subtle px-2.5 py-1 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex items-center gap-1 rounded-sm border border-border bg-surface-subtle px-2.5 py-1 text-[13px] font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
           >
             View SQL
           </button>
@@ -425,7 +439,7 @@ export function ChannelEconomicsCard({
               disabled={disabled}
               aria-pressed={active}
               onClick={() => setMetric(opt.id)}
-              className={`rounded-sm border px-2 py-0.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-45 ${
+              className={`rounded-sm border px-2 py-0.5 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-45 ${
                 active
                   ? 'border-accent/40 bg-accent-subtle text-accent-ink'
                   : 'border-border bg-surface text-ink-secondary hover:border-border-strong hover:text-ink'
@@ -440,7 +454,7 @@ export function ChannelEconomicsCard({
       {data?.spend_note && (
         <div
           data-testid="economics-spend-note"
-          className={`mt-2.5 rounded-md border px-3 py-2 text-xs leading-snug ${
+          className={`mt-2.5 rounded-md border px-3 py-2 text-[13px] leading-snug ${
             spendHidden
               ? 'border-warning/35 bg-warning-subtle text-warning'
               : 'border-border bg-surface-subtle text-ink-secondary'
@@ -463,7 +477,7 @@ export function ChannelEconomicsCard({
         ) : !data || !plot ? (
           <div
             style={{ height: `${chartHeightPx}px` }}
-            className="flex animate-pulse items-center justify-center rounded-md bg-surface-muted/60 text-xs text-ink-muted"
+            className="flex animate-pulse items-center justify-center rounded-md bg-surface-muted/60 text-[13px] text-ink-muted"
           >
             Loading channel economics…
           </div>
@@ -487,7 +501,7 @@ export function ChannelEconomicsCard({
             <div className="overflow-x-auto">
               <table
                 data-testid="economics-table"
-                className="w-full tabular-nums text-xs"
+                className="w-full tabular-nums text-[13px]"
               >
                 <thead>
                   <tr className="border-b border-border text-left text-ink-muted">
@@ -531,14 +545,14 @@ export function ChannelEconomicsCard({
                             {row.small_cell && (
                               <span
                                 title="Fewer than 30 sessions or 5 orders; bootstrap CI suppressed"
-                                className="rounded-sm border border-border bg-surface-muted px-1 py-0.5 text-[10px] font-medium text-ink-muted"
+                                className="rounded-sm border border-border bg-surface-muted px-1 py-0.5 text-[13px] font-medium text-ink-muted"
                               >
                                 Small cell
                               </span>
                             )}
                           </div>
                           {level === 'campaign' && row.channel && (
-                            <div className="text-[11px] font-normal text-ink-muted">
+                            <div className="text-[13px] font-normal text-ink-muted">
                               {row.channel} · {row.sessions.toLocaleString()} sess
                             </div>
                           )}
@@ -549,7 +563,7 @@ export function ChannelEconomicsCard({
                         <td className="py-1.5 px-2 text-right text-ink">
                           <div>{fmtOptUsd(row.cost_per_order)}</div>
                           {ci?.cost_per_order_ci && (
-                            <div className="text-[10px] text-ink-muted">
+                            <div className="text-[13px] text-ink-muted">
                               [{fmtUsd(ci.cost_per_order_ci[0])}, {fmtUsd(ci.cost_per_order_ci[1])}]
                             </div>
                           )}
@@ -557,7 +571,7 @@ export function ChannelEconomicsCard({
                         <td className="py-1.5 px-2 text-right text-ink">
                           <div>{fmtOptRoas(row.roas)}</div>
                           {ci?.roas_ci && (
-                            <div className="text-[10px] text-ink-muted">
+                            <div className="text-[13px] text-ink-muted">
                               [{ci.roas_ci[0].toFixed(1)}×, {ci.roas_ci[1].toFixed(1)}×]
                             </div>
                           )}
@@ -565,7 +579,7 @@ export function ChannelEconomicsCard({
                         <td className="py-1.5 px-2 text-right text-ink-secondary">
                           <div>{fmtOptUsd(row.margin_per_session)}</div>
                           {ci?.margin_per_session_ci && (
-                            <div className="text-[10px] text-ink-muted">
+                            <div className="text-[13px] text-ink-muted">
                               [{fmtUsd(ci.margin_per_session_ci[0])},{' '}
                               {fmtUsd(ci.margin_per_session_ci[1])}]
                             </div>
@@ -574,7 +588,7 @@ export function ChannelEconomicsCard({
                         <td className="py-1.5 pl-2 text-right font-medium text-ink">
                           <div>{fmtOptUsd(row.net_contribution_per_session)}</div>
                           {ci?.net_contribution_per_session_ci && (
-                            <div className="text-[10px] font-normal text-ink-muted">
+                            <div className="text-[13px] font-normal text-ink-muted">
                               [{fmtUsd(ci.net_contribution_per_session_ci[0])},{' '}
                               {fmtUsd(ci.net_contribution_per_session_ci[1])}]
                             </div>
@@ -610,7 +624,7 @@ export function ChannelEconomicsCard({
             </div>
 
             {isStatistical && (
-              <details className="text-xs text-ink-muted" data-testid="economics-details">
+              <details className="text-[13px] text-ink-muted" data-testid="economics-details">
                 <summary className="cursor-pointer select-none font-medium text-ink-secondary hover:text-ink">
                   Statistical details
                 </summary>

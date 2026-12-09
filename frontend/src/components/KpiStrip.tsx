@@ -49,16 +49,28 @@ const THRESHOLD_META: {
   { key: 'net_margin', label: 'Net profit', unit: '% / day', step: 0.5 },
 ];
 
+/** True when `dateTo` ends before the last day of its month, so that month's point is partial. */
+function endsMidMonth(dateTo: string | null | undefined): boolean {
+  if (!dateTo || dateTo.length < 10) return false;
+  const year = Number(dateTo.slice(0, 4));
+  const month = Number(dateTo.slice(5, 7));
+  const day = Number(dateTo.slice(8, 10));
+  return day < new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
 function KpiSparkline({
   kpiId,
   points,
   unit,
   isStatistical,
+  partialLast,
 }: {
   kpiId: string;
   points: SparklinePoint[];
   unit: Kpi['unit'];
   isStatistical: boolean;
+  /** The last month is cut short by the date filter: drawn as a hollow dot and named in the title. */
+  partialLast: boolean;
 }) {
   if (points.length < 2) return null;
   const width = 140;
@@ -82,7 +94,9 @@ function KpiSparkline({
   const last = coords[coords.length - 1];
   const first = points[0];
   const latest = points[points.length - 1];
-  const summary = `Monthly trend (${first.period} to ${latest.period}): ${formatKpiValue(first.value, unit, true)} → ${formatKpiValue(latest.value, unit, true)}`;
+  const summary = `Monthly trend (${first.period} to ${latest.period}): ${formatKpiValue(first.value, unit, true)} → ${formatKpiValue(latest.value, unit, true)}${
+    partialLast ? ` (${latest.period} is a partial month)` : ''
+  }`;
 
   return (
     <div
@@ -111,7 +125,10 @@ function KpiSparkline({
           cx={last.x}
           cy={last.y}
           r={2.5}
-          fill={stroke}
+          fill={partialLast ? theme.colors.surface : stroke}
+          stroke={stroke}
+          strokeWidth={partialLast ? 1.4 : 0}
+          data-testid={partialLast ? `kpi-sparkline-partial-${kpiId}` : undefined}
         />
       </svg>
     </div>
@@ -200,10 +217,10 @@ function ThresholdPopover() {
           data-testid="kpi-thresholds-popover"
           className="absolute right-0 top-full z-30 mt-1.5 w-72 rounded-md border border-border bg-surface p-3 shadow-elevated"
         >
-          <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-ink-muted">
+          <div className="mb-1 text-[13px] font-semibold uppercase tracking-wide text-ink-muted">
             Smallest change worth acting on
           </div>
-          <p className="mb-2.5 text-xs text-ink-muted">
+          <p className="mb-2.5 text-[13px] text-ink-muted">
             Changes whose 95% CI lies inside ±threshold are marked{' '}
             <span className="font-medium text-ink-secondary">No meaningful change</span>.
           </p>
@@ -224,9 +241,9 @@ function ThresholdPopover() {
                     onChange={(e) =>
                       setDraft((prev) => ({ ...prev, [item.key]: e.target.value }))
                     }
-                    className="w-16 rounded-sm border border-border bg-surface-subtle px-1.5 py-0.5 text-right text-xs tabular-nums text-ink"
+                    className="w-16 rounded-sm border border-border bg-surface-subtle px-1.5 py-0.5 text-right text-[13px] tabular-nums text-ink"
                   />
-                  <span className="w-12 text-xs text-ink-muted">{item.unit}</span>
+                  <span className="w-12 text-[13px] text-ink-muted">{item.unit}</span>
                 </span>
               </label>
             ))}
@@ -239,7 +256,7 @@ function ThresholdPopover() {
                 setKpiThresholds(null);
                 setOpen(false);
               }}
-              className="text-xs font-medium text-ink-muted hover:text-ink"
+              className="text-[13px] font-medium text-ink-muted hover:text-ink"
             >
               Reset defaults
             </button>
@@ -247,7 +264,7 @@ function ThresholdPopover() {
               type="button"
               data-testid="kpi-thresholds-apply"
               onClick={handleApply}
-              className="rounded-sm bg-accent px-2.5 py-1 text-xs font-medium text-surface hover:bg-accent-hover"
+              className="rounded-sm bg-accent px-2.5 py-1 text-[13px] font-medium text-surface hover:bg-accent-hover"
             >
               Apply
             </button>
@@ -499,6 +516,7 @@ export function KpiStrip({
   const isStatistical = lens === 'statistical';
   const resetFilters = useDashboardStore((s) => s.resetFilters);
   const hasFilters = useDashboardStore((s) => countActiveFilters(s.filters) > 0);
+  const partialLastMonth = useDashboardStore((s) => endsMidMonth((s.returnFilters ?? s.filters).date_to));
   const isRefetching = loading && kpis.length > 0;
   const sqlDisabled = loading || Boolean(error) || sql.length === 0;
   const priorLabel =
@@ -526,7 +544,7 @@ export function KpiStrip({
             </span>
           </span>
           {isRefetching && (
-            <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-xs font-medium text-accent-ink">
+            <span className="rounded-sm bg-accent-subtle px-2 py-0.5 text-[13px] font-medium text-accent-ink">
               Updating…
             </span>
           )}
@@ -684,20 +702,21 @@ export function KpiStrip({
                       points={kpi.sparkline}
                       unit={kpi.unit}
                       isStatistical={isStatistical}
+                      partialLast={partialLastMonth}
                     />
                   )}
 
                   {line && (
                     <div
                       data-testid={`kpi-change-${kpi.id}`}
-                      className="mt-1 tabular-nums text-xs text-ink-secondary"
+                      className="mt-1 tabular-nums text-[13px] text-ink-secondary"
                     >
                       {line}
                     </div>
                   )}
 
                   {kpi.median != null && (
-                    <div className="mt-1 tabular-nums text-xs text-ink-secondary">
+                    <div className="mt-1 tabular-nums text-[13px] text-ink-secondary">
                       <Term id="median_vs_mean">Median</Term> {fmtUsd(kpi.median)}
                       {kpi.median_previous != null && (
                         <span className="text-ink-muted">
@@ -709,7 +728,7 @@ export function KpiStrip({
                   )}
 
                   {kpi.segment_note && (
-                    <div className="mt-0.5 text-xs leading-snug text-ink-muted">
+                    <div className="mt-0.5 text-[13px] leading-snug text-ink-muted">
                       {kpi.segment_note.charAt(0).toUpperCase() + kpi.segment_note.slice(1)}
                     </div>
                   )}
@@ -718,7 +737,7 @@ export function KpiStrip({
                 {isStatistical && verdict ? (
                   <LensFooter kpi={kpi} verdict={verdict} alignRight={index === kpis.length - 1} />
                 ) : (
-                  <div className="mt-3 flex flex-wrap items-center justify-between gap-x-2 border-t border-border pt-2.5 text-xs text-ink-muted">
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-x-2 border-t border-border pt-2.5 text-[13px] text-ink-muted">
                     <span>{priorLabel}</span>
                     <span className="font-medium text-ink-secondary">Point est.</span>
                   </div>

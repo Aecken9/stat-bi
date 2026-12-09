@@ -57,6 +57,20 @@ const TWO_QUARTERS: Notice = {
   detail: 'This view compares the last two complete calendar quarters.',
 };
 
+/**
+ * Channel Economics answers the whole range by default and for a custom window, so only an
+ * explicit month-over-month or quarter-over-quarter comparison needs two full periods.
+ */
+export function economicsCoverage(
+  filters: Filters,
+  bounds: DateBounds | null,
+  boundsLoading: boolean,
+  comparisonMode: ComparisonMode | null = null,
+): Coverage {
+  const views = dashboardCoverage(filters, bounds, boundsLoading, comparisonMode);
+  return comparisonMode === 'mom' || comparisonMode === 'qoq' ? views.kpis : views.trend;
+}
+
 export function dashboardCoverage(
   filters: Filters,
   bounds: DateBounds | null,

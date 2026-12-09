@@ -29,7 +29,7 @@ import { CardVerdictPill, CardWindow } from './lens/CardFields';
 import { EmptyPanel, ErrorPanel } from './PanelMessage';
 import { RevenueBridgeCard } from './RevenueBridgeCard';
 import { Term, type EvidenceLevel } from './explain';
-import type { Notice } from '../state/coverage';
+import type { Coverage, Notice } from '../state/coverage';
 import { countActiveFilters, useDashboardStore } from '../state/lens';
 import { theme } from '../theme';
 import {
@@ -70,6 +70,8 @@ export interface ChartSlotState {
 
 export interface DashboardGridProps {
   charts: Record<ChartId, ChartSlotState>;
+  /** Whether the date range can answer Channel Economics under the active comparison mode. */
+  economicsCoverage?: Coverage;
   blindspots?: Blindspot[];
   onInspectSql: (title: string, traces: SqlTraceEntry[]) => void;
   onInvestigate?: (preset: StatLabPreset) => void;
@@ -632,6 +634,7 @@ function ChartCardShell({
 
 export function DashboardGrid({
   charts,
+  economicsCoverage,
   blindspots = [],
   onInspectSql,
   onInvestigate,
@@ -1354,7 +1357,11 @@ export function DashboardGrid({
         </ChartCardShell>
 
         {/* 2b. Channel Economics (standalone card next to Channel per L-VIZ Decision #1) */}
-        <ChannelEconomicsCard onInspectSql={onInspectSql} onRetry={onRetry} />
+        <ChannelEconomicsCard
+          coverage={economicsCoverage}
+          onInspectSql={onInspectSql}
+          onRetry={onRetry}
+        />
 
         {/* 3. Campaign Leaderboard */}
         <ChartCardShell

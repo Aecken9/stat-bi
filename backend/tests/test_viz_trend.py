@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import calendar
 import math
+from datetime import date
 
 import numpy as np
 import pytest
@@ -13,6 +14,7 @@ from app import schemas as s
 from app.services.viz_trend import (
     TREND_METRICS,
     compute_expected_range,
+    days_in_range,
 )
 
 NOVACART = {"dataset": "novacart"}
@@ -101,6 +103,40 @@ def test_expected_range_floors_non_negative_metrics_and_handles_short_series():
     assert compute_expected_range(points[:3], "orders") == []
 
 
+def test_days_in_range_counts_only_days_inside_the_filter():
+    assert days_in_range("2026-11") == 30
+    assert days_in_range("2026-11", None, date(2026, 11, 15)) == 15
+    assert days_in_range("2026-11", date(2026, 11, 16), date(2026, 11, 30)) == 15
+    assert days_in_range("2026-02", date(2026, 1, 10), None) == 28
+    assert days_in_range("2026-01", date(2026, 1, 10), None) == 22
+    assert days_in_range("2026-03", date(2026, 4, 1), None) == 0
+
+
+def test_expected_range_normalizes_by_days_inside_a_truncated_range():
+    """A month cut by date_to / date_from is normalized by observed days, not calendar days."""
+    daily = 1000.0
+    # Jan 10 start truncates the first baseline month to 22 days; Apr 15 end truncates the target.
+    days = {"2026-01": 22, "2026-02": 28, "2026-03": 31, "2026-04": 15}
+    points = [{"period": p, "revenue": daily * d} for p, d in days.items()]
+    (apr,) = compute_expected_range(
+        points, "revenue", date_from=date(2026, 1, 10), date_to=date(2026, 4, 15)
+    )
+    # Constant 1000/day: zero variance, band collapses to rate x observed days (15), not 30.
+    assert apr.low == pytest.approx(15_000.0)
+    assert apr.high == pytest.approx(15_000.0)
+    # Without the bounds the band is scaled to 30 days and the 15-day actual reads as a collapse.
+    (naive,) = compute_expected_range(points, "revenue")
+    assert naive.high > 2 * points[-1]["revenue"]
+
+
+def test_expected_range_non_flow_metrics_ignore_truncation():
+    rates = [12.0, 13.0, 12.5, 13.5]
+    points = [{"period": f"2026-0{i + 1}", "conversion_pct": r} for i, r in enumerate(rates)]
+    assert compute_expected_range(
+        points, "conversion_pct", date_to=date(2026, 4, 10)
+    ) == compute_expected_range(points, "conversion_pct")
+
+
 # --- Live API tests: trend metric picker, expected_range & small multiples ------------------
 
 
@@ -153,6 +189,35 @@ def test_trend_expected_range_on_novacart_conversion_and_revenue(api_client, nov
     )
     assert nov_rev.low == pytest.approx(max(0.0, (prior_daily_rev.mean() - half_r) * 30), abs=1e-2)
     assert nov_rev.high == pytest.approx((prior_daily_rev.mean() + half_r) * 30, abs=1e-2)
+
+
+def test_trend_expected_range_respects_a_truncated_date_to(api_client):
+    """date_to = 2026-11-15: November flow bands are scaled to its 15 observed days."""
+    flt = {**NOVACART, "date_to": "2026-11-15"}
+    for metric in ("revenue", "orders", "sessions", "net_margin"):
+        res = api_client.post(
+            "/api/dashboard/chart/trend",
+            json={"filters": flt, "lens": "statistical", "options": {"metric": metric}},
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        pts = body["data"]["points"]
+        assert pts[-1]["period"] == "2026-11"
+        overlay = s.TrendLensAdditions.model_validate(body["lens_overlay"])
+        assert overlay.expected_range is not None
+        nov = overlay.expected_range[-1]
+        assert nov.period == "2026-11"
+
+        prior = pts[-7:-1]  # May..Oct, whole months inside the range
+        daily = np.array(
+            [p[metric] / calendar.monthrange(2026, int(p["period"][-2:]))[1] for p in prior]
+        )
+        half = float(stats.t.ppf(0.975, 5)) * float(daily.std(ddof=1)) * math.sqrt(1 + 1 / 6)
+        assert nov.high == pytest.approx((daily.mean() + half) * 15, rel=1e-9)
+        if metric != "net_margin":
+            assert nov.low == pytest.approx(max(0.0, (daily.mean() - half) * 15), rel=1e-9)
+        # The half-month actual is inside its own band (it was $35,867 vs $53,290-$122,856).
+        assert nov.low <= pts[-1][metric] <= nov.high, (metric, nov, pts[-1][metric])
 
 
 @pytest.mark.parametrize("metric", TREND_METRICS)

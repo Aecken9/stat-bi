@@ -83,6 +83,85 @@ test('click cross-filtering pushes onto the undo stack and Undo filter restores 
   await expect(page.getByTestId('filter-undo')).toHaveCount(0);
 });
 
+test('brushing the trend sets the date range and Undo filter restores it', async ({ page }) => {
+  await page.goto('/?lens=statistical');
+  const trend = chartCard(page, 'trend');
+  const plot = trend.locator('.js-plotly-plot').first();
+  await expect(plot).toBeVisible();
+  await expect(trend.getByTestId('trend-expected-range-legend')).toBeVisible();
+  await expect(page.getByTestId('filter-undo')).toHaveCount(0);
+  const from = page.getByTestId('filter-date-from');
+  const to = page.getByTestId('filter-date-to');
+  await expect(from).toHaveValue(/^\d{4}-\d{2}-\d{2}$/);
+  const fromBefore = await from.inputValue();
+  const toBefore = await to.inputValue();
+
+  // Drag horizontally across the middle of the plot area (Plotly's selectdirection is 'h').
+  const layer = plot.locator('.nsewdrag').first();
+  await layer.scrollIntoViewIfNeeded();
+  const box = await layer.boundingBox();
+  if (!box) throw new Error('trend drag layer has no box');
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width * 0.4, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.55, y, { steps: 8 });
+  await page.mouse.move(box.x + box.width * 0.7, y, { steps: 8 });
+  await page.mouse.up();
+
+  // The brush becomes whole calendar months on the global date range, with an Undo chip.
+  await expect(from).not.toHaveValue(fromBefore);
+  await expect(from).toHaveValue(/^\d{4}-\d{2}-01$/);
+  const toValue = await to.inputValue();
+  expect(toValue).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  const lastDay = new Date(
+    Date.UTC(Number(toValue.slice(0, 4)), Number(toValue.slice(5, 7)), 0),
+  ).getUTCDate();
+  expect(Number(toValue.slice(8, 10))).toBe(lastDay);
+  await expect(page.getByTestId('filter-undo')).toBeVisible();
+
+  await page.getByTestId('filter-undo').click();
+  await expect(from).toHaveValue(fromBefore);
+  await expect(to).toHaveValue(toBefore);
+  await expect(page.getByTestId('filter-undo')).toHaveCount(0);
+});
+
+test('re-clicking the only selected channel undoes that click; a manual edit clears Undo', async ({
+  page,
+}) => {
+  await page.goto('/?lens=statistical');
+  const econ = page.getByTestId('channel-economics-card');
+  const paidSocialRow = econ.getByTestId('economics-row-Paid Social');
+  const emailRow = econ.getByTestId('economics-row-Email');
+  await expect(paidSocialRow).toBeVisible();
+
+  await paidSocialRow.click();
+  await expect(page.getByTestId('filter-channels')).toContainText('Paid Social');
+  await expect(page.getByTestId('filter-undo')).toBeVisible();
+
+  // Re-clicking the sole active channel pops the stack: all channels, no Undo chip.
+  await paidSocialRow.click();
+  await expect(page.getByTestId('filter-channels')).toContainText('All');
+  await expect(page.getByTestId('filter-undo')).toHaveCount(0);
+
+  // A hand-made multi-select: clicks toggle a value within it instead of replacing it.
+  await page.getByTestId('filter-channels').click();
+  await page.getByRole('dialog', { name: 'Filter by Channel' }).getByLabel('Paid Social').check();
+  await page.getByRole('dialog', { name: 'Filter by Channel' }).getByLabel('Email').check();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('filter-channels')).toContainText('Paid Social +1');
+  await expect(page.getByTestId('filter-undo')).toHaveCount(0);
+  await expect(emailRow).toBeVisible();
+
+  await paidSocialRow.click();
+  await expect(page.getByTestId('filter-channels')).toContainText('Email');
+  await expect(page.getByTestId('filter-channels')).not.toContainText('+1');
+  await expect(page.getByTestId('filter-undo')).toBeVisible();
+
+  // Editing a filter by hand starts afresh: Undo no longer applies.
+  await page.getByTestId('filter-date-from').fill('2026-03-01');
+  await expect(page.getByTestId('filter-undo')).toHaveCount(0);
+});
+
 test('global comparison mode QoQ updates KPIs, Revenue Bridge, and Channel Economics', async ({
   page,
 }) => {

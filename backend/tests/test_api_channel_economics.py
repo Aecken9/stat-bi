@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 from app import schemas as s
+from app.services.viz_economics import economics_period_verdict
 
 NOVACART = {"dataset": "novacart"}
 
@@ -188,6 +190,166 @@ def test_channel_economics_comparison_mode_emits_verdict(api_client):
     parsed_hidden = s.ChannelEconomicsResponse.model_validate(hidden)
     assert parsed_hidden.verdict is not None
     assert "margin per session" in parsed_hidden.verdict.method.lower()
+
+
+def _econ(client, **body) -> s.ChannelEconomicsResponse:
+    payload = {"filters": NOVACART, "lens": "statistical"} | body
+    return s.ChannelEconomicsResponse.model_validate(
+        _post(client, "/api/dashboard/channel-economics", payload)
+    )
+
+
+@pytest.mark.parametrize("level", ["channel", "campaign"])
+def test_economics_spend_is_prorated_by_days_inside_the_window(api_client, level):
+    """Nov 1-15 and Nov 16-30 each carry half of November's spend, not the full month twice."""
+    whole_nov = _econ(
+        api_client,
+        level=level,
+        filters=NOVACART | {"date_from": "2026-11-01", "date_to": "2026-11-30"},
+    )
+    first = _econ(
+        api_client,
+        level=level,
+        filters=NOVACART | {"date_from": "2026-11-01", "date_to": "2026-11-15"},
+    )
+    second = _econ(
+        api_client,
+        level=level,
+        filters=NOVACART | {"date_from": "2026-11-16", "date_to": "2026-11-30"},
+    )
+    nov_spend = whole_nov.overall.spend
+    assert nov_spend == pytest.approx(5257.0)  # a whole month keeps its full monthly spend
+    if level == "channel":
+        assert first.overall.spend == pytest.approx(nov_spend * 15 / 30)
+        assert second.overall.spend == pytest.approx(nov_spend * 15 / 30)
+    # (Campaign rows only exist where the campaign had sessions in the window, so a campaign
+    # with none in one half drops out of that half's total; its other rows still pro-rate.)
+
+    # Whole months: no pro-rating note; partial months: the note explains the pro-rating.
+    assert "pro-rated" not in (whole_nov.spend_note or "")
+    for half in (first, second):
+        assert half.spend_note is not None and "pro-rated" in half.spend_note
+
+    # Per-row: every channel/campaign spends exactly half of its whole-November spend.
+    whole_by_name = {r.name: r.spend for r in whole_nov.rows}
+    for half in (first, second):
+        for row in half.rows:
+            assert row.spend == pytest.approx(whole_by_name[row.name] / 2)
+
+
+def test_economics_full_year_spend_is_unchanged_by_prorating(api_client):
+    by_level = {
+        level: _econ(api_client, level=level, lens="traditional").overall.spend
+        for level in ("channel", "campaign")
+    }
+    assert by_level == {"channel": pytest.approx(56_498.0), "campaign": pytest.approx(56_498.0)}
+    # A mid-month start only removes the days before it from that month's spend.
+    mid = _econ(
+        api_client, filters=NOVACART | {"date_from": "2026-11-16"}, lens="traditional"
+    ).overall.spend
+    assert mid == pytest.approx(5257.0 / 2)
+
+
+def test_economics_verdict_threshold_is_five_percent_of_previous_value(api_client):
+    window = _econ(api_client, comparison_mode="mom")
+    assert window.comparison_window == "Nov 2026 vs Oct 2026"
+    assert window.verdict is not None
+    oct_view = _econ(
+        api_client,
+        filters=NOVACART | {"date_from": "2026-10-01", "date_to": "2026-10-31"},
+        lens="traditional",
+    )
+    prev = oct_view.overall.net_contribution_per_session
+    assert prev is not None
+    assert window.verdict.threshold == pytest.approx(0.05 * abs(prev), rel=1e-9)
+    assert window.verdict.tost_p is not None
+    assert "threshold" in window.verdict.method and "5%" in window.verdict.method
+
+
+def _orders(n_orders: int, margin: float) -> np.ndarray:
+    return np.full(n_orders, margin, dtype=float)
+
+
+def test_economics_verdict_reaches_no_meaningful_and_clear_change():
+    common = {"prev_sessions": 20_000, "prev_spend": 0.0, "curr_sessions": 20_000}
+    # Half the sessions order, a constant $10 margin each: $5.00 / session in both periods.
+    same = economics_period_verdict(
+        **common,
+        curr_spend=0.0,
+        prev_margins=_orders(10_000, 10.0),
+        curr_margins=_orders(10_000, 10.0),
+        spend_hidden=False,
+        n_boot=499,
+    )
+    assert same["state"] == "no_meaningful_change"
+    assert same["threshold"] == pytest.approx(0.25)  # 5% of |$5.00|
+    assert same["estimate"] == pytest.approx(0.0)
+    assert same["tost_p"] is not None and same["tost_p"] < 0.025
+
+    # +$0.50 / session (10%) is above the 5% threshold and the interval excludes zero.
+    clear = economics_period_verdict(
+        **common,
+        curr_spend=0.0,
+        prev_margins=_orders(10_000, 10.0),
+        curr_margins=_orders(10_000, 11.0),
+        spend_hidden=False,
+        n_boot=499,
+    )
+    assert clear["state"] == "clear_change"
+    assert clear["estimate"] == pytest.approx(0.5)
+    assert clear["threshold"] == pytest.approx(0.25)
+
+    # Spend enters the metric: $5.00 - $1.00 = $4.00 / session; threshold follows the net value.
+    net = economics_period_verdict(
+        **common,
+        curr_spend=20_000.0,
+        prev_margins=_orders(10_000, 10.0),
+        curr_margins=_orders(10_000, 10.0),
+        spend_hidden=False,
+        n_boot=499,
+    )
+    assert net["estimate"] == pytest.approx(-1.0)
+    assert net["threshold"] == pytest.approx(0.25)
+
+
+def test_economics_verdict_small_cell_and_zero_baseline_guards():
+    # Fewer than 5 orders in either period -> insufficient_data, even with plenty of sessions.
+    few = economics_period_verdict(
+        prev_sessions=5_000,
+        prev_spend=0.0,
+        prev_margins=_orders(4, 10.0),
+        curr_sessions=5_000,
+        curr_spend=0.0,
+        curr_margins=_orders(500, 10.0),
+        spend_hidden=False,
+        n_boot=199,
+    )
+    assert few["state"] == "insufficient_data"
+    assert "orders" in few["method"]
+
+    # A previous value of exactly zero gives no scale: no threshold, no equivalence test.
+    zero = economics_period_verdict(
+        prev_sessions=2_000,
+        prev_spend=1_000.0,
+        prev_margins=_orders(100, 10.0),
+        curr_sessions=2_000,
+        curr_spend=0.0,
+        curr_margins=_orders(100, 10.0),
+        spend_hidden=False,
+        n_boot=199,
+    )
+    assert zero["threshold"] is None and zero["tost_p"] is None
+    assert zero["state"] != "no_meaningful_change"
+
+
+def test_row_ci_is_identical_in_filtered_and_full_views(api_client):
+    full = _econ(api_client)
+    only_ps = _econ(api_client, filters=NOVACART | {"channels": ["Paid Social"]})
+    ps_full = next(r for r in full.rows if r.name == "Paid Social")
+    (ps_only,) = only_ps.rows
+    assert ps_full.ci is not None and ps_only.ci is not None
+    assert ps_only.ci == ps_full.ci
+    assert ps_only.net_contribution_per_session == ps_full.net_contribution_per_session
 
 
 def test_channel_economics_rejects_uploads_and_unknown_datasets(api_client, monkeypatch, tmp_path):
