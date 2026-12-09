@@ -126,6 +126,21 @@ def weekly_cells(
     return pd.DataFrame(rows)
 
 
+def cell_counts(cells: pd.DataFrame) -> dict[str, int]:
+    """Rows behind each arm before and after the event, summed over the bins that survive.
+
+    A bin dropped by `weekly_cells` (no rows in one arm) contributes nothing, so the counts match
+    the means they sit next to in `group_means`.
+    """
+    post = cells["rel_period"] >= 0 if not cells.empty else pd.Series(dtype=bool)
+    counts = {}
+    for arm in ("treated", "control"):
+        n = cells[f"{arm}_n"] if f"{arm}_n" in cells else pd.Series(0, index=cells.index)
+        counts[f"n_{arm}_pre"] = int(n[~post].sum())
+        counts[f"n_{arm}_post"] = int(n[post].sum())
+    return counts
+
+
 def daily_points(
     daily: pd.DataFrame,
     event_date: dt.date,
@@ -232,10 +247,18 @@ class DidEstimate:
         return self.control_post - self.control_pre
 
 
-def _lag1(residuals: np.ndarray) -> float | None:
-    if residuals.size < 3:
+def _lag1(residuals: pd.Series) -> float | None:
+    """Lag-1 autocorrelation over pairs of adjacent relative weeks (index differs by 1).
+
+    A week dropped from the window breaks the chain rather than pairing its neighbours. The pair
+    straddling the event (-1, 0) counts. None with fewer than 2 adjacent pairs or no variation.
+    """
+    rel = residuals.index.to_numpy(dtype=int)
+    values = residuals.to_numpy(dtype=float)
+    adjacent = np.diff(rel) == 1
+    if int(adjacent.sum()) < 2:
         return None
-    a, b = residuals[:-1], residuals[1:]
+    a, b = values[:-1][adjacent], values[1:][adjacent]
     if a.std() == 0 or b.std() == 0:
         return None
     return float(np.corrcoef(a, b)[0, 1])
@@ -291,7 +314,7 @@ def estimate_did(cells: pd.DataFrame, *, alpha: float = 0.05) -> DidEstimate:
     q = float(stats.t.isf(alpha / 2, df))
     p_value = _p_two_sided(t_stat, df)
 
-    residuals = np.concatenate([(pre - pre.mean()).to_numpy(), (post - post.mean()).to_numpy()])
+    residuals = pd.concat([pre - pre.mean(), post - post.mean()])
     s_gap = math.sqrt(float(residuals @ residuals) / (g - 2))
     se_w = s_gap * math.sqrt(2)
     df_w = g - 2
@@ -363,6 +386,11 @@ class MetricSpec:
     unit: Literal["pp", "pct", "usd", "count", "ms", "units"]
     basis: Literal["per_day", "total", "rate", "mean", "median", "rank"]
     threshold: float | None
+
+
+def _upper_first(text: str) -> str:
+    """Upper-case the first character only, so "VIP" and "Paid Social" keep their casing."""
+    return text[:1].upper() + text[1:]
 
 
 def _fmt(value: float | None, unit: str) -> str:
@@ -474,7 +502,13 @@ def _assumptions(
         )
     r1 = est.lag1_autocorr
     if r1 is None:
-        serial_ok, serial_note = True, "Too few weeks to estimate lag-1 autocorrelation."
+        serial_ok, serial_note = (
+            True,
+            (
+                "Fewer than two pairs of adjacent weeks with data, so lag-1 autocorrelation "
+                "cannot be estimated."
+            ),
+        )
     else:
         # One-sided (API.md Wave 6 pin 3, 2026-12-09): only positive correlation shrinks the SE.
         serial_ok = r1 <= SERIAL_CORRELATION_LIMIT
@@ -496,7 +530,7 @@ def _assumptions(
     if control_moved and spec.threshold is not None:
         control_moved = abs(est.control_diff) >= spec.threshold
     control_note = (
-        f"{control.capitalize()} {spec.label} moved {_signed(est.control_diff, spec.unit)} across "
+        f"{_upper_first(control)} {spec.label} moved {_signed(est.control_diff, spec.unit)} across "
         f"the same boundary ({format_p(shift_p)})."
     )
     if control_moved:
@@ -535,7 +569,7 @@ def _interpretation(
     if state == "clear_change":
         direction = "rose" if est.att > 0 else "fell"
         headline = (
-            f"{treated.capitalize()} {spec.label} {direction} by {_fmt(abs(est.att), spec.unit)} "
+            f"{_upper_first(treated)} {spec.label} {direction} by {_fmt(abs(est.att), spec.unit)} "
             f"relative to {control} after {when}"
         )
     elif state == "no_meaningful_change":
@@ -588,7 +622,7 @@ def _interpretation(
     statistics = {
         f"att_{spec.unit}": est.att,
         f"se_{spec.unit}": est.se,
-        "t_stat": est.t_stat,
+        "t": est.t_stat,
         "p_value": est.p_value,
         "df": float(est.df),
         f"pre_trend_slope_{spec.unit}_per_wk": pt.slope,
@@ -627,7 +661,6 @@ def build_response(
     pre_weeks: int,
     post_weeks: int,
     freq: Literal["W", "D"],
-    counts: dict[str, int],
     dollar: dict[str, float] | None,
     extra_assumptions: list[tuple[str, bool, str]],
     daily: list[dict[str, Any]] | None,
@@ -635,8 +668,8 @@ def build_response(
 ) -> dict[str, Any]:
     """The `EventImpactResponse` payload (a dict the router validates).
 
-    `counts` holds `n_treated_pre`, `n_treated_post`, `n_control_pre`, `n_control_post`;
-    `daily` replaces the weekly parallel-trends points when `freq == "D"`.
+    The `n_*` counts in `group_means` come from `cells` (see `cell_counts`); `daily` replaces
+    the weekly parallel-trends points when `freq == "D"`.
     """
     threshold = spec.threshold
     verdict = _verdict(est, spec, threshold)
@@ -684,7 +717,7 @@ def build_response(
             "control_post": est.control_post,
             "treated_diff": est.treated_diff,
             "control_diff": est.control_diff,
-            **counts,
+            **cell_counts(cells),
         },
         "event_study": [
             {

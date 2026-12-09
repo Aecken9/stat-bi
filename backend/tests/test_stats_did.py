@@ -63,10 +63,9 @@ def cells_of(daily: pd.DataFrame, pre_weeks: int = 8, post_weeks: int = 8) -> pd
 
 
 def response(est: did.DidEstimate, cells: pd.DataFrame, pre: int = 8, post: int = 8) -> dict:
-    counts = {"n_treated_pre": 1, "n_treated_post": 1, "n_control_pre": 1, "n_control_post": 1}
     payload = did.build_response(
         est, cells, SPEC, event_date=EVENT, segment_by="device", treated="mobile",
-        control="desktop", pre_weeks=pre, post_weeks=post, freq="W", counts=counts, dollar=None,
+        control="desktop", pre_weeks=pre, post_weeks=post, freq="W", dollar=None,
         extra_assumptions=[], daily=None, sql=[],
     )  # fmt: skip
     return EventImpactResponse.model_validate(payload).model_dump()
@@ -298,6 +297,61 @@ def test_positive_serial_correlation_fails_its_assumption():
     assert est.lag1_autocorr is not None and est.lag1_autocorr > 0.4
     check = by_name(response(est, cells, 6, 6))["No serial correlation across relative weeks"]
     assert check["passed"] is False and "too narrow" in check["note"]
+
+
+def _gappy_cells(rel: list[int], gaps: list[float]) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "rel_period": rel,
+            "period_start": [EVENT + dt.timedelta(7 * w) for w in rel],
+            "treated_value": gaps,
+            "control_value": [0.0] * len(rel),
+            "treated_n": [10 * (i + 1) for i in range(len(rel))],
+            "control_n": [7] * len(rel),
+        }
+    )
+
+
+def test_lag1_pairs_only_adjacent_weeks_across_dropped_bins():
+    rel = [-6, -5, -3, -2, -1, 0, 1, 3, 4, 5]  # weeks -4 and 2 dropped
+    gaps = [1.0, 4.0, -2.0, 3.0, 0.5, 12.0, 9.0, 11.5, 8.0, 10.0]
+    est = did.estimate_did(_gappy_cells(rel, gaps))
+    pre, post = np.array(gaps[:5]), np.array(gaps[5:])
+    resid = dict(zip(rel, np.concatenate([pre - pre.mean(), post - post.mean()]), strict=True))
+    pairs = [(resid[w], resid[w + 1]) for w in rel if w + 1 in resid]
+    assert len(pairs) == 7  # (-6,-5) (-3,-2) (-2,-1) (-1,0) (0,1) (3,4) (4,5)
+    a, b = np.array(pairs).T
+    assert est.lag1_autocorr == pytest.approx(float(np.corrcoef(a, b)[0, 1]), abs=1e-12)
+    naive = np.concatenate([pre - pre.mean(), post - post.mean()])
+    assert est.lag1_autocorr != pytest.approx(float(np.corrcoef(naive[:-1], naive[1:])[0, 1]))
+
+
+def test_lag1_is_none_with_fewer_than_two_adjacent_pairs():
+    rel = [-6, -4, -3, 0, 2, 4]  # only (-4, -3) is adjacent
+    cells = _gappy_cells(rel, [1.0, -2.0, 2.5, 10.0, 13.0, 9.5])
+    est = did.estimate_did(cells)
+    assert est.lag1_autocorr is None
+    serial = by_name(response(est, cells))["No serial correlation across relative weeks"]
+    assert serial["passed"] is True and "adjacent" in serial["note"]
+
+
+def test_group_mean_counts_sum_the_surviving_bins_by_side():
+    cells = _gappy_cells([-6, -5, -3, -2, -1, 0, 1, 3, 4, 5], [float(w) for w in range(10)])
+    assert did.cell_counts(cells) == {
+        "n_treated_pre": 10 + 20 + 30 + 40 + 50,
+        "n_treated_post": 60 + 70 + 80 + 90 + 100,
+        "n_control_pre": 35,
+        "n_control_post": 35,
+    }
+
+
+def test_segment_names_keep_their_casing_at_the_start_of_a_sentence():
+    assert [did._upper_first(s) for s in ("VIP", "Paid Social", "mobile", "")] == [
+        "VIP",
+        "Paid Social",
+        "Mobile",
+        "",
+    ]
 
 
 def test_serial_check_fires_rarely_under_the_null(null_sim):

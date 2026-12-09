@@ -45,18 +45,6 @@ _NOVACART: dict[str, tuple[did.MetricSpec, did.Kind, float]] = {
 }
 
 
-def _counts(daily: pd.DataFrame, event_date: dt.date) -> dict[str, int]:
-    """Rows behind each arm before and after the event (`n` summed over the window)."""
-    days = pd.to_datetime(daily["date"])
-    post = days >= pd.Timestamp(event_date)
-    counts = {}
-    for arm in ("treated", "control"):
-        mine = daily["arm"] == arm
-        counts[f"n_{arm}_pre"] = int(daily.loc[mine & ~post, "n"].sum())
-        counts[f"n_{arm}_post"] = int(daily.loc[mine & post, "n"].sum())
-    return counts
-
-
 def _date_note(filters: Filters, start: dt.date, end: dt.date) -> list[tuple[str, bool, str]]:
     if filters.date_from is None and filters.date_to is None:
         return []
@@ -99,8 +87,8 @@ def _analyse(
     return did.build_response(
         estimate, cells, spec, event_date=body.event_date, segment_by=body.segment_by,
         treated=body.treated, control=body.control, pre_weeks=body.pre_weeks,
-        post_weeks=body.post_weeks, freq=body.freq, counts=_counts(daily, body.event_date),
-        dollar=dollar, extra_assumptions=extra, daily=points, sql=sql,
+        post_weeks=body.post_weeks, freq=body.freq, dollar=dollar, extra_assumptions=extra,
+        daily=points, sql=sql,
     )  # fmt: skip
 
 

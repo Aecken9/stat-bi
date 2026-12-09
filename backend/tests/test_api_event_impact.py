@@ -195,6 +195,24 @@ def test_an_arm_without_rows_in_a_week_or_day_is_not_an_error(api_client, change
     EventImpactResponse.model_validate(response.json())
 
 
+def test_group_means_counts_cover_only_the_weeks_that_survive(api_client):
+    # Southwest tablets have weeks without orders: 7 of the 16 bins drop out of the estimate.
+    change = {
+        "metric": "gross_revenue",
+        "treated": "tablet",
+        "filters": {"dataset": "novacart", "regions": ["Southwest"]},
+    }
+    payload = api_client.post(URL, json=FLAGSHIP | change).json()
+    weeks = payload["parallel_trends"]
+    assert payload["n_clusters"] == len(weeks) < 16
+    means = payload["group_means"]
+    for arm in ("treated", "control"):
+        pre = sum(w[f"{arm}_n"] for w in weeks if w["rel_period"] < 0)
+        post = sum(w[f"{arm}_n"] for w in weeks if w["rel_period"] >= 0)
+        assert (means[f"n_{arm}_pre"], means[f"n_{arm}_post"]) == (pre, post)
+    assert means["n_treated_pre"] + means["n_treated_post"] == 18  # not the window's row count
+
+
 def test_daily_display_returns_one_point_per_day(api_client, flagship):
     payload = api_client.post(URL, json=FLAGSHIP | {"freq": "D"}).json()
     assert payload["freq"] == "D"

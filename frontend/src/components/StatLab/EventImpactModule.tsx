@@ -109,7 +109,6 @@ function levelAxis(unit: Unit): string {
 
 /** Readable names for the engine's statistics (the card shows keys it does not know as-is). */
 const STAT_NAMES: Record<string, string> = {
-  t_stat: 't-statistic',
   gap_lag1_autocorr: 'Lag-1 autocorrelation of weekly gaps',
 };
 
@@ -593,6 +592,8 @@ function EventImpactResult({
 }: ResultProps) {
   const { unit, verdict, pre_trend: preTrend, group_means: means } = response;
   const level = Math.round(verdict.ci_level * 100);
+  const stakeLabel =
+    response.metric === 'net_margin' ? 'Net margin at stake per month' : 'Revenue at stake per month';
   const preTrendColors = preTrend.passed ? semanticColors.neutral : semanticColors.caution;
 
   return (
@@ -667,7 +668,7 @@ function EventImpactResult({
         />
         {response.dollar_impact ? (
           <StatTile
-            label="Revenue at stake per month"
+            label={stakeLabel}
             value={formatUsdCompact(response.dollar_impact.per_month, true)}
             sub={
               isFiniteNumber(response.dollar_impact.ci_low) &&
@@ -680,7 +681,7 @@ function EventImpactResult({
           />
         ) : (
           <StatTile
-            label="Revenue at stake per month"
+            label={stakeLabel}
             value="Not estimated"
             sub={
               unit === 'ms'
@@ -738,8 +739,16 @@ function StatTile({
 
 const AXIS_FONT = { size: 13, color: theme.colors.textSecondary };
 
+/** A relative week as the charts print it, with a true minus sign. */
+function weekLabel(rel: number): string {
+  return rel < 0 ? `−${-rel}` : String(rel);
+}
+
 function EventStudyChart({ response }: { response: EventImpactResponse }) {
   const { unit } = response;
+  const refWeek = weekLabel(
+    response.event_study.find((p) => p.is_reference)?.rel_period ?? -1,
+  );
   const chart = useMemo(() => {
     const points = response.event_study;
     if (points.length === 0) return null;
@@ -780,7 +789,7 @@ function EventStudyChart({ response }: { response: EventImpactResponse }) {
       {
         type: 'scatter',
         mode: 'markers',
-        name: 'Reference week (−1)',
+        name: `Reference week (${refWeek})`,
         x: reference.map((p) => p.rel_period),
         y: reference.map(() => 0),
         marker: {
@@ -837,7 +846,7 @@ function EventStudyChart({ response }: { response: EventImpactResponse }) {
         zeroline: false,
       },
       yaxis: {
-        title: { text: `Gap vs week −1 (${axis || 'units'})`, font: AXIS_FONT },
+        title: { text: `Gap vs week ${refWeek} (${axis || 'units'})`, font: AXIS_FONT },
         tickfont: AXIS_FONT,
         zeroline: false,
       },
@@ -864,7 +873,7 @@ function EventStudyChart({ response }: { response: EventImpactResponse }) {
       ],
     };
     return { data, layout };
-  }, [response, unit]);
+  }, [response, unit, refWeek]);
 
   return (
     <section
@@ -875,7 +884,7 @@ function EventStudyChart({ response }: { response: EventImpactResponse }) {
         <Term id="event_study">Event study</Term>: leads and lags
       </h4>
       <p className="mt-0.5 text-[13px] text-ink-muted">
-        Each week&apos;s treated-minus-control gap minus the gap in week −1. Before the event the
+        Each week&apos;s treated-minus-control gap minus the gap in week {refWeek}. Before the event the
         dots should hover around zero; after it they show the impact week by week (
         {Math.round(response.verdict.ci_level * 100)}% intervals).
       </p>
@@ -997,6 +1006,9 @@ function ParallelTrendsChart({
         layout: trendLayout(points[0].period_start, response.event_date, axis),
       };
     }
+    // Plotted mid-week, but the hover names the week by its first day.
+    const weekHover = (name: string) =>
+      `Week of %{customdata[0]} · %{y:.2f} ${axis} · n = %{customdata[1]}<extra>${name}</extra>`;
     const data: Data[] = [
       {
         type: 'scatter',
@@ -1006,8 +1018,8 @@ function ParallelTrendsChart({
         y: points.map((p) => p.treated_value),
         line: { color: treatedColor, width: 2 },
         marker: { size: 6 },
-        customdata: points.map((p) => p.treated_n),
-        hovertemplate: `%{x}<br>%{y:.2f} ${axis} · n = %{customdata}<extra>${response.treated}</extra>`,
+        customdata: points.map((p) => [p.period_start, p.treated_n]),
+        hovertemplate: weekHover(response.treated),
       },
       {
         type: 'scatter',
@@ -1017,8 +1029,8 @@ function ParallelTrendsChart({
         y: points.map((p) => p.control_value),
         line: { color: controlColor, width: 2, dash: 'dot' },
         marker: { size: 6, symbol: 'square' },
-        customdata: points.map((p) => p.control_n),
-        hovertemplate: `%{x}<br>%{y:.2f} ${axis} · n = %{customdata}<extra>${response.control}</extra>`,
+        customdata: points.map((p) => [p.period_start, p.control_n]),
+        hovertemplate: weekHover(response.control),
       },
     ];
     const layout = trendLayout(points[0].period_start, response.event_date, axis);
@@ -1035,7 +1047,7 @@ function ParallelTrendsChart({
       </h4>
       <p className="mt-0.5 text-[13px] text-ink-muted">
         {response.freq === 'W'
-          ? 'Both segments week by week (each point is a relative week, dated by its first day).'
+          ? 'Both segments week by week (each point is a relative week, drawn mid-week; hover for its first day and rows).'
           : 'Both segments by day (faint dots) with a 7-day mean on each side of the event.'}{' '}
         The comparison is credible when the lines move together in the shaded pre-event period.
       </p>
