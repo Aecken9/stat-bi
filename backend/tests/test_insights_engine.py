@@ -27,7 +27,7 @@ import pytest
 from scipy import stats
 
 from app import schemas as s
-from app.services import SEED
+from app.services import SEED, InsufficientDataError
 from app.services.insights_budget import compute_session_budget
 
 PRESET_MODELS = {
@@ -577,3 +577,100 @@ def test_session_budget_deduplication_and_family_size_expansion():
     assert res_empty.badge_text == "0 tests this session · FDR-adjusted"
     assert res_empty.warning is None
     assert res_empty.sql == []
+
+
+# --- 7. Campaign conversion scan is customer-clustered (W7a) --------------------------------
+
+
+def _campaign_clusters(rng: np.random.Generator, *, correlated: bool) -> pd.DataFrame:
+    """Campaign 1: 60 customers x 6 sessions. Campaign 2: 400 single-session customers.
+
+    With `correlated`, a campaign-1 customer converts in all six sessions or none (half of them),
+    so the 360 sessions carry the information of about 60; otherwise outcomes are independent.
+    """
+    rows = []
+    for cust in range(60):
+        orders = 6 * int(rng.random() < 0.5) if correlated else int(rng.binomial(6, 0.5))
+        rows.append((1, cust, 6, orders))
+    for cust in range(100, 500):
+        rows.append((2, cust, 1, int(rng.random() < 0.4)))
+    return pd.DataFrame(rows, columns=["campaign_id", "customer_id", "sessions", "orders"])
+
+
+def test_campaign_vs_rest_widens_with_repeat_customers_and_matches_independent_otherwise():
+    from app.services import inference as inf
+    from app.services.insights_explore import campaign_vs_rest_clustered
+
+    rng = np.random.default_rng(SEED)
+    clustered_frame = _campaign_clusters(rng, correlated=True)
+    test = campaign_vs_rest_clustered(clustered_frame, 1, threshold_pp=0.5)
+    rest = clustered_frame[clustered_frame.campaign_id == 2]
+    mine = clustered_frame[clustered_frame.campaign_id == 1]
+    ka, na = int(rest.orders.sum()), int(rest.sessions.sum())
+    kb, nb = int(mine.orders.sum()), int(mine.sessions.sum())
+    independent = inf.proportion_difference(ka, na, kb, nb)
+    assert test.diff_pp == pytest.approx(independent.diff_pp)
+    # Design effect by hand from the cluster-robust SE: well above 1 (about the cluster size).
+    cluster = inf.cluster_ratio_difference(
+        rest.orders.to_numpy(float),
+        mine.orders.to_numpy(float),
+        n_a=rest.sessions.to_numpy(float),
+        n_b=mine.sessions.to_numpy(float),
+        cluster_a=rest.customer_id.tolist(),
+        cluster_b=mine.customer_id.tolist(),
+    )
+    pa, pb = ka / na, kb / nb
+    deff = cluster.se**2 / (pa * (1 - pa) / na + pb * (1 - pb) / nb)
+    assert test.design_effect == pytest.approx(deff)
+    assert 3.0 < deff < 6.5
+    assert test.n_clusters == 460
+    # The interval is wider and the p-value larger than the independent-sessions ones.
+    assert test.ci_high_pp - test.ci_low_pp > 1.5 * (independent.ci_high_pp - independent.ci_low_pp)
+    assert test.p_value > independent.p_value
+    assert "design effect" in test.method and "clustered by customer" in test.method
+
+    # Anonymous sessions (null customer) are singleton clusters: the design effect is about 1
+    # and the result is the independent Newcombe one.
+    rng = np.random.default_rng(SEED + 1)
+    anon = pd.DataFrame(
+        {
+            "campaign_id": np.r_[np.ones(300, int), np.full(500, 2)],
+            "customer_id": np.full(800, np.nan),
+            "sessions": np.ones(800, int),
+            "orders": np.r_[rng.binomial(1, 0.3, 300), rng.binomial(1, 0.25, 500)],
+        }
+    )
+    flat = campaign_vs_rest_clustered(anon, 1)
+    base = inf.proportion_difference(
+        int(anon.orders[300:].sum()), 500, int(anon.orders[:300].sum()), 300
+    )
+    assert flat.design_effect == pytest.approx(1.0, abs=0.02)
+    assert flat.p_value == pytest.approx(base.p_value, rel=0.03)
+    assert flat.ci_low_pp == pytest.approx(base.ci_low_pp, abs=0.1)
+    with pytest.raises(InsufficientDataError):
+        campaign_vs_rest_clustered(anon[anon.campaign_id == 1], 1)  # nothing to compare with
+
+
+def test_explore_campaign_findings_are_customer_clustered(api_client):
+    resp = api_client.post(
+        "/api/insights/explore", json={"filters": {"dataset": "novacart"}, "max_findings": 100}
+    )
+    data = s.ExploreResponse.model_validate(resp.json())
+    campaigns = [f for f in data.findings if f.id.startswith("exp-campaign-")]
+    assert len(campaigns) == 18
+    for finding in campaigns:
+        assert "clustered by customer" in finding.verdict.method
+        assert "Exact binomial" not in finding.verdict.method
+        labels = [entry.label for entry in finding.sql]
+        assert "Sessions and orders per campaign and customer" in labels
+        assert finding.verdict.p_value == finding.p_value
+    by_name = {f.segment: f for f in campaigns}
+    # Repeat customers barely cluster within campaigns on NovaCart (design effect 1.00-1.04), so
+    # the honest p-values sit close to the old binomial ones; before: Win-Back 0.0549, Cart
+    # Recovery 0.0780, Alumni 0.3004, Holiday Search 1.0 (an exact test vs the pooled rate).
+    assert by_name["Win-Back Series"].p_value == pytest.approx(0.0447, abs=1e-3)
+    assert by_name["Cart Recovery"].p_value == pytest.approx(0.0545, abs=1e-3)
+    assert by_name["Alumni Pilot"].p_value == pytest.approx(0.3023, abs=1e-3)
+    assert by_name["Holiday Search"].p_value == pytest.approx(0.9743, abs=1e-3)
+    assert by_name["Win-Back Series"].significant_after_fdr is False
+    assert data.n_tests == 33 and data.n_significant == 4  # unchanged: no finding flips

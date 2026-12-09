@@ -983,6 +983,35 @@ ORDER BY conversion_pct DESC, campaign_id ASC
     )
 
 
+def get_campaign_conversion_clusters(
+    conn: duckdb.DuckDBPyConnection, filters: Any = None
+) -> QueryResult:
+    """Sessions and orders per campaign and customer, for cluster-robust campaign conversion.
+
+    A known customer's sessions in one campaign form one row; every anonymous session (no
+    ``customer_id``) is its own row with a null ``customer_id`` (a singleton cluster). A customer
+    reached through several campaigns has one row in each, so a test of one campaign against the
+    others can share the customer as a cluster. Same filters as ``get_campaigns``.
+    Columns: ``campaign_id``, ``customer_id`` (nullable), ``sessions``, ``orders``.
+    """
+    where_sql, params = build_filter_clause(
+        filters,
+        extra_conditions=["campaign_id IS NOT NULL"],
+    )
+    sql = f"""
+SELECT
+    campaign_id,
+    customer_id,
+    CAST(COUNT(session_id) AS BIGINT) AS sessions,
+    CAST(COUNT(order_id) AS BIGINT) AS orders
+FROM vw_sessions
+{where_sql}
+GROUP BY campaign_id, customer_id, CASE WHEN customer_id IS NULL THEN session_id END
+ORDER BY campaign_id, customer_id NULLS LAST
+"""
+    return _run_query(conn, "Sessions and orders per campaign and customer", sql, params)
+
+
 # --- AOV & promo queries --------------------------------------------------------------------
 
 

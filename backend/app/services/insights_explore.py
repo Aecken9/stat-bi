@@ -282,6 +282,112 @@ def changepoint_caveat(step: AnalyticStepResult) -> str:
     return "Caution: " + "; ".join(notes) + "."
 
 
+@dataclass(frozen=True)
+class CampaignConversionTest:
+    """One campaign's conversion against all the other campaigns' sessions, clustered by customer.
+
+    `diff_pp` is campaign minus rest. `design_effect` is the cluster-robust variance over the
+    binomial variance, floored at 1 (None when the data cannot be clustered and the sessions are
+    treated as independent); `n_clusters` is the number of customers (or anonymous sessions) in
+    the union.
+    """
+
+    diff_pp: float
+    ci_low_pp: float
+    ci_high_pp: float
+    p_value: float
+    tost_p: float | None
+    relative_pct: float | None
+    statistic: float
+    design_effect: float | None
+    n_clusters: int | None
+    method: str
+
+
+def _customer_ids(column: pd.Series) -> list[Any]:
+    """Customer ids as plain objects, with None for anonymous sessions."""
+    return [None if pd.isna(v) else int(v) for v in column.tolist()]
+
+
+def campaign_vs_rest_clustered(
+    clusters: pd.DataFrame,
+    campaign_id: int,
+    *,
+    alpha: float = 0.05,
+    threshold_pp: float | None = None,
+) -> CampaignConversionTest:
+    """Customer-clustered conversion of one campaign against the other campaigns (W7a).
+
+    `clusters` is a `bi_queries.get_campaign_conversion_clusters` frame. Sessions of one customer
+    are not independent, and a customer reached through two campaigns sits on both sides of the
+    comparison, so the standard error is the cluster-robust delta-method one from
+    `inference.cluster_ratio_difference` (clusters shared across the two groups). It is turned into
+    a design effect (floored at 1) that scales the counts, and the interval, p-value and TOST are
+    the Newcombe hybrid score ones on those effective counts, exactly as the KPI conversion card
+    does (`kpi_stats.conversion_verdict`), so the interval and p always agree. Falls back to the
+    independent-sessions Newcombe test when there are fewer than two clusters. Raises
+    InsufficientDataError when either side has no sessions.
+    """
+    ids = clusters["campaign_id"].to_numpy()
+    rest, mine = clusters[ids != campaign_id], clusters[ids == campaign_id]
+    ka, na = int(rest["orders"].sum()), int(rest["sessions"].sum())
+    kb, nb = int(mine["orders"].sum()), int(mine["sessions"].sum())
+    if min(na, nb) < 1:
+        raise InsufficientDataError("a campaign comparison needs sessions on both sides")
+    pa, pb = ka / na, kb / nb
+    try:
+        cluster = inf.cluster_ratio_difference(
+            rest["orders"].to_numpy(dtype=float),
+            mine["orders"].to_numpy(dtype=float),
+            n_a=rest["sessions"].to_numpy(dtype=float),
+            n_b=mine["sessions"].to_numpy(dtype=float),
+            cluster_a=_customer_ids(rest["customer_id"]),
+            cluster_b=_customer_ids(mine["customer_id"]),
+            alpha=alpha,
+        )
+    except InsufficientDataError:
+        cluster = None
+    binomial = pa * (1 - pa) / na + pb * (1 - pb) / nb
+    deff: float | None = None
+    if cluster is not None and binomial > 0 and math.isfinite(cluster.se):
+        deff = max(1.0, cluster.se**2 / binomial)
+    scale = deff or 1.0
+    eff = (ka / scale, na / scale, kb / scale, nb / scale)
+    low, high = inf._newcombe(*eff, alpha)
+    p_value = _clamp_p(inf._newcombe_p(*eff))
+    tost_p = None
+    if threshold_pp is not None:
+        delta = threshold_pp / 100.0
+        tost_p = max(
+            inf._newcombe_tail(*eff, -delta), inf._newcombe_tail(*eff, delta, complement=True)
+        )
+    if deff is None:
+        how = "sessions treated as independent (no cluster variation to estimate)"
+    else:
+        how = (
+            f"clustered by customer (anonymous sessions count alone): design effect {deff:.3f}, "
+            f"{cluster.n_clusters:,} clusters, effective sessions {na / scale:,.0f} vs "
+            f"{nb / scale:,.0f}"
+        )
+    statistic = (
+        cluster.statistic
+        if cluster is not None and math.isfinite(cluster.statistic)
+        else float(stats.norm.isf(p_value / 2.0))
+    )
+    return CampaignConversionTest(
+        diff_pp=100.0 * (pb - pa),
+        ci_low_pp=100.0 * low,
+        ci_high_pp=100.0 * high,
+        p_value=p_value,
+        tost_p=tost_p,
+        relative_pct=100.0 * (pb / pa - 1.0) if pa > 0 else None,
+        statistic=statistic,
+        design_effect=deff,
+        n_clusters=None if cluster is None else cluster.n_clusters,
+        method=f"Newcombe hybrid score interval and test (campaign vs the others; {how})",
+    )
+
+
 def analytic_rate_mix_candidate(
     *,
     finding_id: str,

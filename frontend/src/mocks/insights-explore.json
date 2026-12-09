@@ -261,7 +261,7 @@
         "threshold": 0.5,
         "p_value": 0.0801,
         "tost_p": 0.80628,
-        "method": "Exact binomial vs pooled rate with within-channel hierarchical shrinkage",
+        "method": "Newcombe hybrid score interval and test (campaign vs the others; clustered by customer (anonymous sessions count alone): design effect 1.005, 2,736 clusters, effective sessions 3,023 vs 204); small campaigns also get within-channel hierarchical shrinkage",
         "basis": "rate"
       },
       "evidence_level": "descriptive",
