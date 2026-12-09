@@ -106,6 +106,9 @@ export default function App() {
   const filters = useDashboardStore((s) => s.filters);
   const statLabPreset = useDashboardStore((s) => s.statLabPreset);
   const statLabSession = useDashboardStore((s) => s.statLabSession);
+  const comparisonMode = useDashboardStore((s) => s.comparisonMode);
+  const comparisonWindow = useDashboardStore((s) => s.comparisonWindow);
+  const kpiThresholds = useDashboardStore((s) => s.kpiThresholds);
   // What the dashboard shows: during a Stat Lab handoff, still the user's own filters.
   const dashboardFilters = useDashboardStore((s) => s.returnFilters ?? s.filters);
   const setActiveNav = useDashboardStore((s) => s.setActiveNav);
@@ -301,19 +304,36 @@ export default function App() {
     dashboardFilters,
     filterOptions,
     loadingFilterOptions,
+    comparisonMode,
   );
+  const comparisonPayload = {
+    ...(comparisonMode ? { comparison_mode: comparisonMode } : {}),
+    ...(comparisonMode === 'custom' && comparisonWindow
+      ? { comparison_window: comparisonWindow }
+      : {}),
+  };
+  const kpiBody = JSON.stringify({
+    filters: dashboardFilters,
+    lens,
+    include_sparklines: true,
+    ...(kpiThresholds ? { thresholds: kpiThresholds } : {}),
+    ...comparisonPayload,
+  });
   const panelBody = JSON.stringify({ filters: dashboardFilters, lens });
+  const comparisonChartBody = comparisonMode
+    ? JSON.stringify({ filters: dashboardFilters, lens, options: comparisonPayload })
+    : panelBody;
   const kpis = usePanel<KpisResponse>({
     enabled,
     path: '/api/dashboard/kpis',
-    body: panelBody,
+    body: kpiBody,
     coverage: coverage.kpis,
     attempt,
   });
   const chartRequest = (chartId: ChartId) => ({
     enabled,
     path: `/api/dashboard/chart/${chartId}`,
-    body: panelBody,
+    body: chartId === 'channel' || chartId === 'aov' ? comparisonChartBody : panelBody,
     coverage: coverage[chartId],
     attempt,
   });
@@ -544,7 +564,7 @@ export default function App() {
 
         <main className="flex-1 p-4 xl:p-6">
           {activeNav === 'dashboard' && (
-            <div className="mx-auto max-w-[1440px] space-y-6">
+            <div className="mx-auto w-full max-w-[1800px] space-y-6">
               {isUploadDataset ? (
                 <DatasetOverview
                   datasetName={activeDatasetName}

@@ -1519,3 +1519,512 @@ def get_wholesale_quarter_summary(
     ``median_all`` (float, USD), ``mean_excl_wholesale`` (float, USD).
     """
     return run_audit_query(conn, "wholesale_quarter_summary", filters)
+
+
+# --- Wave 6 L-VIZ additive query helpers ----------------------------------------------------
+
+_SPLIT_BY_COLS: frozenset[str] = frozenset({"device", "region"})
+
+
+def get_monthly_kpis_split(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any = None,
+    *,
+    split_by: str,
+) -> QueryResult:
+    """Return monthly KPIs faceted by ``device`` or ``region`` for trend small multiples."""
+    if split_by not in _SPLIT_BY_COLS:
+        raise ValueError(f"Unsupported split_by dimension {split_by!r}; expected device or region")
+    where_sql, params = build_filter_clause(filters)
+    sql = f"""
+SELECT
+    {split_by} AS group_val,
+    month,
+    strftime(month, '%Y-%m') AS period,
+    CAST(COUNT(session_id) AS BIGINT) AS sessions,
+    CAST(COUNT(order_id) AS BIGINT) AS orders,
+    COALESCE(100.0 * COUNT(order_id) / NULLIF(COUNT(session_id), 0), 0.0) AS conversion_pct,
+    COALESCE(SUM(CAST(gross_revenue AS DOUBLE)), 0.0) AS revenue,
+    COALESCE(SUM(CAST(gross_revenue AS DOUBLE)) / NULLIF(COUNT(order_id), 0), 0.0) AS aov,
+    COALESCE(SUM(CAST(net_margin AS DOUBLE)), 0.0) AS net_margin
+FROM vw_sessions
+{where_sql}
+GROUP BY {split_by}, month
+ORDER BY {split_by} ASC, month ASC
+"""
+    return _run_query(conn, f"Monthly trend split by {split_by}", sql, params)
+
+
+def get_monthly_kpi_sparklines(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any = None,
+) -> QueryResult:
+    """Return monthly KPI series for sparklines, using retail AOV to match the AOV tile."""
+    where_sql, params = build_filter_clause(filters)
+    sql = f"""
+SELECT
+    month,
+    strftime(month, '%Y-%m') AS period,
+    CAST(COUNT(session_id) AS DOUBLE) AS sessions,
+    COALESCE(100.0 * COUNT(order_id) / NULLIF(COUNT(session_id), 0), 0.0) AS conversion_pct,
+    COALESCE(SUM(CAST(gross_revenue AS DOUBLE)), 0.0) AS revenue,
+    COALESCE(
+        AVG(CAST(gross_revenue AS DOUBLE)) FILTER (WHERE order_id IS NOT NULL AND NOT is_wholesale),
+        0.0
+    ) AS retail_aov,
+    COALESCE(SUM(CAST(net_margin AS DOUBLE)), 0.0) AS net_margin
+FROM vw_sessions
+{where_sql}
+GROUP BY month
+ORDER BY month
+"""
+    return _run_query(conn, "Monthly KPI sparklines", sql, params)
+
+
+def get_channel_economics_summary(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any = None,
+) -> QueryResult:
+    """Return per-channel sessions, orders, spend, revenue, and net margin."""
+    where_sql, session_params = build_filter_clause(filters)
+    date_from, date_to, channels, _regions, _devices, _tiers = _extract_filters(filters)
+
+    spend_conds: list[str] = []
+    spend_params: list[Any] = []
+    if date_from is not None:
+        spend_conds.append("month >= CAST(date_trunc('month', CAST(? AS DATE)) AS DATE)")
+        spend_params.append(date_from.isoformat())
+    if date_to is not None:
+        spend_conds.append("month <= CAST(date_trunc('month', CAST(? AS DATE)) AS DATE)")
+        spend_params.append(date_to.isoformat())
+    if channels:
+        placeholders = ", ".join("?" for _ in channels)
+        spend_conds.append(f"channel IN ({placeholders})")
+        spend_params.extend(channels)
+    spend_where = f"WHERE {' AND '.join(spend_conds)}" if spend_conds else ""
+
+    sql = f"""
+WITH session_agg AS (
+    SELECT
+        channel,
+        CAST(COUNT(session_id) AS BIGINT) AS sessions,
+        CAST(COUNT(order_id) AS BIGINT) AS orders,
+        COALESCE(SUM(CAST(gross_revenue AS DOUBLE)), 0.0) AS revenue,
+        COALESCE(SUM(CAST(net_margin AS DOUBLE)), 0.0) AS net_margin
+    FROM vw_sessions
+    {where_sql}
+    GROUP BY channel
+),
+spend_agg AS (
+    SELECT
+        channel,
+        COALESCE(SUM(CAST(spend AS DOUBLE)), 0.0) AS spend
+    FROM vw_channel_funnel
+    {spend_where}
+    GROUP BY channel
+)
+SELECT
+    sa.channel,
+    sa.sessions,
+    sa.orders,
+    COALESCE(sp.spend, 0.0) AS spend,
+    sa.revenue,
+    sa.net_margin
+FROM session_agg AS sa
+LEFT JOIN spend_agg AS sp
+    ON sp.channel = sa.channel
+ORDER BY COALESCE(sp.spend, 0.0) DESC, sa.revenue DESC, sa.channel ASC
+"""
+    return _run_query(
+        conn,
+        "Channel economics summary",
+        sql,
+        [*session_params, *spend_params],
+    )
+
+
+def get_campaign_economics_summary(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any = None,
+) -> QueryResult:
+    """Return per-campaign sessions, orders, spend, revenue, and net margin."""
+    where_sql, session_params = build_filter_clause(
+        filters,
+        extra_conditions=["campaign_id IS NOT NULL"],
+    )
+    date_from, date_to, _channels, _regions, _devices, _tiers = _extract_filters(filters)
+
+    spend_params: list[Any] = []
+    if date_from is None and date_to is None:
+        spend_expr = "CAST(cp.spend AS DOUBLE)"
+    else:
+        if date_from is not None:
+            start_expr = "GREATEST(cp.start_date, CAST(? AS DATE))"
+            spend_params.append(date_from.isoformat())
+        else:
+            start_expr = "cp.start_date"
+        if date_to is not None:
+            end_expr = "LEAST(cp.end_date, CAST(? AS DATE))"
+            spend_params.append(date_to.isoformat())
+        else:
+            end_expr = "cp.end_date"
+        if date_from is not None:
+            spend_params.append(date_from.isoformat())
+        if date_to is not None:
+            spend_params.append(date_to.isoformat())
+        spend_expr = (
+            f"CASE WHEN {start_expr} <= {end_expr} "
+            f"THEN CAST(cp.monthly_spend AS DOUBLE) "
+            f"* (date_diff('month', date_trunc('month', {start_expr}), "
+            f"date_trunc('month', {end_expr})) + 1) "
+            f"ELSE 0.0 END"
+        )
+
+    sql = f"""
+WITH session_agg AS (
+    SELECT
+        campaign_id,
+        CAST(COUNT(session_id) AS BIGINT) AS sessions,
+        CAST(COUNT(order_id) AS BIGINT) AS orders,
+        COALESCE(SUM(CAST(gross_revenue AS DOUBLE)), 0.0) AS revenue,
+        COALESCE(SUM(CAST(net_margin AS DOUBLE)), 0.0) AS net_margin
+    FROM vw_sessions
+    {where_sql}
+    GROUP BY campaign_id
+)
+SELECT
+    cp.campaign_id,
+    cp.campaign_name,
+    cp.channel,
+    sa.sessions,
+    sa.orders,
+    {spend_expr} AS spend,
+    sa.revenue,
+    sa.net_margin
+FROM session_agg AS sa
+INNER JOIN vw_campaign_performance AS cp
+    ON cp.campaign_id = sa.campaign_id
+ORDER BY spend DESC, sa.revenue DESC, cp.campaign_id ASC
+"""
+    return _run_query(
+        conn,
+        "Campaign economics summary",
+        sql,
+        [*session_params, *spend_params],
+    )
+
+
+def get_economics_orders(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any = None,
+    *,
+    level: str = "channel",
+) -> QueryResult:
+    """Return per-order revenue and net margin keyed by channel or campaign for bootstrap CIs."""
+    if level not in ("channel", "campaign"):
+        raise ValueError(f"Unsupported economics level {level!r}")
+    key_col = "channel" if level == "channel" else "campaign_id"
+    extra_conds = ["order_id IS NOT NULL"]
+    if level == "campaign":
+        extra_conds.append("campaign_id IS NOT NULL")
+    where_sql, params = build_filter_clause(filters, extra_conditions=extra_conds)
+    sql = f"""
+SELECT
+    {key_col},
+    CAST(gross_revenue AS DOUBLE) AS gross_revenue,
+    CAST(net_margin AS DOUBLE) AS net_margin
+FROM vw_sessions
+{where_sql}
+ORDER BY {key_col}, order_id
+"""
+    return _run_query(conn, f"Per-order revenue and margin ({level})", sql, params)
+
+
+def get_conversion_clusters_for_windows(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any,
+    prev_start: dt.date,
+    prev_end: dt.date,
+    curr_start: dt.date,
+    curr_end: dt.date,
+) -> QueryResult:
+    """Customer-clustered session/order counts for arbitrary previous vs current date windows."""
+    where_prev, params_prev = build_filter_clause(
+        filters,
+        extra_conditions=["date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)"],
+        extra_params=[prev_start.isoformat(), prev_end.isoformat()],
+    )
+    where_curr, params_curr = build_filter_clause(
+        filters,
+        extra_conditions=["date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)"],
+        extra_params=[curr_start.isoformat(), curr_end.isoformat()],
+    )
+    sql = f"""
+SELECT
+    'previous' AS period,
+    customer_id,
+    CAST(COUNT(session_id) AS BIGINT) AS sessions,
+    CAST(COUNT(order_id) AS BIGINT) AS orders
+FROM vw_sessions
+{where_prev}
+GROUP BY customer_id, CASE WHEN customer_id IS NULL THEN session_id END
+UNION ALL
+SELECT
+    'current' AS period,
+    customer_id,
+    CAST(COUNT(session_id) AS BIGINT) AS sessions,
+    CAST(COUNT(order_id) AS BIGINT) AS orders
+FROM vw_sessions
+{where_curr}
+GROUP BY customer_id, CASE WHEN customer_id IS NULL THEN session_id END
+"""
+    return _run_query(
+        conn,
+        "Sessions and orders per customer across comparison windows",
+        sql,
+        [*params_prev, *params_curr],
+    )
+
+
+def get_orders_for_windows(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any,
+    prev_start: dt.date,
+    prev_end: dt.date,
+    curr_start: dt.date,
+    curr_end: dt.date,
+) -> QueryResult:
+    """Per-order values and wholesale flag for arbitrary previous vs current date windows."""
+    where_prev, params_prev = build_filter_clause(
+        filters,
+        extra_conditions=[
+            "order_id IS NOT NULL",
+            "date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)",
+        ],
+        extra_params=[prev_start.isoformat(), prev_end.isoformat()],
+    )
+    where_curr, params_curr = build_filter_clause(
+        filters,
+        extra_conditions=[
+            "order_id IS NOT NULL",
+            "date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)",
+        ],
+        extra_params=[curr_start.isoformat(), curr_end.isoformat()],
+    )
+    sql = f"""
+SELECT
+    'previous' AS period,
+    CAST(gross_revenue AS DOUBLE) AS gross_revenue,
+    COALESCE(is_wholesale, FALSE) AS is_wholesale
+FROM vw_sessions
+{where_prev}
+UNION ALL
+SELECT
+    'current' AS period,
+    CAST(gross_revenue AS DOUBLE) AS gross_revenue,
+    COALESCE(is_wholesale, FALSE) AS is_wholesale
+FROM vw_sessions
+{where_curr}
+"""
+    return _run_query(
+        conn,
+        "Order values and wholesale flag across comparison windows",
+        sql,
+        [*params_prev, *params_curr],
+    )
+
+
+def get_channel_funnel_windows(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any,
+    prev_start: dt.date,
+    prev_end: dt.date,
+    curr_start: dt.date,
+    curr_end: dt.date,
+    prev_label: str,
+    curr_label: str,
+) -> QueryResult:
+    """Channel funnel totals for two comparison windows (same schema as get_channel_funnel)."""
+    _, _, channels, _, _, _ = _extract_filters(filters)
+
+    def _window_cte(start: dt.date, end: dt.date, label: str) -> tuple[str, list[Any]]:
+        w_sql, s_params = build_filter_clause(
+            filters,
+            extra_conditions=["date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)"],
+            extra_params=[start.isoformat(), end.isoformat()],
+        )
+        sp_conds = [
+            "month >= CAST(date_trunc('month', CAST(? AS DATE)) AS DATE)",
+            "month <= CAST(date_trunc('month', CAST(? AS DATE)) AS DATE)",
+        ]
+        sp_params: list[Any] = [start.isoformat(), end.isoformat()]
+        if channels:
+            ph = ", ".join("?" for _ in channels)
+            sp_conds.append(f"channel IN ({ph})")
+            sp_params.extend(channels)
+        sp_where = f"WHERE {' AND '.join(sp_conds)}"
+        block = f"""
+SELECT
+    sa.channel,
+    ? AS quarter,
+    FALSE AS is_overall,
+    sa.sessions,
+    sa.orders,
+    COALESCE(100.0 * sa.orders / NULLIF(sa.sessions, 0), 0.0) AS conversion_pct,
+    sa.revenue,
+    COALESCE(sp.spend, 0.0) AS spend
+FROM (
+    SELECT
+        channel,
+        CAST(COUNT(session_id) AS BIGINT) AS sessions,
+        CAST(COUNT(order_id) AS BIGINT) AS orders,
+        COALESCE(SUM(CAST(gross_revenue AS DOUBLE)), 0.0) AS revenue
+    FROM vw_sessions
+    {w_sql}
+    GROUP BY channel
+) AS sa
+LEFT JOIN (
+    SELECT channel, COALESCE(SUM(CAST(spend AS DOUBLE)), 0.0) AS spend
+    FROM vw_channel_funnel
+    {sp_where}
+    GROUP BY channel
+) AS sp
+    ON sp.channel = sa.channel
+"""
+        return block, [label, *s_params, *sp_params]
+
+    prev_block, prev_params = _window_cte(prev_start, prev_end, prev_label)
+    curr_block, curr_params = _window_cte(curr_start, curr_end, curr_label)
+    sql = f"""
+WITH per_channel AS (
+    {prev_block}
+    UNION ALL
+    {curr_block}
+),
+overall AS (
+    SELECT
+        'Overall' AS channel,
+        quarter,
+        TRUE AS is_overall,
+        CAST(SUM(sessions) AS BIGINT) AS sessions,
+        CAST(SUM(orders) AS BIGINT) AS orders,
+        COALESCE(100.0 * SUM(orders) / NULLIF(SUM(sessions), 0), 0.0) AS conversion_pct,
+        COALESCE(SUM(revenue), 0.0) AS revenue,
+        COALESCE(SUM(spend), 0.0) AS spend
+    FROM per_channel
+    GROUP BY quarter
+)
+SELECT * FROM per_channel
+UNION ALL
+SELECT * FROM overall
+ORDER BY is_overall ASC, channel ASC, quarter ASC
+"""
+    return _run_query(
+        conn,
+        "Channel funnel across comparison windows",
+        sql,
+        [*prev_params, *curr_params],
+    )
+
+
+def get_aov_windows(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any,
+    prev_start: dt.date,
+    prev_end: dt.date,
+    curr_start: dt.date,
+    curr_end: dt.date,
+    prev_label: str,
+    curr_label: str,
+    *,
+    segment: str = "all",
+) -> QueryResult:
+    """Order value summary across two arbitrary comparison windows."""
+
+    def _window_select(start: dt.date, end: dt.date, label: str) -> tuple[str, list[Any]]:
+        extra_conds = [
+            "order_id IS NOT NULL",
+            "date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)",
+        ]
+        extra_params: list[Any] = [start.isoformat(), end.isoformat()]
+        if segment != "all":
+            extra_conds.append("is_wholesale = ?")
+            extra_params.append(segment == "wholesale")
+        w_sql, w_params = build_filter_clause(
+            filters, extra_conditions=extra_conds, extra_params=extra_params
+        )
+        block = f"""
+SELECT
+    ? AS period,
+    CAST(COUNT(order_id) AS BIGINT) AS orders,
+    COALESCE(SUM(CAST(gross_revenue AS DOUBLE)), 0.0) AS revenue,
+    AVG(CAST(gross_revenue AS DOUBLE)) AS mean_order_value,
+    MEDIAN(CAST(gross_revenue AS DOUBLE)) AS median_order_value
+FROM vw_sessions
+{w_sql}
+HAVING COUNT(order_id) > 0
+"""
+        return block, [label, *w_params]
+
+    prev_block, prev_params = _window_select(prev_start, prev_end, prev_label)
+    curr_block, curr_params = _window_select(curr_start, curr_end, curr_label)
+    sql = f"{prev_block}\nUNION ALL\n{curr_block}"
+    return _run_query(
+        conn,
+        f"AOV summary across comparison windows ({segment})",
+        sql,
+        [*prev_params, *curr_params],
+    )
+
+
+def get_order_values_windows(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any,
+    prev_start: dt.date,
+    prev_end: dt.date,
+    curr_start: dt.date,
+    curr_end: dt.date,
+    prev_label: str,
+    curr_label: str,
+    *,
+    segment: str = "all",
+) -> QueryResult:
+    """Per-order values across two arbitrary comparison windows."""
+
+    def _window_select(start: dt.date, end: dt.date, label: str) -> tuple[str, list[Any]]:
+        extra_conds = [
+            "order_id IS NOT NULL",
+            "date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)",
+        ]
+        extra_params: list[Any] = [start.isoformat(), end.isoformat()]
+        if segment != "all":
+            extra_conds.append("is_wholesale = ?")
+            extra_params.append(segment == "wholesale")
+        w_sql, w_params = build_filter_clause(
+            filters, extra_conditions=extra_conds, extra_params=extra_params
+        )
+        block = f"""
+SELECT
+    order_id,
+    ? AS period,
+    strftime(month, '%Y-%m') AS month,
+    date,
+    CAST(gross_revenue AS DOUBLE) AS gross_revenue,
+    CAST(net_margin AS DOUBLE) AS net_margin,
+    is_wholesale,
+    promo_code,
+    COALESCE(promo_code = 'SAVE20', FALSE) AS promo
+FROM vw_sessions
+{w_sql}
+"""
+        return block, [label, *w_params]
+
+    prev_block, prev_params = _window_select(prev_start, prev_end, prev_label)
+    curr_block, curr_params = _window_select(curr_start, curr_end, curr_label)
+    sql = f"{prev_block}\nUNION ALL\n{curr_block}"
+    return _run_query(
+        conn,
+        f"Order values across comparison windows ({segment})",
+        sql,
+        [*prev_params, *curr_params],
+    )
