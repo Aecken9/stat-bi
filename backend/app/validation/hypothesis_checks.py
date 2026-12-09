@@ -291,8 +291,10 @@ def check_welch_bca(ctx: Context) -> list[CheckResult]:
 
     cid = "welch-lognormal"
     sigma = 1.0
+    # The excess here is small (about 7% against 6%), too small to see in a few hundred replicates,
+    # so this scenario never runs on fewer than 1,000 (the full run already uses 2,000).
     run = simulate(ctx, 
-        cid, n_reps,
+        cid, max(n_reps, 1000),
         lambda rng: (rng.lognormal(3, sigma, 200), rng.lognormal(3, sigma, 200), {}), truth=0.0,
     )  # fmt: skip
     out += _row(

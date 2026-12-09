@@ -29,7 +29,7 @@ the file is the code that produced it.
 |---|---|
 | Hypothesis studio | `run_hypothesis_test`: two-proportion (Newcombe), clustered proportion and mean, Welch with BCa on normal, lognormal and Pareto data, median difference, Mann-Whitney / Brunner-Munzel, three-state verdict with a threshold; false-positive rate, coverage, power curves |
 | Simpson detector | `blindspots.simpson` on a six-channel funnel: planted paradox vs three non-paradoxes |
-| Changepoint detector | `blindspots.latency_shifts` (STL + block-bootstrap CUSUM) and `insights_explore.analytic_level_shift` on flat, trending and autocorrelated series, and on planted steps |
+| Changepoint detector | `stl_decompose` + `cusum_changepoints` as `blindspots.latency_shifts` runs them (STL + block-bootstrap CUSUM, seeded per replicate) and `insights_explore.analytic_level_shift` on flat, trending and autocorrelated series, and on planted steps |
 | Explore scan (BH-FDR) | `segment_vs_rest_candidates` + `finalize_explore_response` (rate and numeric metrics), global-null family-wise rate, and `bh_fdr` on independent and equicorrelated tests |
 | Driver (regression) | `modeling.naive_vs_adjusted` under confounding, heteroskedastic noise and customer clustering |
 | Event Impact | `did.weekly_cells` + `did.estimate_did`: no effect, autocorrelated weeks, few weeks, planted effect, non-parallel trends, the pre-trend check |
@@ -94,5 +94,10 @@ Each entry of `checks`:
   promise in that world; the Methods page lists the worlds.
 - `--fast` is a regression guard: with 80-250 replicates it can only catch a method that is clearly off.
   The verdict is the full run.
+- Where no effect is planted, a false-positive row and a coverage row can be the same event counted twice
+  (a 95% interval excludes zero exactly when p < 0.05), so they pass or fail together. Count findings by
+  scenario, not by row.
+- The lognormal Welch null scenario runs at least 1,000 replicates even in `--fast`, because its excess
+  false-positive rate is too small to show in fewer.
 - Bootstrap-based methods are run with 1,000 bootstrap draws in the full run and 300 in the fast run (the app
   uses 5,000), to keep a run affordable.
