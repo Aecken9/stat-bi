@@ -40,8 +40,9 @@ export function ValidationTable({ caption, checks }: ValidationTableProps) {
           {checks.map((check) => (
             <tr
               key={check.id}
+              id={`check-${check.id}`}
               data-check-id={check.id}
-              className="border-b border-border/70 align-top last:border-b-0"
+              className="scroll-mt-4 border-b border-border/70 align-top last:border-b-0"
             >
               <th scope="row" className="py-2.5 pr-3 font-normal">
                 <div className="font-medium text-ink">{check.method}</div>

@@ -85,15 +85,19 @@ export function rowStatus(check: ValidationCheck): RowStatus {
   return check.pass ? 'pass' : 'fail';
 }
 
-/** Axis window of the estimate strip: rates near 5% are unreadable on a 0–100% axis. */
-export function stripWindow(metric: ValidationMetric): [number, number] {
-  switch (metric) {
-    case 'fpr':
-    case 'fdr':
-      return [0, 0.15];
-    case 'coverage':
-      return [0.8, 1];
-    default:
-      return [0, 1];
-  }
+/**
+ * Axis window of the estimate strip. Rates near 5% are unreadable on a 0–100% axis, so each metric
+ * has a default zoom, widened per row so the target band, the estimate and its whisker all fit.
+ */
+export function stripWindow(check: ValidationCheck): [number, number] {
+  const { metric, target_lo: lo, target_hi: hi } = check;
+  const [from, to]: [number, number] =
+    metric === 'fpr' || metric === 'fdr' ? [0, 0.15] : metric === 'coverage' ? [0.8, 1] : [0, 1];
+  const reach = check.tolerance_z * check.mc_se;
+  const shown = [from, to, check.estimate - reach, check.estimate + reach];
+  if (lo > 0) shown.push(lo);
+  if (hi < 1) shown.push(hi);
+  // "At most 50%" on a coverage axis starting at 80%: the whole band lies left of the window.
+  if (lo <= 0 && hi <= from) shown.push(0);
+  return [Math.max(0, Math.min(...shown)), Math.min(1, Math.max(...shown))];
 }

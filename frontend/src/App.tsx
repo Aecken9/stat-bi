@@ -673,15 +673,18 @@ export default function App() {
 
       {/* Main Content Column */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <HeaderBar
-          datasets={datasets}
-          filterOptions={filterOptions}
-          statLabOptions={statLabOptions}
-          dateBounds={dateBounds}
-          isLoadingOptions={!isUploadDataset && loadingFilterOptions}
-          onOpenUpload={() => setUploadModalOpen(true)}
-          onOpenSqlWorkbench={handleOpenSqlWorkbench}
-        />
+        {/* The header's title and filters belong to the data views, not to Methods. */}
+        {!methodsOpen && (
+          <HeaderBar
+            datasets={datasets}
+            filterOptions={filterOptions}
+            statLabOptions={statLabOptions}
+            dateBounds={dateBounds}
+            isLoadingOptions={!isUploadDataset && loadingFilterOptions}
+            onOpenUpload={() => setUploadModalOpen(true)}
+            onOpenSqlWorkbench={handleOpenSqlWorkbench}
+          />
+        )}
 
         {/* Guided Tour Banner Slot (L-TOUR) */}
         <div data-slot="guided-tour" />

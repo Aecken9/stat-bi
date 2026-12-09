@@ -69,7 +69,7 @@ function CurveChart({ curve }: { curve: Curve }) {
       x: effects,
       y: reference as number[],
       line: { color: semanticColors.raw.fg, width: 1.5, dash: 'dash' },
-      hovertemplate: '%{y:.1%} at %{x}<extra>Theory</extra>',
+      hovertemplate: `%{y:.1%} at %{x}<extra>${referenceLabel(curve.points[0])}</extra>`,
     });
   }
   return (
@@ -87,7 +87,7 @@ function CurveChart({ curve }: { curve: Curve }) {
             tickvals: effects,
           },
           yaxis: {
-            title: { text: 'Share of runs that detect it', font: { size: 13 } },
+            title: { text: 'Detection rate', font: { size: 13 } },
             range: [0, 1.05],
             tickformat: '.0%',
             tickfont: { size: 13 },

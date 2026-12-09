@@ -36,6 +36,8 @@ test('Methods page shows every module with its simulation results', async ({ pag
   const view = page.getByTestId('methods-view');
   await expect(view).toBeVisible();
   await expect(view.getByRole('heading', { name: 'Methods validation', level: 2 })).toBeVisible();
+  // Neither the dashboard header nor its title applies to this page.
+  await expect(page.getByRole('heading', { name: 'Executive BI Dashboard' })).toHaveCount(0);
   // The dashboard it replaced is gone while the page is open.
   await expect(kpiStrip(page)).toHaveCount(0);
 

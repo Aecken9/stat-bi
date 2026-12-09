@@ -56,7 +56,7 @@ function Fact({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
       <dt className="text-[13px] text-ink-muted">{label}</dt>
-      <dd className="tabular-nums truncate text-[13px] font-medium text-ink">{value}</dd>
+      <dd className="tabular-nums break-words text-[13px] font-medium text-ink">{value}</dd>
     </div>
   );
 }
@@ -160,8 +160,20 @@ export function MethodsView({ results = validationResults }: MethodsViewProps) {
             {failing.length === 1
               ? 'One check is outside its band'
               : `${failing.length} checks are outside their bands`}
-            : {failing.map((c) => c.id).join(', ')}. These rows are marked below and are being
-            routed to the owners of those methods.
+. They are shown as they came out, and are marked in the tables below.
+            <ul className="mt-1 list-disc pl-5">
+              {failing.map((c) => (
+                <li key={c.id}>
+                  <a
+                    href={`#check-${c.id}`}
+                    className="underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    {c.module}: {METRIC_LABELS[c.metric].toLowerCase()} {pct(c.estimate)}
+                  </a>{' '}
+                  ({c.scenario})
+                </li>
+              ))}
+            </ul>
           </div>
         )}
       </section>
@@ -182,7 +194,9 @@ export function MethodsView({ results = validationResults }: MethodsViewProps) {
           Each estimate is a share of simulated runs, so it carries its own simulation error (the
           &ldquo;±&rdquo; value, the binomial standard error). A row passes when the estimate sits
           inside the target band after allowing {results.tolerance_z} standard errors of that
-          noise. The little strip shows the estimate (dot and whisker) against the shaded target.
+          noise. The little strip shows the estimate (dot) against the shaded target, with a whisker of that
+          allowance: a row is within target when its whisker reaches the shading. The axis range
+          is printed at each end and differs between rows.
           Rows marked <em>contrast</em> run a deliberately naive version, for example one that
           ignores repeat customers, and are expected to miss.
         </p>
@@ -206,7 +220,7 @@ export function MethodsView({ results = validationResults }: MethodsViewProps) {
           id={`methods-${slug(group.name)}`}
           data-testid={`methods-module-${slug(group.name)}`}
           aria-labelledby={`methods-h-${slug(group.name)}`}
-          className="space-y-3 rounded-lg border border-border bg-surface p-card shadow-card"
+          className="scroll-mt-4 space-y-3 rounded-lg border border-border bg-surface p-card shadow-card"
         >
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h3 id={`methods-h-${slug(group.name)}`} className="text-sm font-semibold text-ink">
