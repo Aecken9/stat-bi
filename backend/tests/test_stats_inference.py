@@ -32,6 +32,7 @@ from app.services.inference import (
     cooks_distance,
     cusum_statistic,
     e_value,
+    _fit_variances,
     hierarchical_shrinkage,
     mde_sentence,
     mean_mde,
@@ -837,16 +838,27 @@ def _reml_by_hand(y, s2, channels, tau, omega):
     return stats.multivariate_normal(mu * ones, v).logpdf(y) - 0.5 * math.log(ones @ vi @ ones)
 
 
-def test_hierarchical_variances_are_the_reml_maximum():
+def test_hierarchical_variances_are_the_penalized_reml_maximum():
+    """tau maximizes REML + log(tau) (Chung et al. 2013), omega maximizes REML; the
+    profile-likelihood limits are cut from the plain REML maximum."""
     k, n, channels = _campaigns(np.random.default_rng(SEED))
     result = hierarchical_shrinkage(k, n, channels)
     y, s2 = special.logit((k + 0.5) / (n + 1)), 1 / (k + 0.5) + 1 / (n - k + 0.5)
-    best = _reml_by_hand(y, s2, np.array(channels), result.tau, result.omega)
+    chan = np.array(channels)
+    best = _reml_by_hand(y, s2, chan, result.tau, result.omega) + math.log(result.tau)
     grid = np.linspace(0.02, 1.5, 40)
-    assert best >= max(_reml_by_hand(y, s2, np.array(channels), t, o) for t in grid for o in grid)
+    assert best >= max(_reml_by_hand(y, s2, chan, t, o) + math.log(t) for t in grid for o in grid)
+    plain = optimize.minimize(
+        lambda x: -_reml_by_hand(y, s2, chan, math.exp(x[0]), math.exp(x[1])),
+        [math.log(0.3), math.log(0.5)], method="Nelder-Mead",
+        options={"xatol": 1e-8, "fatol": 1e-10},
+    )  # fmt: skip
+    # Well identified: the penalty only nudges tau (here by under 5%), omega is the REML value.
+    assert result.tau == pytest.approx(math.exp(plain.x[0]), rel=0.05)
+    assert result.omega == pytest.approx(math.exp(plain.x[1]), rel=1e-3)
     # The profile-likelihood limits sit where the REML log-likelihood has dropped by chi2_1/2,
     # with the other variance re-maximized.
-    cut = best - stats.chi2.isf(0.05, 1) / 2
+    cut = -float(plain.fun) - stats.chi2.isf(0.05, 1) / 2
 
     def profile_tau(t):
         return optimize.minimize_scalar(
@@ -861,6 +873,29 @@ def test_hierarchical_variances_are_the_reml_maximum():
     assert profile_tau(result.tau_ci_high) == pytest.approx(cut, abs=2e-3)
     if result.tau_ci_low > 0:
         assert profile_tau(result.tau_ci_low) == pytest.approx(cut, abs=2e-3)
+
+
+def test_penalized_tau_keeps_campaigns_off_the_boundary():
+    """Plain REML returns tau = 0 (the lower bound) for campaigns that vary no more than their
+    sampling noise and pools them fully; the penalty returns a small positive tau (W7a)."""
+    rng = np.random.default_rng(SEED + 2)
+    n = rng.integers(200, 2000, 16)
+    k = rng.binomial(n, 0.12)
+    groups = list("ABCD" * 4)
+    y, s2 = special.logit((k + 0.5) / (n + 1)), 1 / (k + 0.5) + 1 / (n - k + 0.5)
+    member = np.unique(groups, return_inverse=True)[1]
+    plain_tau = _fit_variances(y, s2, member, None, None)[0]
+    assert plain_tau == pytest.approx(1e-4)  # the optimizer's lower bound: variance of zero
+    result = hierarchical_shrinkage(k, n, groups)
+    assert 0.01 < result.tau < 0.5
+    assert result.tau_ci_low == 0.0  # the interval is the plain-REML profile: includes zero
+    # Within a channel campaigns now differ, but stay pooled: spread far below the raw spread.
+    within = [u.adjusted_pct for u in result.units if u.group == "A"]
+    assert len(set(within)) == len(within)
+    assert np.ptp(within) < 0.25 * np.ptp(100 * k[:: 4] / n[:: 4])
+    # A supplied tau is used as given, never penalized.
+    fixed = hierarchical_shrinkage(k, n, groups, tau=0.05)
+    assert fixed.tau == 0.05 and fixed.tau_ci_low is None
 
 
 def test_hierarchical_posterior_mean_by_hand_for_one_channel():

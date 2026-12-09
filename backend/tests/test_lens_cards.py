@@ -184,12 +184,15 @@ def test_campaigns_shrink_within_channel_and_report_tau(campaigns):
     s.CampaignsLensAdditions.model_validate(overlay)
     hierarchy = overlay["hierarchy"]
     assert hierarchy["level"] == "channel"
-    # Campaigns within a channel are compatible with no real difference at all: the fit sits at
-    # the optimizer's lower bound, reported as zero.
-    assert (hierarchy["tau_pp"], hierarchy["tau_at_zero"]) == (0.0, True)
+    # Campaigns within a channel are compatible with no real difference at all (plain REML sits
+    # at the lower bound, tau = 0, and pools them fully). The penalized estimate (Chung et al.
+    # 2013, W7a) stays positive so each campaign keeps a little signal; its interval, a plain
+    # REML profile, still starts at 0.
+    assert hierarchy["tau_pp"] == pytest.approx(0.910, abs=1e-3)
+    assert hierarchy["tau_at_zero"] is False
     assert hierarchy["omega_pp"] > 0
     assert hierarchy["tau_ci_pp"][0] == 0.0
-    assert hierarchy["tau_ci_pp"][1] == pytest.approx(1.848, abs=1e-3)
+    assert hierarchy["tau_ci_pp"][1] == pytest.approx(1.847, abs=1e-3)
     assert {c["channel"] for c in hierarchy["channels"]} == {
         "Email",
         "Paid Search",
@@ -210,19 +213,23 @@ def test_campaigns_keep_the_t3_numbers_and_add_the_adjusted_rate(campaigns):
     alumni = lens[rows["Alumni Pilot"]["campaign_id"]]
     assert (alumni["raw_rank"], alumni["shrunk_rank"]) == (1, 7)  # trap T3 unchanged
     assert alumni["shrunk_pct"] == pytest.approx(14.221, abs=1e-3)
-    assert alumni["adjusted_pct"] == pytest.approx(14.754, abs=1e-3)  # Referral's typical rate
-    assert (alumni["rank_low"], alumni["rank_high"]) == (2, 13)
+    assert alumni["adjusted_pct"] == pytest.approx(14.921, abs=1e-3)  # near Referral's 14.77
+    assert (alumni["rank_low"], alumni["rank_high"]) == (1, 13)
     assert alumni["revenue_per_session"] == pytest.approx(491.90 / 18)  # raw: highest of all
     top = min(lens.values(), key=lambda r: r["adjusted_rank"])
     assert next(n for n, r in rows.items() if r["campaign_id"] == top["campaign_id"]) == (
         "Win-Back Series"
     )
-    assert top["adjusted_pct"] == pytest.approx(17.825, abs=1e-3)
-    # tau = 0 pools each channel's campaigns: equal adjusted rates share the better rank.
-    for row in lens.values():
-        same = [r for r in lens.values() if abs(r["adjusted_pct"] - row["adjusted_pct"]) < 1e-4]
-        assert {r["adjusted_rank"] for r in same} == {row["adjusted_rank"]}
-    assert sorted({r["adjusted_rank"] for r in lens.values()}) == [1, 5, 8, 14]
+    assert top["adjusted_pct"] == pytest.approx(17.911, abs=1e-3)
+    # tau > 0: campaigns in one channel no longer share an adjusted rate (before W7a, tau = 0
+    # gave exactly four distinct values, ranks [1, 5, 8, 14]), so all 18 ranks differ.
+    assert len({round(r["adjusted_pct"], 6) for r in lens.values()}) == 18
+    assert sorted(r["adjusted_rank"] for r in lens.values()) == list(range(1, 19))
+    email = sorted(
+        (r for r in lens.values() if r["adjusted_pct"] > 17.5), key=lambda r: r["adjusted_rank"]
+    )
+    # Still shrunk hard: Email's four campaigns span 0.18 pp adjusted against 1.17 pp raw.
+    assert max(r["adjusted_pct"] for r in email) - min(r["adjusted_pct"] for r in email) < 0.25
 
 
 def test_campaign_statistics_are_deterministic(api_client, campaigns):
@@ -251,18 +258,17 @@ def test_revenue_per_session_does_not_crown_a_small_campaign(campaigns):
     assert low < alumni["revenue_per_session_adjusted"] < alumni["revenue_per_session"]
     assert alumni["revenue_per_session_adjusted"] < high
     # Referral's adjusted conversion x Referral's AOV ($111.11); seeded draws for the interval.
-    assert alumni["revenue_per_session_adjusted"] == pytest.approx(16.39, abs=0.01)
-    assert (low, high) == pytest.approx((11.95, 21.84), abs=0.01)
+    assert alumni["revenue_per_session_adjusted"] == pytest.approx(16.58, abs=0.01)  # W7a, tau > 0; was 16.39
+    assert (low, high) == pytest.approx((11.76, 22.88), abs=0.01)  # was (11.95, 21.84)
     assert model["aov_tau_usd"] == 0.0
     assert model["order_sd_usd"] == pytest.approx(105.76, abs=0.01)  # retail orders
     email = lens["Win-Back Series"]
-    assert email["revenue_per_session_adjusted"] == pytest.approx(24.11, abs=0.01)
-    # 1-4 with 200k draws; 4000 seeded draws put the upper end at 4 or 5 depending on the seed.
-    assert email["revenue_rank_low"] == 1 and email["revenue_rank_high"] in (4, 5)
+    assert email["revenue_per_session_adjusted"] == pytest.approx(24.23, abs=0.01)  # was 24.11
+    # The four Email campaigns no longer share one adjusted rate (tau > 0), so rank 1 is a single
+    # campaign; its interval still spans the whole channel (1-5 with the seeded 4000 draws).
+    assert email["revenue_rank_low"] == 1 and email["revenue_rank_high"] in (4, 5, 6)
     first = [n for n, r in lens.items() if r.get("revenue_per_session_rank") == 1]
-    assert sorted(first) == [
-        "Cart Recovery", "VIP Early Access", "Weekly Newsletter", "Win-Back Series"
-    ]  # fmt: skip
+    assert first == ["Win-Back Series"]
     for name, row in lens.items():
         assert row["revenue_per_session_cred_low"] <= row["revenue_per_session_adjusted"]
         assert row["revenue_per_session_adjusted"] <= row["revenue_per_session_cred_high"]
