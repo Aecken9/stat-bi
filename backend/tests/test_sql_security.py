@@ -8,6 +8,7 @@ A secret file outside the data directory stands in for anything on the server's 
 response may contain its contents, and no attack may leave a file or a change behind.
 """
 
+import re
 import threading
 import time
 from collections.abc import Iterator
@@ -19,7 +20,16 @@ import pytest
 from app import schemas as s
 from app.db.database import get_conn, get_data_dir
 from app.services import sql_workbench as wb
-from app.services.sql_guard import SqlGuardError, validate_sql
+from app.services.sql_guard import (
+    ALLOWED_TABLE_FUNCTIONS,
+    FORBIDDEN_FUNCTION_PREFIXES,
+    FORBIDDEN_SCALAR_FUNCTIONS,
+    SqlGuardError,
+    check_catalog,
+    count_placeholders,
+    precheck,
+    validate_sql,
+)
 
 SECRET = "TOPSECRET-7d1f"
 NOVACART_CATALOG = {
@@ -270,6 +280,38 @@ def attacks(root: Path) -> dict[str, list[str]]:
         "FROM (SELECT list(range) l FROM range(4000))",
         "SELECT " + " || ".join(["lpad(channel, 1000, 'y')"] * 300) + " FROM vw_sessions",
         "SELECT lpad('x', 262144, '😀')",
+        # Gemini security review (PR #33): functions that take SQL text bind it out of the
+        # guard's sight; the optimizer folds `current_setting` into the plan it returns.
+        "SELECT json_serialize_plan('SELECT current_setting(''temp_directory'')', "
+        "optimize := true)",
+        "SELECT json_serialize_plan('SELECT current_setting(''secret_directory'')', "
+        "optimize := true)",
+        "SELECT json_serialize_plan('SELECT len(range(100000))', optimize := true)",
+        "SELECT JSON_SERIALIZE_PLAN('SELECT 1')",
+        "SELECT \"json_serialize_plan\"('SELECT 1')",
+        "SELECT json_serialize_sql('SELECT current_setting(''temp_directory'')')",
+        "SELECT json_deserialize_sql(json_serialize_sql('SELECT 1'))",
+        "SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT 1'))",
+        "SELECT write_log('x')",
+        "SELECT * FROM vw_sessions AT (VERSION => current_setting('temp_directory'))",
+        # ...and the rest of the duckdb_functions() audit: catalog-reading macros (expanded
+        # after the guard sees only their name), sleeps, internal machinery.
+        "SELECT pg_get_viewdef(0)",
+        "SELECT pg_get_constraintdef(0)",
+        "SELECT get_block_size('novacart')",
+        "SELECT format_type(0, 0)",
+        "SELECT pg_sleep(30)",
+        "SELECT sleep_ms(30000)",
+        "SELECT to_aggregate_state(1, 'sum', 'INTEGER')",
+        "SELECT finalize(1)",
+        "SELECT combine(1, 2)",
+        "SELECT index_key({'table': 'fact_sessions'}, 1)",
+        "SELECT __internal_compress_integral_utinyint(1::BIGINT, 0::BIGINT)",
+        # A lambda over a list only partly made of a bounded sequence is not bounded.
+        "SELECT len(list_transform(list_concat(range(1), l), lambda x: lpad('x', 5000, 'y'))) "
+        "FROM (SELECT list(range) l FROM range(4000))",
+        "SELECT len(list_transform(list_concat(l, [1]), lambda x: repeat('x', 5000))) "
+        "FROM (SELECT list(range) l FROM range(4000))",
     ]
     return {"primary": primary, "guard": guard}
 
@@ -573,10 +615,19 @@ def test_too_many_concurrent_queries_time_out_instead_of_queueing_forever(monkey
         wb.release_slot()
 
 
-def test_bound_parameters_are_capped_in_length(api_client):
+@pytest.mark.parametrize(
+    "params",
+    [
+        ["x" * 10_001],
+        [["x" * 10_001]],  # nested in a list
+        [{"k": "x" * 10_001}],  # nested in a struct
+        [["x" * 9_000] * 12],  # each value short, but 108,000 characters in all
+    ],
+)
+def test_bound_parameters_are_capped_in_length(api_client, params):
     response = api_client.post(
         "/api/sql/query",
-        json={"dataset": "novacart", "sql": "SELECT length(?)", "params": ["x" * 10_001]},
+        json={"dataset": "novacart", "sql": "SELECT length(?::VARCHAR)", "params": params},
     )
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "bad_filter"
@@ -674,3 +725,269 @@ def test_guard_survives_very_deep_expressions():
     with pytest.raises(SqlGuardError) as exc:
         validate_sql(sql, allowed_tables=NOVACART_CATALOG)
     assert exc.value.code == "sql_forbidden"
+
+
+# --- Gemini security review of PR #33 -------------------------------------------------------
+
+# Function names worth a human look: SQL text, plans, serialization, logging, secrets,
+# settings, files, paths, environment, extensions, catalog and session state.
+RISKY_FUNCTION = re.compile(
+    r"sql|plan|serial|execut|log|secret|setting|file|path|env|extension|query|read|write|glob|"
+    r"copy|attach|load|install|http|pragma|duckdb|database|catalog|config|temp|dir|checkpoint|"
+    r"memory|scan|metadata|version|platform|sleep|state|resource|grammar|privilege|user|"
+    r"variable|index_key|internal|current|schema|stats|profil|search"
+)
+# A built-in macro whose body reads DuckDB's catalog or settings, or sleeps.
+RISKY_MACRO_BODY = re.compile(r"duckdb_|pragma_|sleep|current_setting|\"system\"", re.IGNORECASE)
+
+# Reviewed on DuckDB 2.0.1 (L-SQL-API, 2026-12-09): these match RISKY_FUNCTION but only read
+# the query's own values, constants or harmless session facts.
+REVIEWED_SAFE_FUNCTIONS = frozenset(
+    {
+        # Session facts: the database name is the dataset id; the rest are clocks and ids.
+        "current_catalog",
+        "current_connection_id",
+        "current_database",
+        "current_date",
+        "current_localtime",
+        "current_localtimestamp",
+        "current_query",  # the user's own query text
+        "current_query_id",
+        "current_role",  # the constant 'duckdb'
+        "current_schema",
+        "current_schemas",
+        "current_transaction_id",
+        "current_user",
+        "get_current_time",
+        "get_current_timestamp",
+        "in_search_path",
+        "pg_conf_load_time",  # current_timestamp
+        "session_user",
+        "txid_current",
+        "user",
+        "version",  # DuckDB's version string, no path or setting
+        "getvariable",  # SET VARIABLE is refused, so there is nothing to read
+        # PostgreSQL compatibility macros that return a constant.
+        "has_any_column_privilege",
+        "has_column_privilege",
+        "has_database_privilege",
+        "has_foreign_data_wrapper_privilege",
+        "has_function_privilege",
+        "has_language_privilege",
+        "has_schema_privilege",
+        "has_sequence_privilege",
+        "has_server_privilege",
+        "has_table_privilege",
+        "has_tablespace_privilege",
+        "pg_conversion_is_visible",
+        "pg_is_other_temp_schema",
+        "pg_my_temp_schema",
+        "pg_ts_config_is_visible",
+        "pg_ts_template_is_visible",
+        # Pure functions of their arguments.
+        "json_copy_strftime_if_date",
+        "json_copy_strftime_if_timestamp",
+        "json_extract_path",
+        "json_extract_path_text",
+        "log",
+        "log10",
+        "log2",
+        "parse_dirname",  # string splitting only, no file system access
+        "parse_dirpath",
+        "parse_duckdb_log_message",  # parses its argument, reads no log
+        "parse_filename",
+        "parse_path",
+        "path_join",
+        "stats",  # statistics of the expression it is given
+        "uuid_extract_version",
+    }
+)
+
+
+def _guard_blocks(name: str) -> bool:
+    return name in FORBIDDEN_SCALAR_FUNCTIONS or name.startswith(FORBIDDEN_FUNCTION_PREFIXES)
+
+
+def test_every_risky_duckdb_function_is_blocked_or_reviewed(hardened):
+    """A DuckDB upgrade that adds a risky-looking function fails here until it is reviewed."""
+    rows = hardened.execute(
+        "SELECT function_name, any_value(macro_definition) FROM duckdb_functions() "
+        "WHERE function_type IN ('scalar', 'macro', 'aggregate', 'window') GROUP BY ALL"
+    ).fetchall()
+    assert len(rows) > 1000  # the listing works on the hardened connection
+    unreviewed = sorted(
+        name
+        for name, body in rows
+        if (RISKY_FUNCTION.search(name) or (body and RISKY_MACRO_BODY.search(body)))
+        and not _guard_blocks(name)
+        and name not in REVIEWED_SAFE_FUNCTIONS
+    )
+    assert not unreviewed, (
+        "Review these DuckDB functions, then add each to FORBIDDEN_SCALAR_FUNCTIONS "
+        f"(sql_guard.py) or to REVIEWED_SAFE_FUNCTIONS here: {unreviewed}"
+    )
+    # Stale reviewed entries hide nothing, but keep the list honest.
+    assert not REVIEWED_SAFE_FUNCTIONS & FORBIDDEN_SCALAR_FUNCTIONS
+
+
+def test_every_table_function_but_the_allow_list_is_refused(hardened):
+    names = [
+        name
+        for (name,) in hardened.execute(
+            "SELECT DISTINCT function_name FROM duckdb_functions() "
+            "WHERE function_type IN ('table', 'table_macro')"
+        ).fetchall()
+    ]
+    assert ALLOWED_TABLE_FUNCTIONS == {"generate_series", "pragma_table_info", "range", "unnest"}
+    for name in names:
+        if name in ALLOWED_TABLE_FUNCTIONS:
+            continue
+        with pytest.raises(SqlGuardError):
+            validate_sql(f'SELECT * FROM "{name}"()', allowed_tables=NOVACART_CATALOG)
+    for name in ("version", "database_list", "json_execute_serialized_sql", "import_database"):
+        with pytest.raises(SqlGuardError):
+            validate_sql(f"PRAGMA {name}", allowed_tables=NOVACART_CATALOG)
+
+
+def test_json_serialize_plan_leaks_settings_without_the_guard(api_client, hardened):
+    """Why the guard must block it: the primary control alone hands out the temp path."""
+    sql = (
+        "SELECT json_serialize_plan('SELECT current_setting(''temp_directory'')', optimize := true)"
+    )
+    temp_dir = hardened.execute("SELECT current_setting('temp_directory')").fetchone()[0]
+    leaked = hardened.execute(sql).fetchone()[0]
+    assert temp_dir and json_escaped(temp_dir) in leaked
+    for path in ("/api/sql/query", "/api/sql/export"):
+        response = api_client.post(path, json={"dataset": "novacart", "sql": sql})
+        _assert_refused(response, sql)
+        assert json_escaped(temp_dir) not in response.text and temp_dir not in response.text
+
+
+def json_escaped(text: str) -> str:
+    return text.replace("\\", "\\\\")
+
+
+def test_lambdas_over_bounded_lists_still_work():
+    for sql in (
+        "SELECT list_transform([1, 2, 3], lambda x: lpad('a', 10, 'b'))",
+        "SELECT list_transform(range(3), lambda x: repeat('a', 10))",
+        "SELECT list_reduce(range(4), lambda a, b: a + b, 0)",
+        "SELECT list_transform(list_concat(l, [1]), lambda x: x + 1) "
+        "FROM (SELECT list(range) l FROM range(4))",  # no size-controlled call inside
+    ):
+        assert validate_sql(sql, allowed_tables=NOVACART_CATALOG) == sql
+
+
+def test_only_e_strings_take_backslash_escapes():
+    assert count_placeholders(r"SELECT 'a\', ?") == 1
+    assert count_placeholders(r"SELECT X'a\', ?") == 1
+    assert count_placeholders(r"SELECT B'1\', ?") == 1
+    assert count_placeholders(r"SELECT U&'a\', ?") == 1  # DuckDB reads U & 'a\'
+    assert count_placeholders(r"SELECT E'a\'', ?") == 1
+    assert count_placeholders(r"SELECT E'a\\', ?") == 1
+
+
+def test_bit_and_hex_literals_bind_their_parameters(api_client):
+    response = api_client.post(
+        "/api/sql/query",
+        json={
+            "dataset": "novacart",
+            "sql": "SELECT B'101' AS b, X'ff' AS x, ? AS p",
+            "params": [7],
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["rows"][0][2] == 7
+
+
+def test_precheck_and_check_catalog_refuse_what_validate_sql_refuses(secret_dir):
+    allowed_queries = [
+        "SELECT * FROM vw_sessions",
+        "WITH s AS (SELECT * FROM fact_sessions) SELECT count(*) FROM s",
+        "DESCRIBE fact_orders",
+        "SHOW vw_monthly_kpis",
+        "SHOW TABLES",
+        "SELECT * FROM pragma_table_info('dim_customers')",
+        "EXPLAIN SELECT * FROM fact_orders",
+        "SELECT * FROM crm",
+        "SELECT * FROM pragma_table_info('crm')",
+    ]
+    for catalog in (NOVACART_CATALOG, {"crm"}):
+        for sql in _all_attacks(secret_dir) + allowed_queries:
+            try:
+                validate_sql(sql, allowed_tables=catalog)
+                expected = None
+            except SqlGuardError as exc:
+                expected = exc.code
+            try:
+                check_catalog(precheck(sql), catalog)
+                got = None
+            except SqlGuardError as exc:
+                got = exc.code
+            assert (expected is None) == (got is None), (sql, catalog, expected, got)
+    # The precheck records the names to check, in lower case.
+    assert precheck("SELECT * FROM Fact_Orders JOIN vw_sessions USING (session_id)").tables == {
+        "fact_orders",
+        "vw_sessions",
+    }
+
+
+class _ConnProbe:
+    """A connection that records interrupt and close calls (CsvExport takes any connection)."""
+
+    def __init__(self, conn: duckdb.DuckDBPyConnection) -> None:
+        self._conn = conn
+        self.events: list[str] = []
+
+    def __getattr__(self, name: str):
+        return getattr(self._conn, name)
+
+    def interrupt(self) -> None:
+        self.events.append("interrupt")
+        self._conn.interrupt()
+
+    def close(self) -> None:
+        self.events.append("close")
+        self._conn.close()
+
+
+def test_export_close_waits_for_a_running_fetch(novacart_path, monkeypatch):
+    monkeypatch.setattr(wb, "EXPORT_BATCH_ROWS", 100)
+    free = _free_slots()
+    probe = _ConnProbe(duckdb.connect(str(novacart_path), read_only=True))
+    export = wb.CsvExport(probe, "SELECT * FROM fact_sessions", [])
+    with export._lock:  # a fetch holds the lock (another thread's `_next_batch`)
+        closer = threading.Thread(target=export.close)
+        closer.start()
+        time.sleep(0.3)
+        assert probe.events == ["interrupt"]  # the fetch is told to stop...
+        assert not export.closed  # ...but the connection stays open under it
+    closer.join(5)
+    assert not closer.is_alive()
+    assert probe.events == ["interrupt", "close"] and export.closed
+    assert _free_slots() == free
+
+
+def _drain(stream: Iterator[str], outcome: list[str]) -> None:
+    try:
+        for _chunk in stream:
+            pass
+        outcome.append("done")
+    except wb.SqlTimeoutError:
+        outcome.append("stopped")
+
+
+def test_export_closed_mid_stream_from_another_thread(novacart_path, monkeypatch):
+    monkeypatch.setattr(wb, "EXPORT_BATCH_ROWS", 50)
+    free = _free_slots()
+    for _ in range(5):
+        conn = duckdb.connect(str(novacart_path), read_only=True)
+        export = wb.CsvExport(conn, "SELECT * FROM fact_sessions", [])
+        outcome: list[str] = []
+        reader = threading.Thread(target=_drain, args=(iter(export), outcome))
+        reader.start()
+        time.sleep(0.01)
+        export.close()  # what the BackgroundTask does when the client leaves
+        reader.join(10)
+        assert not reader.is_alive() and outcome in (["done"], ["stopped"])
+        assert export.closed and _free_slots() == free

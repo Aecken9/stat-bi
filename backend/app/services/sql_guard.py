@@ -16,8 +16,9 @@ and AST serializer (`json_serialize_sql`) to enforce:
   `repeat`, `lpad`/`rpad`, `list_resize`, `format`/`printf` widths, `bar`): DuckDB builds such a
   value in one step that `conn.interrupt()` cannot stop, so the 10 s timeout alone cannot.
 
-`precheck_sql` runs every check except catalog membership, so the workbench can refuse a query
-before it opens a dataset; `validate_sql(..., allowed_tables=...)` then checks membership.
+`precheck` runs every check except catalog membership and records the tables the query names,
+so the workbench can refuse a query before it opens a dataset; `check_catalog` then checks those
+names against the dataset's own tables and views without parsing the SQL again.
 
 No FastAPI imports: raises `SqlGuardError` with a contract error code (`sql_forbidden` or
 `sql_syntax_error`) and optional 1-based `line` / `column`.
@@ -52,9 +53,17 @@ ALLOWED_TABLE_FUNCTIONS: frozenset[str] = frozenset(
     }
 )
 
-# Forbidden scalar / expression functions (checked on every FUNCTION AST node).
+# Forbidden scalar / expression functions (checked on every FUNCTION AST node). Besides file,
+# network and settings access, this covers functions that take SQL text and bind or run it
+# (`json_serialize_plan(sql, optimize := true)` constant-folds `current_setting(...)` inside the
+# string, out of this guard's sight), logging, internal machinery, and built-in macros whose
+# body reads DuckDB's catalog (macros expand after this guard has seen only their name).
+# `tests/test_sql_security.py` enumerates `duckdb_functions()` and fails on any risky-looking
+# function that is neither listed here nor reviewed as safe, so a DuckDB upgrade cannot
+# silently add one.
 FORBIDDEN_SCALAR_FUNCTIONS: frozenset[str] = frozenset(
     {
+        "combine",
         "copy_database",
         "current_setting",
         "delta_scan",
@@ -70,6 +79,9 @@ FORBIDDEN_SCALAR_FUNCTIONS: frozenset[str] = frozenset(
         "duckdb_tables",
         "duckdb_temporary_files",
         "duckdb_views",
+        "finalize",
+        "format_type",
+        "get_block_size",
         "getenv",
         "glob",
         "http_get",
@@ -77,6 +89,11 @@ FORBIDDEN_SCALAR_FUNCTIONS: frozenset[str] = frozenset(
         "httpfs",
         "iceberg_metadata",
         "iceberg_scan",
+        "index_key",
+        "json_deserialize_sql",
+        "json_execute_serialized_sql",
+        "json_serialize_plan",
+        "json_serialize_sql",
         "load_aws_credentials",
         "mysql_query",
         "mysql_scan",
@@ -86,6 +103,9 @@ FORBIDDEN_SCALAR_FUNCTIONS: frozenset[str] = frozenset(
         "parquet_metadata",
         "parquet_scan",
         "parquet_schema",
+        "pg_get_constraintdef",
+        "pg_get_viewdef",
+        "pg_sleep",
         "postgres_attach",
         "postgres_query",
         "postgres_scan",
@@ -111,15 +131,20 @@ FORBIDDEN_SCALAR_FUNCTIONS: frozenset[str] = frozenset(
         "read_parquet",
         "read_text",
         "read_xlsx",
+        "sleep_ms",
         "sniff_csv",
         "sql_auto_complete",
         "sqlite_attach",
         "sqlite_query",
         "sqlite_scan",
         "st_read",
+        "to_aggregate_state",
         "which_secret",
+        "write_log",
     }
 )
+# DuckDB's internal functions (`__internal_compress_*`, `__internal_tablefilter_*`, ...).
+FORBIDDEN_FUNCTION_PREFIXES: tuple[str, ...] = ("__internal",)
 
 ALLOWED_SCHEMAS: frozenset[str] = frozenset({"", "main"})
 _SYSTEM_VIEW_PREFIXES = ("duckdb_", "pragma_", "pg_", "information_schema")
@@ -158,13 +183,22 @@ _DIGITS_RE = re.compile(r"\d+")
 
 
 class _DeferredCatalog:
-    """Marker for `precheck_sql`: every check except membership in the dataset catalog."""
+    """`allowed_tables` for `precheck`: membership checks note the name instead of failing."""
+
+    def __init__(self) -> None:
+        self.names: set[str] = set()
 
     def __repr__(self) -> str:
-        return "DEFERRED_CATALOG"
+        return f"_DeferredCatalog({sorted(self.names)!r})"
 
 
-DEFERRED_CATALOG: Any = _DeferredCatalog()
+@dataclass(frozen=True)
+class Prechecked:
+    """A query that passed every check but catalog membership (see `precheck`)."""
+
+    sql: str  # stripped, as `validate_sql` returns it
+    tables: frozenset[str]  # lower-cased table, view and pragma_table_info names it reads
+
 
 _PARSER_CONFIG: dict[str, Any] = {
     "enable_external_access": False,
@@ -228,14 +262,14 @@ def tokenize_sql(sql: str) -> list[SqlToken]:
                 else:
                     i += 1
             continue
-        # Prefixed string literals: E'...', e'...', U&'...', B'...', X'...'
-        if (ch in ("E", "e", "B", "b", "X", "x") and i + 1 < n and sql[i + 1] == "'") or (
-            ch in ("U", "u") and i + 2 < n and sql[i + 1] == "&" and sql[i + 2] == "'"
-        ):
+        # Prefixed string literals: E'...' (backslash escapes), B'...' and X'...' (no escapes).
+        # DuckDB has no U&'...' literal: it reads `U&'x'` as the column U, `&` and a plain string.
+        if ch in ("E", "e", "B", "b", "X", "x") and i + 1 < n and sql[i + 1] == "'":
             start = i
-            i += 3 if ch in ("U", "u") else 2
+            escapes = ch in ("E", "e")
+            i += 2
             while i < n:
-                if sql[i] == "\\":
+                if escapes and sql[i] == "\\":
                     i += 2
                     continue
                 if sql[i] == "'":
@@ -426,8 +460,12 @@ def _span_starts_quoted_or_literal(sql: str, loc: Any, length: Any) -> bool:
     return False
 
 
-def _not_in_catalog(name: str, allowed_tables: frozenset[str] | None) -> bool:
-    if allowed_tables is None or allowed_tables is DEFERRED_CATALOG:
+def _not_in_catalog(name: str, allowed_tables: Any) -> bool:
+    """True when `name` is outside the given catalog (a deferred catalog notes it instead)."""
+    if allowed_tables is None:
+        return False
+    if isinstance(allowed_tables, _DeferredCatalog):
+        allowed_tables.names.add(name.lower())
         return False
     return name.lower() not in allowed_tables
 
@@ -589,10 +627,15 @@ def _check_amplifiers(node: Any, factor: int = 1, budget: _AmplifierBudget | Non
         lambdas = [a for a in args if isinstance(a, dict) and _is_lambda(a.get("expression"))]
         plain = [a for a in args if not any(a is lam for lam in lambdas)]
         items = _check_amplifiers(plain, factor, budget)
-        for lam in lambdas:  # the lambda runs once per item of the list arguments
+        # The lambda runs once per item of the list, DuckDB's first argument. Only a list the
+        # guard can size by itself counts: `range(1)` inside `list_concat(range(1), col)`
+        # says nothing about the length of the concatenation.
+        positional = plain and isinstance(plain[0], dict) and not plain[0].get("name")
+        list_items = _bounded_list_items(plain[0]) if positional and lambdas else None
+        for lam in lambdas:
             before = budget.calls
-            inner = _check_amplifiers(lam, factor * max(items, 1), budget)
-            if budget.calls > before and items == 0:
+            inner = _check_amplifiers(lam, factor * max(list_items or 0, 1), budget)
+            if budget.calls > before and list_items is None:
                 raise _refuse(
                     name,
                     "applies a size-controlled function to every item of a list whose length "
@@ -602,6 +645,26 @@ def _check_amplifiers(node: Any, factor: int = 1, budget: _AmplifierBudget | Non
         rest = [v for k, v in node.items() if k != "arguments"]
         return max(own_items, items, _check_amplifiers(rest, factor, budget))
     return max([_check_amplifiers(value, factor, budget) for value in node.values()] or [0])
+
+
+def _bounded_list_items(arg: Any) -> int | None:
+    """Length of a list argument the guard can size by itself, else None.
+
+    Only a literal list (`[1, 2]`) or a direct `range(...)` / `generate_series(...)` call with
+    literal bounds counts; any other expression (a column, a subquery, `list_concat(...)`) may
+    hold any number of items.
+    """
+    expr = arg.get("expression") if isinstance(arg, dict) else None
+    if not isinstance(expr, dict) or expr.get("class") != "FUNCTION":
+        return None
+    name = str(expr.get("function_name") or "").lower()
+    fn_args = list(expr.get("arguments") or [])
+    if name in ("list_value", "array_value"):
+        return len(fn_args) if all(_literal(a) is not None for a in fn_args) else None
+    if name in _SEQUENCE_FUNCTIONS:
+        size = _amplifier_size(name, fn_args)
+        return size[1] if size is not None else None
+    return None
 
 
 def _is_lambda(expr: Any) -> bool:
@@ -637,7 +700,7 @@ def _validate_base_table(
     loc = node.get("query_location")
     length = node.get("query_location_length")
     if allowed_tables is not None:
-        if allowed_tables is not DEFERRED_CATALOG and low_table not in allowed_tables:
+        if _not_in_catalog(low_table, allowed_tables):
             raise SqlGuardError(
                 "sql_forbidden",
                 f"Table or view '{table}' is not in the active dataset catalog.",
@@ -786,17 +849,17 @@ def _walk_ast(
             visible = visible | {name}
         local_ctes = visible
 
+    # A table reference's own target is checked by its validator; its other keys (a sample
+    # clause, column aliases, ...) are walked like any other part of the query.
+    checked_key = None
     if node_type == "BASE_TABLE":
         _validate_base_table(node, sql=sql, cte_names=local_ctes, allowed_tables=allowed_tables)
-        return
-
-    if node_type == "TABLE_FUNCTION":
+    elif node_type == "TABLE_FUNCTION":
         _validate_table_function(node, sql=sql, cte_names=local_ctes, allowed_tables=allowed_tables)
-        return
-
-    if node_type == "SHOW_REF":
+        checked_key = "function"
+    elif node_type == "SHOW_REF":
         _validate_show_ref(node, sql=sql, cte_names=local_ctes, allowed_tables=allowed_tables)
-        return
+        checked_key = "query"
 
     if node_class == "FUNCTION" and node_type == "FUNCTION":
         fn_name = str(node.get("function_name") or "").lower()
@@ -807,14 +870,14 @@ def _walk_ast(
                 "sql_forbidden",
                 f"External function '{fn_name}()' is not permitted.",
             )
-        if fn_name in FORBIDDEN_SCALAR_FUNCTIONS:
+        if fn_name in FORBIDDEN_SCALAR_FUNCTIONS or fn_name.startswith(FORBIDDEN_FUNCTION_PREFIXES):
             raise SqlGuardError(
                 "sql_forbidden",
                 f"Function '{fn_name}()' is not permitted in the read-only SQL Workbench.",
             )
 
     for key, value in node.items():
-        if key == "cte_map":
+        if key in ("cte_map", checked_key):
             continue
         _walk_ast(value, sql=sql, cte_names=local_ctes, allowed_tables=allowed_tables)
 
@@ -840,16 +903,39 @@ def _walk_cte(
     _walk_ast(others, sql=sql, cte_names=visible, allowed_tables=allowed)
 
 
-def precheck_sql(sql: str) -> str:
+def precheck(sql: str) -> Prechecked:
     """`validate_sql` without the checks that need the dataset's catalog.
 
     The workbench runs this before it opens the dataset, so a forbidden or malformed query is
-    refused without touching any database. It accepts any table name, quoted identifiers and
-    system catalog views included (`SELECT * FROM "C:/x.csv"`, `FROM sqlite_master`): it is
-    safe only because `validate_sql(..., allowed_tables=...)` always runs afterwards on the
-    dataset's own catalog.
+    refused without touching any database. Every table name the query reads is recorded
+    instead of checked, quoted identifiers and system catalog views included
+    (`SELECT * FROM "C:/x.csv"`, `FROM sqlite_master`): the result is safe to run only after
+    `check_catalog` has accepted those names for the dataset's own catalog.
     """
-    return validate_sql(sql, allowed_tables=DEFERRED_CATALOG)
+    deferred = _DeferredCatalog()
+    stripped = validate_sql(sql, allowed_tables=deferred)
+    return Prechecked(stripped, frozenset(deferred.names))
+
+
+def check_catalog(checked: Prechecked, allowed_tables: Collection[str]) -> str:
+    """Refuse a prechecked query that reads anything outside `allowed_tables`.
+
+    `precheck` plus `check_catalog` refuse exactly what `validate_sql(sql,
+    allowed_tables=...)` refuses. Returns the stripped SQL to run.
+    """
+    allowed = frozenset(name.lower() for name in allowed_tables)
+    outside = sorted(checked.tables - allowed)
+    if outside:
+        raise SqlGuardError(
+            "sql_forbidden",
+            f"Table or view '{outside[0]}' is not in the active dataset catalog.",
+        )
+    return checked.sql
+
+
+def precheck_sql(sql: str) -> str:
+    """The stripped SQL from `precheck` (the recorded table names are dropped)."""
+    return precheck(sql).sql
 
 
 def validate_sql(
@@ -893,8 +979,8 @@ def _validate(
     if not tokens:
         raise SqlGuardError("sql_syntax_error", "SQL query contains no executable statement.")
 
-    normalized_allowed: frozenset[str] | None
-    if allowed_tables is None or allowed_tables is DEFERRED_CATALOG:
+    normalized_allowed: Any
+    if allowed_tables is None or isinstance(allowed_tables, _DeferredCatalog):
         normalized_allowed = allowed_tables
     else:
         normalized_allowed = frozenset(name.lower() for name in allowed_tables)

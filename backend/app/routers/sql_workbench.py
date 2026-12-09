@@ -4,9 +4,9 @@ Security, in order of strength (pin 4b):
 1. Every query runs on `get_conn(dataset, read_only=True)`, which applies `READ_ONLY_CONFIG`
    (no external access, no extension loading, 1 GB memory, 2 threads, 128 MB temp, locked
    configuration): the primary control.
-2. `sql_guard.precheck_sql` refuses forbidden or malformed SQL before any database is opened,
-   and `sql_guard.validate_sql(..., allowed_tables=...)` then checks it against the active
-   dataset's own tables and views, so an upload only ever sees its own table.
+2. `sql_guard.precheck` refuses forbidden or malformed SQL before any database is opened, and
+   `sql_guard.check_catalog` then checks the tables it reads against the active dataset's own
+   tables and views, so an upload only ever sees its own table.
 3. `services.sql_workbench` bounds each request's DuckDB time (10 s, `conn.interrupt()`), the
    rows returned (`limit`, 1,000,000 for exports) and the size of a displayed result.
 """
@@ -34,12 +34,26 @@ from app.schemas import (
     SqlSchemaResponse,
 )
 from app.services import sql_workbench as wb
-from app.services.sql_guard import count_placeholders, precheck_sql, validate_sql
+from app.services.sql_guard import Prechecked, check_catalog, count_placeholders, precheck
 
 router = APIRouter()
 
 TRACE_LABEL = "SQL Workbench query"
 MAX_PARAM_CHARS = 10_000  # a bound value is data for a filter, never a payload
+MAX_PARAMS_TOTAL_CHARS = 100_000  # all strings (and keys) of all values, nested ones included
+
+
+def _param_chars(value: Any) -> int:
+    """Characters of every string in a bound value, at any depth; refuses one over the cap."""
+    if isinstance(value, str):
+        if len(value) > MAX_PARAM_CHARS:
+            raise ValueError(f"A bound parameter may hold at most {MAX_PARAM_CHARS:,} characters.")
+        return len(value)
+    if isinstance(value, dict):
+        return sum(_param_chars(k) + _param_chars(v) for k, v in value.items())
+    if isinstance(value, list | tuple):
+        return sum(_param_chars(item) for item in value)
+    return 0
 
 
 @contextmanager
@@ -67,8 +81,10 @@ def _connect(dataset: str) -> tuple[duckdb.DuckDBPyConnection, registry.Upload |
 def _check_params(sql: str, params: list[Any] | None) -> list[Any]:
     values = list(params or [])
     check_input(values)
-    if any(isinstance(v, str) and len(v) > MAX_PARAM_CHARS for v in values):
-        raise ValueError(f"A bound parameter may hold at most {MAX_PARAM_CHARS:,} characters.")
+    if _param_chars(values) > MAX_PARAMS_TOTAL_CHARS:
+        raise ValueError(
+            f"The bound parameters may hold at most {MAX_PARAMS_TOTAL_CHARS:,} characters in all."
+        )
     expected = count_placeholders(sql)
     if len(values) != expected:
         raise ValueError(
@@ -77,8 +93,8 @@ def _check_params(sql: str, params: list[Any] | None) -> list[Any]:
     return values
 
 
-def _validated(conn: duckdb.DuckDBPyConnection, sql: str) -> str:
-    return validate_sql(sql, allowed_tables=wb.allowed_tables(conn))
+def _validated(conn: duckdb.DuckDBPyConnection, checked: Prechecked) -> str:
+    return check_catalog(checked, wb.allowed_tables(conn))
 
 
 @router.get(
@@ -121,9 +137,10 @@ def sql_schema(dataset: str) -> Any:
     response_model_exclude_unset=True,
 )
 def sql_query(body: SqlQueryRequest) -> Any:
-    params = _check_params(precheck_sql(body.sql), body.params)
+    checked = precheck(body.sql)
+    params = _check_params(checked.sql, body.params)
     with _open(body.dataset) as (conn, _):
-        validated = _validated(conn, body.sql)
+        validated = _validated(conn, checked)
         result = wb.run_query(conn, validated, params, body.limit, original_sql=body.sql)
     return {
         "dataset": body.dataset,
@@ -152,10 +169,11 @@ def _export_filename(dataset: str) -> str:
     },
 )
 def sql_export(body: SqlExportRequest) -> Response:
-    params = _check_params(precheck_sql(body.sql), body.params)
+    checked = precheck(body.sql)
+    params = _check_params(checked.sql, body.params)
     conn, _ = _connect(body.dataset)
     try:
-        validated = _validated(conn, body.sql)
+        validated = _validated(conn, checked)
     except BaseException:
         conn.close()
         raise

@@ -18,6 +18,7 @@ No FastAPI imports.
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import io
 import json
@@ -413,8 +414,7 @@ def _expire(ref: weakref.ReferenceType[CsvExport]) -> None:
     stopped reading (then no batch is fetched, so `_next_batch` never sees the deadline)."""
     export = ref()
     if export is not None:
-        with export._lock:
-            export.close()
+        export.close()
 
 
 class CsvExport:
@@ -445,7 +445,8 @@ class CsvExport:
         self.max_rows = MAX_EXPORT_ROWS if max_rows is None else max_rows
         seconds = QUERY_TIMEOUT_S if timeout_s is None else timeout_s
         self._slot = [False]
-        self._lock = threading.Lock()  # a fetch and the watchdog's close never overlap
+        # A fetch and a close never overlap: closing a connection inside `fetchmany` is unsafe.
+        self._lock = threading.RLock()
         watchdog = threading.Timer(MAX_EXPORT_SECONDS, _expire, args=(weakref.ref(self),))
         watchdog.daemon = True
         self._finalizer = weakref.finalize(self, _release, conn, self._slot, watchdog)
@@ -516,5 +517,21 @@ class CsvExport:
         return not self._finalizer.alive
 
     def close(self) -> None:
-        """Release the slot and close the connection (idempotent, thread-safe)."""
-        self._finalizer()
+        """Release the slot and close the connection (idempotent, thread-safe).
+
+        A fetch running in another thread (a stream whose client left) is interrupted first,
+        and the connection is closed only once it has let go of the export's lock.
+        """
+        if self.closed:
+            return
+        with contextlib.suppress(duckdb.Error):
+            self._conn.interrupt()
+        # Wait for the lock, unless another closer gets there first: a closer holding it joins
+        # the watchdog thread, which may itself be waiting here.
+        while not self._lock.acquire(timeout=0.05):
+            if self.closed:
+                return
+        try:
+            self._finalizer()
+        finally:
+            self._lock.release()
