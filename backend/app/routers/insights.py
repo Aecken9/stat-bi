@@ -628,8 +628,8 @@ def _what_changed_novacart(
             title=(f"Conversion moved {conv_est_txt}{conv_rel_txt} in {window.label}"),
             summary=(
                 f"Conversion moved from {100.0 * orders_prev / max(sessions_prev, 1):.2f}% to "
-                f"{100.0 * orders_curr / max(sessions_curr, 1):.2f}% "
-                f"({conv_est_txt}{conv_rel_txt}) "
+                f"{100.0 * orders_curr / max(sessions_curr, 1):.2f}%, "
+                f"a change of {conv_est_txt}{conv_rel_txt}, "
                 f"across {window.label} with customer-clustered standard errors."
             ),
             metric="converted",
