@@ -1521,6 +1521,320 @@ def get_wholesale_quarter_summary(
     return run_audit_query(conn, "wholesale_quarter_summary", filters)
 
 
+# --- Wave 6 Insights queries (L-INSIGHTS, additive) ----------------------------------------
+
+INSIGHTS_DIMENSIONS: tuple[str, ...] = ("channel", "device", "region", "tier")
+
+_INSIGHTS_DIM_SQL: dict[str, str] = {
+    "channel": "COALESCE(CAST(channel AS VARCHAR), 'Unknown')",
+    "device": "COALESCE(CAST(device AS VARCHAR), 'Unknown')",
+    "region": "COALESCE(CAST(region AS VARCHAR), 'Unknown')",
+    "tier": "COALESCE(CAST(tier AS VARCHAR), 'Anonymous')",
+}
+
+_INSIGHTS_CONTINUOUS_SQL: dict[str, tuple[str, str]] = {
+    "aov": ("CAST(gross_revenue AS DOUBLE)", "order"),
+    "gross_revenue": ("CAST(gross_revenue AS DOUBLE)", "order"),
+    "net_margin": ("CAST(net_margin AS DOUBLE)", "order"),
+    "checkout_latency_ms": ("CAST(checkout_latency_ms AS DOUBLE)", "session"),
+}
+
+
+def get_dimension_period_binary(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any,
+    dimension: str,
+    prev_start: dt.date,
+    prev_end: dt.date,
+    curr_start: dt.date,
+    curr_end: dt.date,
+) -> QueryResult:
+    """Return ``(segment, period_tag, n, successes)`` for conversion over two date windows."""
+    if dimension not in _INSIGHTS_DIM_SQL:
+        raise ValueError(
+            f"Unsupported root-cause dimension {dimension!r}; "
+            f"allowed: {', '.join(INSIGHTS_DIMENSIONS)}"
+        )
+    dim_expr = _INSIGHTS_DIM_SQL[dimension]
+    window_pred = (
+        "((date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)) "
+        "OR (date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)))"
+    )
+    where_sql, params = build_filter_clause(
+        filters,
+        extra_conditions=[window_pred],
+        extra_params=[
+            prev_start.isoformat(),
+            prev_end.isoformat(),
+            curr_start.isoformat(),
+            curr_end.isoformat(),
+        ],
+    )
+    period_case = (
+        "CASE WHEN date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE) "
+        "THEN 'current' ELSE 'previous' END"
+    )
+    sql = f"""
+SELECT
+    {dim_expr} AS segment,
+    {period_case} AS period_tag,
+    CAST(COUNT(session_id) AS BIGINT) AS n,
+    CAST(SUM(CASE WHEN converted THEN 1 ELSE 0 END) AS BIGINT) AS successes
+FROM vw_sessions
+{where_sql}
+GROUP BY 1, 2
+ORDER BY 1, 2
+"""
+    return _run_query(
+        conn,
+        f"Rate vs mix by {dimension}",
+        sql,
+        [curr_start.isoformat(), curr_end.isoformat(), *params],
+    )
+
+
+def get_dimension_period_continuous(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any,
+    metric: str,
+    dimension: str,
+    prev_start: dt.date,
+    prev_end: dt.date,
+    curr_start: dt.date,
+    curr_end: dt.date,
+) -> QueryResult:
+    """Return ``(segment, period_tag, n, mean_val, var_val, total_val)`` for a continuous metric."""
+    if dimension not in _INSIGHTS_DIM_SQL:
+        raise ValueError(
+            f"Unsupported root-cause dimension {dimension!r}; "
+            f"allowed: {', '.join(INSIGHTS_DIMENSIONS)}"
+        )
+    if metric not in _INSIGHTS_CONTINUOUS_SQL:
+        raise ValueError(
+            f"Unsupported continuous metric {metric!r}; "
+            f"allowed: {', '.join(_INSIGHTS_CONTINUOUS_SQL)}"
+        )
+    dim_expr = _INSIGHTS_DIM_SQL[dimension]
+    metric_expr, grain = _INSIGHTS_CONTINUOUS_SQL[metric]
+    extra_conds = [
+        f"({metric_expr}) IS NOT NULL",
+        "((date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)) "
+        "OR (date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)))",
+    ]
+    if grain == "order":
+        extra_conds.insert(0, "order_id IS NOT NULL")
+    where_sql, params = build_filter_clause(
+        filters,
+        extra_conditions=extra_conds,
+        extra_params=[
+            prev_start.isoformat(),
+            prev_end.isoformat(),
+            curr_start.isoformat(),
+            curr_end.isoformat(),
+        ],
+    )
+    period_case = (
+        "CASE WHEN date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE) "
+        "THEN 'current' ELSE 'previous' END"
+    )
+    sql = f"""
+SELECT
+    {dim_expr} AS segment,
+    {period_case} AS period_tag,
+    CAST(COUNT(*) AS BIGINT) AS n,
+    AVG({metric_expr}) AS mean_val,
+    COALESCE(VAR_SAMP({metric_expr}), 0.0) AS var_val,
+    COALESCE(SUM({metric_expr}), 0.0) AS total_val
+FROM vw_sessions
+{where_sql}
+GROUP BY 1, 2
+ORDER BY 1, 2
+"""
+    return _run_query(
+        conn,
+        f"{metric} rate vs mix by {dimension}",
+        sql,
+        [curr_start.isoformat(), curr_end.isoformat(), *params],
+    )
+
+
+def get_window_conversion_clusters(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any,
+    prev_start: dt.date,
+    prev_end: dt.date,
+    curr_start: dt.date,
+    curr_end: dt.date,
+) -> QueryResult:
+    """Customer-clustered conversion counts for any two date windows."""
+    window_pred = (
+        "((date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)) "
+        "OR (date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)))"
+    )
+    where_sql, params = build_filter_clause(
+        filters,
+        extra_conditions=[window_pred],
+        extra_params=[
+            prev_start.isoformat(),
+            prev_end.isoformat(),
+            curr_start.isoformat(),
+            curr_end.isoformat(),
+        ],
+    )
+    period_case = (
+        "CASE WHEN date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE) "
+        "THEN 'current' ELSE 'previous' END"
+    )
+    sql = f"""
+SELECT
+    {period_case} AS period_tag,
+    customer_id,
+    CAST(COUNT(session_id) AS BIGINT) AS sessions,
+    CAST(COUNT(order_id) AS BIGINT) AS orders
+FROM vw_sessions
+{where_sql}
+GROUP BY 1, customer_id, CASE WHEN customer_id IS NULL THEN session_id END
+ORDER BY 1, customer_id NULLS LAST
+"""
+    return _run_query(
+        conn,
+        "Customer-clustered conversion over comparison window",
+        sql,
+        [curr_start.isoformat(), curr_end.isoformat(), *params],
+    )
+
+
+def get_window_orders(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any,
+    prev_start: dt.date,
+    prev_end: dt.date,
+    curr_start: dt.date,
+    curr_end: dt.date,
+) -> QueryResult:
+    """Orders with gross_revenue, net_margin and wholesale flag across two windows."""
+    window_pred = (
+        "((date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)) "
+        "OR (date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)))"
+    )
+    where_sql, params = build_filter_clause(
+        filters,
+        extra_conditions=["order_id IS NOT NULL", window_pred],
+        extra_params=[
+            prev_start.isoformat(),
+            prev_end.isoformat(),
+            curr_start.isoformat(),
+            curr_end.isoformat(),
+        ],
+    )
+    period_case = (
+        "CASE WHEN date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE) "
+        "THEN 'current' ELSE 'previous' END"
+    )
+    sql = f"""
+SELECT
+    {period_case} AS period_tag,
+    CAST(gross_revenue AS DOUBLE) AS gross_revenue,
+    CAST(net_margin AS DOUBLE) AS net_margin,
+    COALESCE(is_wholesale, FALSE) AS is_wholesale
+FROM vw_sessions
+{where_sql}
+ORDER BY 1, order_id
+"""
+    return _run_query(
+        conn,
+        "Order values over comparison window",
+        sql,
+        [curr_start.isoformat(), curr_end.isoformat(), *params],
+    )
+
+
+def get_window_daily_flows(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any,
+    prev_start: dt.date,
+    prev_end: dt.date,
+    curr_start: dt.date,
+    curr_end: dt.date,
+) -> QueryResult:
+    """Daily sessions, orders, revenue and net_margin across two comparison windows."""
+    window_pred = (
+        "((date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)) "
+        "OR (date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)))"
+    )
+    where_sql, params = build_filter_clause(
+        filters,
+        extra_conditions=[window_pred],
+        extra_params=[
+            prev_start.isoformat(),
+            prev_end.isoformat(),
+            curr_start.isoformat(),
+            curr_end.isoformat(),
+        ],
+    )
+    sql = f"""
+SELECT
+    date,
+    CAST(COUNT(session_id) AS DOUBLE) AS sessions,
+    CAST(COUNT(order_id) AS DOUBLE) AS orders,
+    COALESCE(SUM(CAST(gross_revenue AS DOUBLE)), 0.0) AS revenue,
+    COALESCE(SUM(CAST(net_margin AS DOUBLE)), 0.0) AS net_margin
+FROM vw_sessions
+{where_sql}
+GROUP BY date
+ORDER BY date
+"""
+    return _run_query(conn, "Daily KPI flows over comparison window", sql, params)
+
+
+def get_window_summary(
+    conn: duckdb.DuckDBPyConnection,
+    filters: Any,
+    prev_start: dt.date,
+    prev_end: dt.date,
+    curr_start: dt.date,
+    curr_end: dt.date,
+) -> QueryResult:
+    """Overall summary of sessions, orders, revenue, net_margin across two windows."""
+    window_pred = (
+        "((date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)) "
+        "OR (date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)))"
+    )
+    where_sql, params = build_filter_clause(
+        filters,
+        extra_conditions=[window_pred],
+        extra_params=[
+            prev_start.isoformat(),
+            prev_end.isoformat(),
+            curr_start.isoformat(),
+            curr_end.isoformat(),
+        ],
+    )
+    period_case = (
+        "CASE WHEN date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE) "
+        "THEN 'current' ELSE 'previous' END"
+    )
+    sql = f"""
+SELECT
+    {period_case} AS period_tag,
+    CAST(COUNT(session_id) AS BIGINT) AS sessions,
+    CAST(COUNT(order_id) AS BIGINT) AS orders,
+    COALESCE(SUM(CAST(gross_revenue AS DOUBLE)), 0.0) AS revenue,
+    COALESCE(SUM(CAST(net_margin AS DOUBLE)), 0.0) AS net_margin,
+    AVG(CAST(checkout_latency_ms AS DOUBLE)) AS mean_latency
+FROM vw_sessions
+{where_sql}
+GROUP BY 1
+ORDER BY 1
+"""
+    return _run_query(
+        conn,
+        "Comparison window summary",
+        sql,
+        [curr_start.isoformat(), curr_end.isoformat(), *params],
+    )
+
+
 # --- Wave 6 L-VIZ additive query helpers ----------------------------------------------------
 
 _SPLIT_BY_COLS: frozenset[str] = frozenset({"device", "region"})

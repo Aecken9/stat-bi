@@ -334,3 +334,184 @@ def get_event_impact_daily(
 def as_day(value: Any) -> dt.date | None:
     """A `get_date_bounds` cell as a date, or None when the column holds no dates."""
     return None if pd.isna(value) else pd.Timestamp(value).date()
+
+
+# --- Wave 6 Insights queries (L-INSIGHTS, additive) ----------------------------------------
+
+
+def get_period_dimension_agg(
+    conn: duckdb.DuckDBPyConnection,
+    profile: TableProfile,
+    filters: Any,
+    *,
+    metric: ColumnProfile,
+    dimension: ColumnProfile,
+    prev_start: dt.date,
+    prev_end: dt.date,
+    curr_start: dt.date,
+    curr_end: dt.date,
+) -> QueryResult:
+    """Per-segment period aggregates `(segment, period_tag, n, mean_val, var_val, total_val)`."""
+    date = profile.date_column
+    if date is None:
+        raise ValueError("this dataset has no date column")
+    day = date_sql(date.name, date.dtype)
+    val = number_sql(metric)
+    dim = f"COALESCE({text_sql(dimension)}, 'Missing')"
+    window_cond = (
+        f"(({day} BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)) "
+        f"OR ({day} BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)))"
+    )
+    period_case = (
+        f"CASE WHEN {day} BETWEEN CAST(? AS DATE) AND CAST(? AS DATE) "
+        "THEN 'current' ELSE 'previous' END"
+    )
+    base_clauses = [f"({val}) IS NOT NULL", window_cond]
+    all_params: list[Any] = [
+        curr_start.isoformat(),
+        curr_end.isoformat(),
+        prev_start.isoformat(),
+        prev_end.isoformat(),
+        curr_start.isoformat(),
+        curr_end.isoformat(),
+    ]
+    if filters is not None:
+        for bound, operator in ((filters.date_from, ">="), (filters.date_to, "<=")):
+            if bound is not None:
+                base_clauses.append(f"{day} {operator} CAST(? AS DATE)")
+                all_params.append(bound.isoformat())
+    where_clause = f" WHERE {' AND '.join(base_clauses)}"
+    sql = (
+        f"SELECT {dim} AS segment, {period_case} AS period_tag, "
+        f"CAST(COUNT(*) AS BIGINT) AS n, AVG({val}) AS mean_val, "
+        f"COALESCE(VAR_SAMP({val}), 0.0) AS var_val, "
+        f"COALESCE(SUM({val}), 0.0) AS total_val "
+        f"FROM {_table(profile.table)}{where_clause} GROUP BY 1, 2 ORDER BY 1, 2"
+    )
+    return _run(conn, f"{metric.name} by {dimension.name}", sql, all_params)
+
+
+def get_segment_metric_agg(
+    conn: duckdb.DuckDBPyConnection,
+    profile: TableProfile,
+    filters: Any,
+    *,
+    metric: ColumnProfile,
+    dimension: ColumnProfile,
+) -> QueryResult:
+    """Per-segment `(segment, n, mean_val, var_val, total_val)` over the filtered upload."""
+    val = number_sql(metric)
+    dim = text_sql(dimension)
+    where, params = _where(
+        profile,
+        filters,
+        [f"{quote(dimension.name)} IS NOT NULL", f"({val}) IS NOT NULL"],
+    )
+    sql = (
+        f"SELECT {dim} AS segment, CAST(COUNT(*) AS BIGINT) AS n, "
+        f"AVG({val}) AS mean_val, COALESCE(VAR_SAMP({val}), 0.0) AS var_val, "
+        f"COALESCE(SUM({val}), 0.0) AS total_val "
+        f"FROM {_table(profile.table)}{where} GROUP BY 1 ORDER BY 2 DESC, 1"
+    )
+    return _run(conn, f"{metric.name} by {dimension.name}", sql, params)
+
+
+def get_period_metric_agg(
+    conn: duckdb.DuckDBPyConnection,
+    profile: TableProfile,
+    filters: Any,
+    *,
+    metric: ColumnProfile,
+    prev_start: dt.date,
+    prev_end: dt.date,
+    curr_start: dt.date,
+    curr_end: dt.date,
+) -> QueryResult:
+    """Overall `(period_tag, n, mean_val, var_val, total_val)` over two windows on an upload."""
+    date = profile.date_column
+    if date is None:
+        raise ValueError("this dataset has no date column")
+    day = date_sql(date.name, date.dtype)
+    val = number_sql(metric)
+    window_cond = (
+        f"(({day} BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)) "
+        f"OR ({day} BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)))"
+    )
+    period_case = (
+        f"CASE WHEN {day} BETWEEN CAST(? AS DATE) AND CAST(? AS DATE) "
+        "THEN 'current' ELSE 'previous' END"
+    )
+    clauses = [f"({val}) IS NOT NULL", window_cond]
+    params: list[Any] = [
+        curr_start.isoformat(),
+        curr_end.isoformat(),
+        prev_start.isoformat(),
+        prev_end.isoformat(),
+        curr_start.isoformat(),
+        curr_end.isoformat(),
+    ]
+    if filters is not None:
+        for bound, operator in ((filters.date_from, ">="), (filters.date_to, "<=")):
+            if bound is not None:
+                clauses.append(f"{day} {operator} CAST(? AS DATE)")
+                params.append(bound.isoformat())
+    sql = (
+        f"SELECT {period_case} AS period_tag, CAST(COUNT(*) AS BIGINT) AS n, "
+        f"AVG({val}) AS mean_val, COALESCE(VAR_SAMP({val}), 0.0) AS var_val, "
+        f"COALESCE(SUM({val}), 0.0) AS total_val "
+        f"FROM {_table(profile.table)} WHERE {' AND '.join(clauses)} GROUP BY 1 ORDER BY 1"
+    )
+    return _run(conn, f"{metric.name} across comparison window", sql, params)
+
+
+def get_window_daily_rows(
+    conn: duckdb.DuckDBPyConnection,
+    profile: TableProfile,
+    filters: Any,
+    *,
+    prev_start: dt.date,
+    prev_end: dt.date,
+    curr_start: dt.date,
+    curr_end: dt.date,
+) -> QueryResult:
+    """Daily row counts across two comparison windows on an upload."""
+    date = profile.date_column
+    if date is None:
+        raise ValueError("this dataset has no date column")
+    day = date_sql(date.name, date.dtype)
+    window_cond = (
+        f"(({day} BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)) "
+        f"OR ({day} BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)))"
+    )
+    clauses = [f"({day}) IS NOT NULL", window_cond]
+    params: list[Any] = [
+        prev_start.isoformat(),
+        prev_end.isoformat(),
+        curr_start.isoformat(),
+        curr_end.isoformat(),
+    ]
+    if filters is not None:
+        for bound, operator in ((filters.date_from, ">="), (filters.date_to, "<=")):
+            if bound is not None:
+                clauses.append(f"{day} {operator} CAST(? AS DATE)")
+                params.append(bound.isoformat())
+    sql = (
+        f"SELECT {day} AS date, CAST(COUNT(*) AS DOUBLE) AS n_rows "
+        f"FROM {_table(profile.table)} WHERE {' AND '.join(clauses)} GROUP BY 1 ORDER BY 1"
+    )
+    return _run(conn, "Daily row count across comparison window", sql, params)
+
+
+def get_numeric_pair_frame(
+    conn: duckdb.DuckDBPyConnection,
+    profile: TableProfile,
+    filters: Any,
+    *,
+    outcome: ColumnProfile,
+    predictor: ColumnProfile,
+) -> QueryResult:
+    """`(y, x)` finite pairs for fast bivariate association testing on an upload."""
+    y_sql, x_sql = number_sql(outcome), number_sql(predictor)
+    where, params = _where(profile, filters, [f"({y_sql}) IS NOT NULL", f"({x_sql}) IS NOT NULL"])
+    sql = f"SELECT {y_sql} AS y, {x_sql} AS x FROM {_table(profile.table)}{where}"
+    return _run(conn, f"{outcome.name} vs {predictor.name}", sql, params)

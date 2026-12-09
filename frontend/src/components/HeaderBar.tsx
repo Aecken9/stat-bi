@@ -9,6 +9,7 @@ import {
   type ComparisonWindowSpec,
   type MultiFilterKey,
 } from '../state';
+import { SessionBudgetPill } from './insights';
 
 type Dataset = components['schemas']['Dataset'];
 type FilterOptionsResponse = components['schemas']['FilterOptionsResponse'];
@@ -525,9 +526,11 @@ export function HeaderBar({
       ? isUploadDataset
         ? 'Uploaded Dataset Overview'
         : 'Executive BI Dashboard'
-      : activeNav === 'statlab'
-        ? 'Integrated Stat Lab'
-        : 'Datasets & CSV Ingestion';
+      : activeNav === 'explore'
+        ? 'Explore & Root Cause'
+        : activeNav === 'statlab'
+          ? 'Integrated Stat Lab'
+          : 'Datasets & CSV Ingestion';
 
   const pageSubtitle =
     activeNav === 'dashboard'
@@ -538,16 +541,18 @@ export function HeaderBar({
         : lens === 'statistical'
           ? '95% intervals, medians and blindspot audit'
           : 'Governed KPIs and performance breakdown'
-      : activeNav === 'statlab'
-        ? 'Models run on the filtered cohort'
-        : 'Built-in demo and uploaded CSV tables';
+      : activeNav === 'explore'
+        ? 'Dataset-wide BH-FDR scan and rate-vs-mix drivers'
+        : activeNav === 'statlab'
+          ? 'Models run on the filtered cohort'
+          : 'Built-in demo and uploaded CSV tables';
 
   return (
     <header className="sticky top-0 z-20 border-b border-border bg-surface/95 backdrop-blur">
       {/* Primary Bar: Title, Dataset Switcher, Lens Toggle */}
       {/* One row from lg up, so switching lens or view never reflows the page. */}
       <div className="flex min-h-header flex-wrap items-center justify-between gap-3 px-4 py-3 lg:flex-nowrap xl:gap-4 xl:px-6">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-[7.5rem] flex-1">
           <div className="flex items-center gap-2.5">
             <h1 className="truncate text-base font-semibold tracking-tight text-ink">
               {pageTitle}
@@ -580,7 +585,7 @@ export function HeaderBar({
               value={filters.dataset}
               onChange={(e) => setDataset(e.target.value)}
               aria-label="Active dataset"
-              className="w-[200px] rounded-sm xl:w-[220px] border border-border bg-surface-subtle px-2.5 py-1.5 text-xs font-medium text-ink transition-colors hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="w-[176px] rounded-sm xl:w-[220px] border border-border bg-surface-subtle px-2.5 py-1.5 text-xs font-medium text-ink transition-colors hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
               {datasets.length === 0 ? (
                 <option value={filters.dataset}>
@@ -656,6 +661,9 @@ export function HeaderBar({
               SQL
             </button>
           )}
+
+          {/* Session Multiplicity Budget Pill (L-INSIGHTS) */}
+          <SessionBudgetPill />
 
           {/* Traditional BI <-> Statistical Lens Toggle */}
           <div

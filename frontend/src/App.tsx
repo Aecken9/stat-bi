@@ -10,6 +10,11 @@ import {
 } from './components/DashboardGrid';
 import { DatasetOverview } from './components/DatasetOverview';
 import { HeaderBar } from './components/HeaderBar';
+import {
+  ExploreView,
+  SessionBudgetDrawer,
+  WhatChangedBrief,
+} from './components/insights';
 import { KpiStrip } from './components/KpiStrip';
 import { ErrorPanel } from './components/PanelMessage';
 import { SqlDrawer } from './components/SqlDrawer';
@@ -23,6 +28,7 @@ import type { ModuleErrorState, StatLabPreset } from './components/StatLab/types
 import { dashboardCoverage, economicsCoverage } from './state/coverage';
 import { focusWhenShown, statLabTab } from './state/focus';
 import { useDashboardStore, type NavSection } from './state/lens';
+import { installStatLabSessionRecorder, useSessionBudgetStore } from './state/sessionBudget';
 import { usePanel } from './state/usePanel';
 import { datasetLabel } from './state/datasetLabel';
 import { DEFAULT_DATASET } from './state/urlSync';
@@ -42,6 +48,7 @@ type SqlTraceEntry = components['schemas']['SqlTraceEntry'];
 
 const NAV_ITEMS: { id: NavSection; label: string; description: string }[] = [
   { id: 'dashboard', label: 'Dashboard', description: 'Executive BI & Lens' },
+  { id: 'explore', label: 'Explore', description: 'BH-FDR scan & root cause' },
   { id: 'statlab', label: 'Stat Lab', description: '5 modeling studios' },
   { id: 'data', label: 'Data', description: 'NovaCart & BYO CSV' },
 ];
@@ -61,6 +68,22 @@ function NavIcon({ id }: { id: NavSection }) {
         <rect x="11.5" y="2.5" width="6" height="6" rx="1.25" />
         <rect x="2.5" y="11.5" width="6" height="6" rx="1.25" />
         <rect x="11.5" y="11.5" width="6" height="6" rx="1.25" />
+      </svg>
+    );
+  }
+  if (id === 'explore') {
+    return (
+      <svg
+        className="h-4 w-4 shrink-0"
+        viewBox="0 0 20 20"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        aria-hidden="true"
+      >
+        <circle cx="9.25" cy="9.25" r="5.75" />
+        <path d="M13.5 13.5L17 17" strokeLinecap="round" />
+        <path d="M9.25 6.75v5M6.75 9.25h5" strokeLinecap="round" />
       </svg>
     );
   }
@@ -212,6 +235,9 @@ export default function App() {
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, [hydrateFromUrl]);
+
+  // Passively log Stat Lab test runs into the advisory session multiplicity budget.
+  useEffect(() => installStatLabSessionRecorder(), []);
 
   // Fetch API health and dataset list once on mount.
   useEffect(() => {
@@ -366,6 +392,28 @@ export default function App() {
     keepStale: false,
     attempt,
   });
+
+  // Record Statistical Lens KPI tests into the advisory session multiplicity budget.
+  const recordBudgetTests = useSessionBudgetStore((s) => s.recordTests);
+  useEffect(() => {
+    if (lens !== 'statistical' || !kpis.data) return;
+    const now = new Date().toISOString();
+    const kpiRecords = kpis.data.kpis
+      .filter((k) => k.verdict && k.verdict.p_value !== null && k.verdict.p_value !== undefined)
+      .map((k) => ({
+        id: `kpi-${k.id}-${k.comparison_window ?? kpis.data?.comparison_window ?? 'win'}`,
+        ran_at: now,
+        source: 'kpi' as const,
+        label: `KPI ${k.label} (${k.comparison_window ?? kpis.data?.comparison_window ?? ''})`,
+        metric: k.id,
+        p_value: k.verdict?.p_value ?? null,
+        verdict_state: k.verdict?.state ?? null,
+        sql: kpis.data?.sql ?? [],
+      }));
+    if (kpiRecords.length > 0) {
+      recordBudgetTests(kpiRecords);
+    }
+  }, [lens, kpis.data, recordBudgetTests]);
 
   // Each view opens at its top; the dashboard comes back where it was left.
   const dashboardScroll = useRef(0);
@@ -622,6 +670,14 @@ export default function App() {
                 />
               ) : (
                 <>
+                  <WhatChangedBrief
+                    filters={dashboardFilters}
+                    statLabOptions={statLabOptions}
+                    onInspectSql={handleInspectSql}
+                    onInvestigate={investigate}
+                    onOpenExplore={() => setActiveNav('explore')}
+                  />
+
                   <KpiStrip
                     kpis={kpis.data?.kpis ?? []}
                     sql={kpis.data?.sql ?? []}
@@ -652,6 +708,16 @@ export default function App() {
                 </>
               )}
             </div>
+          )}
+
+          {activeNav === 'explore' && (
+            <ExploreView
+              filters={filters}
+              datasetName={datasetLabel(filters.dataset, datasets)}
+              statLabOptions={statLabOptions}
+              onInspectSql={handleInspectSql}
+              onInvestigate={investigate}
+            />
           )}
 
           {activeNav === 'statlab' && (
@@ -805,6 +871,8 @@ export default function App() {
         initial={sqlWorkbenchState.initial}
         onClose={handleCloseSqlWorkbench}
       />
+
+      <SessionBudgetDrawer onInspectSql={handleInspectSql} />
     </div>
   );
 }
