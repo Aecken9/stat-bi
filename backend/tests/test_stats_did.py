@@ -612,3 +612,18 @@ def test_ci_coverage_with_a_planted_step():
     coverage = float(((sim["low"] <= 10) & (10 <= sim["high"])).mean())
     assert 0.935 <= coverage <= 0.965, coverage
     assert sim["att"].mean() == pytest.approx(10, abs=0.2)
+
+
+def test_serial_factor_matches_the_welch_se_expectation_on_unbalanced_windows():
+    # A smooth drift gives strong positive lag-1 correlation within each side.
+    pre = pd.Series(np.sin(np.arange(4) / 2.0), index=np.arange(-4, 0))
+    post = pd.Series(np.sin(np.arange(12) / 2.0), index=np.arange(12))
+    rho, factor = did.serial_adjustment(pre, post)
+    assert rho > 0.3
+    corr = rho ** np.abs(np.subtract.outer(np.arange(16), np.arange(16)))
+    w = np.r_[-np.ones(4) / 4, np.ones(12) / 12]
+    expects = sum(
+        np.trace((np.eye(n) - 1 / n) @ block) / ((n - 1) * n)
+        for n, block in ((4, corr[:4, :4]), (12, corr[4:, 4:]))
+    )
+    assert factor == pytest.approx(math.sqrt(w @ corr @ w / expects))

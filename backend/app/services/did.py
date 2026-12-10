@@ -11,7 +11,8 @@ Pure functions: frames in, dataclasses or dicts out; no FastAPI. The design is p
   two arms share within a week.
 - Week-to-week correlation: with at least `MIN_CLUSTERS` bins the Welch SE is widened by an
   AR(1) factor (`serial_adjustment`), because independent-week SEs rejected a true null 8.7% of
-  the time with autocorrelated weekly noise.
+  the time when part of the weekly noise was AR(1) 0.5 (about 6.5-7% widened). It reduces but
+  does not remove the problem: if the whole gap series is AR(1) 0.5, 23% becomes 14% at 8 + 8.
 - Leads and lags: `gap_w - gap_ref` (ref = the last pre bin, normally -1), SE `s_gap * sqrt(2)`
   with `s_gap` the pooled within-pre / within-post residual SD of the gaps, t(G - 2).
 - Pre-trend: OLS slope of the pre gaps on `rel_period`, t(pre - 2).
@@ -19,7 +20,8 @@ Pure functions: frames in, dataclasses or dicts out; no FastAPI. The design is p
   use fewer df (`_few_cluster_df`). Equal weeks before and after: G - 2 (the Welch SE equals the
   pooled SE there, so this is Student's exact test at equal variances; up to 7.5% when one side
   is 3x noisier). Unequal: Welch-Satterthwaite (CCR #22 revised), 3.6-5.9% at equal variances
-  and about 7% when the side with fewer weeks is much noisier. Serial correlation
+  for mildly unequal sides but 7.5% at 2 + 6 and 9.5% at 2 + 9 weeks, and up to 11% when a very
+  short side is also 3x noisier. Serial correlation
   cannot be estimated from so few weeks, so no AR(1) widening is applied there.
 """
 
@@ -43,8 +45,9 @@ MIN_BINS_EACH_SIDE = 2
 MIN_CLUSTERS = 12  # fewer relative-week bins: fewer df than G - 1 (`_few_cluster_df`)
 SERIAL_CORRELATION_LIMIT = 0.40
 # AR(1) widening of the SE: the lag-1 estimate from G demeaned weeks is biased low (by 1/G to
-# 2/G), so BIAS / G is added back. 1.5 was calibrated by simulation: false positives 6.45% with
-# AR(1) weekly noise and 3.4% with none (2.0 gave 6.05% and 3.2%). One-sided: it never narrows an
+# 2/G), so BIAS / G is added back. 1.5 was calibrated by simulation on the validation scenarios:
+# false positives 6.45% with AR(1) weekly noise and 3.4% with none (2.0 gave 6.05% and 3.2%).
+# One-sided: it never narrows an
 # interval (the serial check is one-sided too), and it is capped.
 SERIAL_BIAS = 1.5
 SERIAL_RHO_MAX = 0.8
@@ -333,10 +336,11 @@ def serial_adjustment(pre: pd.Series, post: pd.Series) -> tuple[float, float]:
 
     `rho = clip(r1 + 1.5 / G, 0, 0.8)`, r1 the lag-1 autocorrelation of the within-side
     residuals over adjacent relative weeks. The factor is the ratio of the AR(1) standard error
-    of the difference to the independent-week one: with `R[i, j] = rho ** |week_i - week_j|`,
-    `w` the contrast (-1/n_pre, +1/n_post) and `M` the two-mean demeaning matrix,
-    `factor^2 = (w' R w / trace(M R)) / (w' w / (G - 2))`, which is exactly 1 at rho = 0 and
-    also corrects for the residual variance being too small under positive correlation.
+    of the difference to what the Welch SE expects to see: with `R[i, j] = rho ** |week_i -
+    week_j|`, `w` the contrast (-1/n_pre, +1/n_post) and `C` the demeaning matrix of one side,
+    `factor^2 = w' R w / sum_sides(trace(C R_side) / ((n_side - 1) n_side))`. That is exactly 1
+    at rho = 0 and also corrects for the within-side variances being too small under positive
+    correlation.
 
     Returns (0, 1) when rho is 0, with fewer than `MIN_CLUSTERS` bins, or with fewer than two
     adjacent pairs.
@@ -356,10 +360,12 @@ def serial_adjustment(pre: pd.Series, post: pd.Series) -> tuple[float, float]:
         return 0.0, 1.0
     corr = np.power(rho, np.abs(rel[:, None] - rel[None, :]))
     w = np.r_[np.full(n_pre, -1.0 / n_pre), np.full(n_post, 1.0 / n_post)]
-    demean = np.eye(g)
-    demean[:n_pre, :n_pre] -= 1.0 / n_pre
-    demean[n_pre:, n_pre:] -= 1.0 / n_post
-    ratio = (w @ corr @ w) / np.trace(demean @ corr) / ((w @ w) / (g - 2))
+    welch_expects = 0.0  # E[Welch variance] / sigma^2 under this correlation
+    for side in (slice(None, n_pre), slice(n_pre, None)):
+        block = corr[side, side]
+        n = block.shape[0]
+        welch_expects += (np.trace(block) - block.sum() / n) / ((n - 1) * n)
+    ratio = (w @ corr @ w) / welch_expects
     return rho, math.sqrt(max(float(ratio), 1.0))
 
 

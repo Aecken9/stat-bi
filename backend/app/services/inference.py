@@ -626,14 +626,15 @@ def cluster_ratio_difference(
             [-resid_a / (a.ratio * a.denominator), resid_b / (b.ratio * b.denominator)]
         )
         log_se = math.sqrt(_clustered_variance(log_scores, codes)[0])
-        log_ratio = math.log(b.ratio / a.ratio)
         try:
+            log_ratio = math.log(b.ratio / a.ratio)
             rel = 100 * math.expm1(log_ratio)
             rel_low = 100 * math.expm1(log_ratio - q * log_se)
             rel_high = 100 * math.expm1(log_ratio + q * log_se)
-        except OverflowError:
-            # A group mean near zero makes the ratio astronomically large: the percent change
-            # (and its interval) is undefined, while the absolute difference is still valid.
+        except (OverflowError, ValueError):
+            # A group mean near zero makes the ratio astronomically large (or underflow to 0,
+            # which has no log): the percent change and its interval are undefined, while the
+            # absolute difference is still valid.
             rel = rel_low = rel_high = None
         if not all(v is None or math.isfinite(v) for v in (rel, rel_low, rel_high)):
             rel = rel_low = rel_high = None

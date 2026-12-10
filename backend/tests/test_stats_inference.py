@@ -1190,3 +1190,11 @@ def test_cluster_ratio_difference_overflowing_values_report_insufficient_data():
     big = np.array([1e200, -1e200, 1e200, 3e200])
     with pytest.raises(InsufficientDataError, match="not finite"):
         cluster_ratio_difference(big, -big, cluster_a=[1, 2, 3, 4], cluster_b=[5, 6, 7, 8])
+
+
+def test_cluster_ratio_difference_ratio_underflow_leaves_relative_change_undefined():
+    res = cluster_ratio_difference(
+        [10.0, 11.0, 12.0, 9.0], [5e-324] * 4, cluster_a=[1, 2, 3, 4], cluster_b=[5, 6, 7, 8]
+    )
+    assert res.diff == pytest.approx(-10.5)
+    assert res.relative_pct is None

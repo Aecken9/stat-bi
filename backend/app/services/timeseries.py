@@ -432,10 +432,10 @@ def _test_split(
 def _step_beats_line(values: np.ndarray, split: int) -> bool:
     """A two-level step must beat a straight-line trend by a penalized margin.
 
-    n log(SSE_line / SSE_step) > 1.5 log(n): the leading penalty of the modified BIC for one
-    changepoint (Zhang & Siegmund 2007), which charges the date, chosen to fit, more than an
-    ordinary coefficient. With no margin a steady trend with no break raised a false alarm on
-    14.6% of series; with it, 4.2%.
+    n log(SSE_line / SSE_step) > 1.5 log(n). BIC would charge the step's one extra coefficient
+    log(n); the date was also chosen to fit, so it is charged more (1.5 was calibrated by
+    simulation). With no margin a steady trend with no break raised a false alarm on 14.6% of
+    series; with it, 4.2%.
     """
     before, after = values[:split], values[split:]
     step = np.sum((before - before.mean()) ** 2) + np.sum((after - after.mean()) ** 2)
