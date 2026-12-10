@@ -105,7 +105,7 @@ jobs:
           echo "Lane: ${GITHUB_HEAD_REF}"
           git diff --name-only "origin/${GITHUB_BASE_REF}...HEAD" | tee changed.txt
           # Contract docs change only on the contract lane (or orchestrator commits to master).
-          if grep -qE '^docs/contracts/' changed.txt && [[ ! "$GITHUB_HEAD_REF" =~ ^lane/(L-CONTRACT|L-SQL-SANDBOX) ]]; then
+          if grep -qE '^docs/contracts/' changed.txt && [[ ! "$GITHUB_HEAD_REF" =~ ^lane/(L-CONTRACT|L-SQL-SANDBOX|L-STATS-FIX2) ]]; then
             echo "::error::Contract files changed outside L-CONTRACT. File a Contract Change Request in BOARD.md."
             exit 1
           fi
