@@ -19,20 +19,7 @@ from app.validation.run import RESULTS_PATH, run_checks
 COMMITTED = json.loads(RESULTS_PATH.read_text(encoding="utf-8"))
 CHECK_IDS = [c["id"] for c in COMMITTED["checks"]]
 #: Guarantees known to miss their band in the committed full run. Edit by hand, on purpose.
-KNOWN_FAILING: dict[str, str] = {
-    "welch-lognormal-fpr": "BCa mean difference rejects too often on skewed money data",
-    "welch-lognormal-cov": "BCa interval misses a true zero too often on skewed money data",
-    "welch-pareto-large-fpr": "BCa mean difference still rejects too often at n = 2,000",
-    "welch-pareto-large-cov": "BCa interval still misses a true zero too often at n = 2,000",
-    "welch-pareto-fpr": "BCa mean difference rejects too often on a Pareto tail",
-    "welch-pareto-cov": "BCa interval undercovers on a Pareto tail (no true difference)",
-    "welch-pareto-alt-cov": "BCa interval undercovers on a Pareto tail (true difference)",
-    "cp-stl-trend-fa": "STL + CUSUM reports breaks on a steadily trending series",
-    "did-null-ar1-fpr": "Difference-in-differences ignores week-to-week autocorrelation",
-    "did-null-ar1-cov": "Difference-in-differences interval too narrow with autocorrelated weeks",
-    "did-null-short-fpr": "Difference-in-differences is over-conservative with 3 + 3 weeks",
-    "did-null-short-cov": "Difference-in-differences interval too wide with 3 + 3 weeks",
-}
+KNOWN_FAILING: dict[str, str] = {}
 COPY = RESULTS_PATH.parents[2] / "frontend" / "src" / "methods" / "validation-results.json"
 DESCRIBED_BY = ("module", "method", "scenario", "metric", "role")
 
