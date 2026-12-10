@@ -92,6 +92,7 @@ const CONTINUOUS_METHOD_OPTIONS: readonly {
 function testDisplayName(test: string, clusteredBy?: string | null): string {
   switch (test) {
     case 'two_proportion_z':
+    case 'two_proportion_t_clustered':
       return clusteredBy ? 'Cluster-Robust Rate Test' : 'Two-Proportion Rate Test';
     case 'welch_t':
       return clusteredBy ? 'Welch Mean + Cluster BCa CI' : 'Welch Mean + BCa CI';
@@ -2138,7 +2139,8 @@ export function HypothesisModule({
             </p>
           )}
 
-          {narrowed.test === 'two_proportion_z' && (
+          {(narrowed.test === 'two_proportion_z' ||
+            narrowed.test === 'two_proportion_t_clustered') && (
             <BinaryResultView
               result={narrowed}
               charts={charts}

@@ -134,7 +134,8 @@ export interface CampaignRow {
   end_date: string;
   sessions: number;
   orders: number | null;
-  conversion_pct: number;
+  /** Null when the campaign had no sessions in the window (it only spent). */
+  conversion_pct: number | null;
   spend: number | null;
   revenue: number | null;
   roi: number | null;
@@ -552,7 +553,7 @@ export function parseCampaignsData(raw: unknown): CampaignsChartData {
       campaign_id !== null &&
       campaign_name !== null &&
       sessions !== null &&
-      conversion_pct !== null
+      (conversion_pct !== null || sessions === 0)
     ) {
       rows.push({
         campaign_id,

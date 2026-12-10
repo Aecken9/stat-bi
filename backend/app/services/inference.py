@@ -2088,10 +2088,18 @@ def _reml(y: np.ndarray, s2: np.ndarray, member: np.ndarray, tau: float, omega: 
     return -0.5 * (log_det + math.log(info) + float(resid @ solve(resid)))
 
 
-def _fit_variances(y, s2, member, fix_tau, fix_omega):
-    """Maximize the REML likelihood over log tau and log omega (either may be fixed)."""
+def _fit_variances(y, s2, member, fix_tau, fix_omega, *, penalize_tau=False):
+    """Maximize the REML likelihood over log tau and log omega (either may be fixed).
+
+    With `penalize_tau` the objective is REML + log(tau), the boundary-avoiding penalized
+    likelihood of Chung, Rabe-Hesketh, Dorie, Gelman and Liu (2013, Psychometrika 78:685): the
+    mode of the posterior under a Gamma(2, rate -> 0) prior on tau. It is a no-op once tau is
+    well identified and keeps the estimate off zero when REML would return the boundary. The
+    returned third value is always the plain REML log-likelihood at the returned estimate.
+    """
     lo, hi = (math.log(b) for b in _SD_BOUNDS)
     free = [fix_tau is None, fix_omega is None]
+    penalty = penalize_tau and free[0]
 
     def unpack(theta):
         it = iter(theta)
@@ -2106,13 +2114,13 @@ def _fit_variances(y, s2, member, fix_tau, fix_omega):
     for start in starts:
         x0 = [start] * sum(free)
         fit = optimize.minimize(
-            lambda t: -_reml(y, s2, member, *unpack(t)), x0, method="L-BFGS-B",
-            bounds=[(lo, hi)] * sum(free),
+            lambda t: -_reml(y, s2, member, *unpack(t)) - (t[0] if penalty else 0.0), x0,
+            method="L-BFGS-B", bounds=[(lo, hi)] * sum(free),
         )  # fmt: skip
         if best is None or fit.fun < best.fun:
             best = fit
     tau, omega = unpack(best.x)
-    return tau, omega, -float(best.fun)
+    return tau, omega, _reml(y, s2, member, tau, omega)
 
 
 def _profile_interval(which, estimate, peak, y, s2, member, alpha, other_fixed):
@@ -2150,12 +2158,20 @@ def hierarchical_shrinkage(
     On the empirical-logit scale y_i = logit((k + 1/2) / (n + 1)) with sampling variance
     s_i^2 = 1/(k + 1/2) + 1/(n - k + 1/2) (Cox & Snell 1989), the model is
     y_i = mu + u_channel + v_i + e_i, u ~ N(0, omega^2), v ~ N(0, tau^2), e_i ~ N(0, s_i^2),
-    with a flat prior on mu. tau and omega are REML estimates (or the supplied values), with
-    profile-likelihood intervals. Given them, the posterior of every campaign's logit is
-    Gaussian (a Bayesian linear model with prior precisions 0, 1/omega^2 and 1/tau^2), which
-    gives the credible intervals; ranks come from `n_draws` joint posterior draws. Empirical
-    Bayes: uncertainty in tau and omega is not propagated, so intervals are slightly narrow when
-    there are few channels. Adjusted rates are expit of the posterior mean (posterior medians).
+    with a flat prior on mu. omega is a REML estimate (or the supplied value). tau is the mode of
+    the penalized REML, REML + log(tau) (Chung et al. 2013, a Gamma(2, rate -> 0) prior): plain
+    REML puts tau on its lower bound whenever the campaigns vary no more than their sampling
+    noise, which pools every campaign fully into its channel, whereas the penalty returns a
+    small positive tau so each campaign keeps a little of its own signal. It changes nothing
+    material when tau is well identified. omega is left unpenalized (channels are few but
+    REML puts it in the interior; penalizing it would move the channel rates). Both
+    parameters keep profile-likelihood intervals of the plain REML, so a `tau` interval can
+    start at 0 although the point estimate does not. Given them, the posterior of every
+    campaign's logit is Gaussian (a Bayesian linear model with prior precisions 0, 1/omega^2 and
+    1/tau^2), which gives the credible intervals; ranks come from `n_draws` joint posterior
+    draws. Empirical Bayes: uncertainty in tau and omega is not propagated, so intervals are
+    slightly narrow when there are few channels. Adjusted rates are expit of the posterior mean
+    (posterior medians).
     """
     _check_alpha(alpha)
     k, n = to_float_array(successes, "successes"), to_float_array(trials, "trials")
@@ -2178,12 +2194,20 @@ def hierarchical_shrinkage(
     group_labels, member = np.unique(np.asarray([str(g) for g in groups]), return_inverse=True)
     y = special.logit((k + 0.5) / (n + 1))
     s2 = 1 / (k + 0.5) + 1 / (n - k + 0.5)
-    tau_hat, omega_hat, peak = _fit_variances(y, s2, member, tau, omega)
+    tau_hat, omega_hat, peak = _fit_variances(y, s2, member, tau, omega, penalize_tau=True)
+    # Intervals are profiles of the plain REML, so they are cut from (and bracketed at) its own
+    # maximum; at a large alpha the penalized tau can lie outside that cut, so the interval is
+    # then widened to keep the point estimate inside it.
+    plain_tau, plain_omega, peak = tau_hat, omega_hat, peak
+    if tau is None:
+        plain_tau, plain_omega, peak = _fit_variances(y, s2, member, tau, omega)
     tau_ci = omega_ci = (None, None)
     if tau is None:
-        tau_ci = _profile_interval(0, tau_hat, peak, y, s2, member, alpha, omega)
+        low, high = _profile_interval(0, plain_tau, peak, y, s2, member, alpha, omega)
+        tau_ci = (min(low, tau_hat), max(high, tau_hat))
     if omega is None:
-        omega_ci = _profile_interval(1, omega_hat, peak, y, s2, member, alpha, tau)
+        low, high = _profile_interval(1, plain_omega, peak, y, s2, member, alpha, tau)
+        omega_ci = (min(low, omega_hat), max(high, omega_hat))
 
     # Posterior of beta = (mu, u_1..u_G, v_1..v_m) given tau and omega.
     g = group_labels.size

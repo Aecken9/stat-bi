@@ -45,6 +45,7 @@ from app.services.insights_explore import (
     ScanCandidate,
     analytic_level_shift,
     analytic_rate_mix_candidate,
+    campaign_vs_rest_clustered,
     changepoint_caveat,
     finalize_explore_response,
     novacart_promo_association_candidate,
@@ -1351,7 +1352,11 @@ def _explore_novacart(
         if not camp_df.empty:
             camp_df = camp_df[camp_df["sessions"] > 0].reset_index(drop=True)
         if len(camp_df) >= 3:
-            camp_sql = _to_trace_entries(camp_res.trace)
+            # Customers repeat across sessions and campaigns: test each campaign with a
+            # customer-clustered standard error, not a binomial one (W7a).
+            cluster_res = bi_queries.get_campaign_conversion_clusters(queries.conn, filters)
+            cluster_frame = cluster_res.frame
+            camp_sql = _to_trace_entries([*camp_res.trace, *cluster_res.trace])
             k_arr = camp_df["orders"].to_numpy(dtype=float)
             n_arr = camp_df["sessions"].to_numpy(dtype=float)
             pooled = float(k_arr.sum() / n_arr.sum())
@@ -1369,28 +1374,29 @@ def _explore_novacart(
             except (InsufficientDataError, ValueError):
                 shrunk_by_name = {}
 
-            total_camp_k, total_camp_n = int(k_arr.sum()), int(n_arr.sum())
+            total_camp_n = int(n_arr.sum())
             for row in camp_df.to_dict("records"):
                 cname = str(row["campaign_name"])
                 ni, ki = int(row["sessions"]), int(row["orders"])
-                rest_n, rest_k = total_camp_n - ni, total_camp_k - ki
+                rest_n = total_camp_n - ni
                 if ni < 1 or rest_n < 1:
                     continue
                 is_small = ni < min_n
                 raw_pct = 100.0 * ki / ni
                 adj_pct = shrunk_by_name.get(cname, 100.0 * pooled)
-                # Exact two-sided binomial test vs pooled rate (matches DATA_SPEC T3).
-                p_bin = max(min(float(stats.binomtest(ki, ni, pooled).pvalue), 1.0), 1e-300)
-                pd_res = inf.proportion_difference(rest_k, rest_n, ki, ni, alpha=alpha)
-                tost_p = inf.tost_proportions(
-                    rest_k, rest_n, ki, ni, 0.5, alpha=alpha / 2.0
-                ).p_value
+                # Not caught: both sides have sessions (checked above), so a failure means the
+                # two queries disagree, and skipping would silently shrink the BH family.
+                test = campaign_vs_rest_clustered(
+                    cluster_frame, int(row["campaign_id"]), alpha=alpha, threshold_pp=0.5
+                )
+                p_camp = test.p_value
+                tost_p = test.tost_p
                 v_res = inf.verdict(
-                    pd_res.diff_pp,
-                    pd_res.ci_low_pp,
-                    pd_res.ci_high_pp,
+                    test.diff_pp,
+                    test.ci_low_pp,
+                    test.ci_high_pp,
                     0.5,
-                    p_bin,
+                    p_camp,
                     tost_p,
                     ci_level=1.0 - alpha,
                 )
@@ -1400,15 +1406,14 @@ def _explore_novacart(
                     ci_low=v_res.ci_low,
                     ci_high=v_res.ci_high,
                     ci_level=1.0 - alpha,
-                    relative_pct=pd_res.relative_pct,
+                    relative_pct=test.relative_pct,
                     unit="pp",
                     threshold=0.5,
-                    p_value=p_bin,
+                    p_value=p_camp,
                     tost_p=tost_p,
                     method=(
-                        "Exact binomial vs pooled rate with within-channel hierarchical "
-                        "shrinkage (sessions treated as independent; repeat customers not "
-                        "clustered)"
+                        f"{test.method}; small campaigns also get within-channel "
+                        "hierarchical shrinkage"
                     ),
                     basis="rate",
                 )
@@ -1424,7 +1429,7 @@ def _explore_novacart(
                 else:
                     title = (
                         f"Campaign {cname} converted at {raw_pct:.1f}% "
-                        f"({_fmt_signed(pd_res.diff_pp, 'pp')} vs other campaigns)"
+                        f"({_fmt_signed(test.diff_pp, 'pp')} vs other campaigns)"
                     )
                     summary = (
                         f"{cname} recorded {ki:,}/{ni:,} orders ({raw_pct:.2f}% raw, "
@@ -1441,9 +1446,11 @@ def _explore_novacart(
                         segment=cname,
                         verdict=v_camp,
                         evidence_level="descriptive",
-                        p_value=p_bin,
+                        p_value=p_camp,
                         dollar_impact=None,
-                        standardized_effect=abs(pd_res.z) if math.isfinite(pd_res.z) else 0.0,
+                        standardized_effect=(
+                            abs(test.statistic) if math.isfinite(test.statistic) else 0.0
+                        ),
                         small_cell=is_small,
                         adjusted_estimate=round(adj_pct, 2) if is_small else None,
                         investigate=StatLabPreset(
