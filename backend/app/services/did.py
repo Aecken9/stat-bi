@@ -12,9 +12,11 @@ Pure functions: frames in, dataclasses or dicts out; no FastAPI. The design is p
 - Leads and lags: `gap_w - gap_ref` (ref = the last pre bin, normally -1), SE `s_gap * sqrt(2)`
   with `s_gap` the pooled within-pre / within-post residual SD of the gaps, t(G - 2).
 - Pre-trend: OLS slope of the pre gaps on `rel_period`, t(pre - 2).
-- Fewer than `MIN_CLUSTERS` bins: the t(G - 1) reference is too optimistic or too coarse, so the
-  p-value, interval and TOST come from a seeded wild cluster bootstrap-t instead (Rademacher
-  weights, six-point Webb weights below 10 bins; `inference.wild_cluster_bootstrap_diff`).
+- Fewer than `MIN_CLUSTERS` bins: t(G - 1) rejects too often, so the interval, p-value and TOST
+  use the Welch-Satterthwaite df of the same SE (CCR #22 revised). It is still approximate: with
+  independent normal weekly gaps of equal variance it rejects under 5% (nominal 5%) for
+  G = 5-11, but about 7% when the side with fewer weeks is much noisier, and it does nothing
+  about serial correlation.
 """
 
 import datetime as dt
@@ -28,13 +30,13 @@ import pandas as pd
 from scipy import stats
 
 from app.schemas import EvidenceLevel, Interpretation
-from app.services import SEED, InsufficientDataError, inference
+from app.services import InsufficientDataError, inference
 from app.services.interpret import assumption, build_interpretation, format_number, format_p
 
 Kind = Literal["mean", "per_day"]
 
 MIN_BINS_EACH_SIDE = 2
-MIN_CLUSTERS = 12  # fewer relative-week bins and the t(G - 1) reference is the only guard
+MIN_CLUSTERS = 12  # fewer relative-week bins: Welch-Satterthwaite df instead of G - 1
 SERIAL_CORRELATION_LIMIT = 0.40
 DAYS_PER_MONTH = 365.25 / 12
 EVIDENCE: EvidenceLevel = "quasi_experimental"
@@ -220,7 +222,7 @@ class PreTrend:
 class DidEstimate:
     att: float
     se: float
-    df: int
+    df: float  # of the interval, p-value and TOST: G - 1, or Welch-Satterthwaite below MIN_CLUSTERS
     t_stat: float
     p_value: float
     ci_low: float
@@ -240,7 +242,10 @@ class DidEstimate:
     control_shift_p: float | None
     event_study: tuple[EventStudyEstimate, ...]
     pre_trend: PreTrend
-    bootstrap: inference.WildClusterBootstrap | None = None
+
+    @property
+    def few_clusters(self) -> bool:
+        return self.n_clusters < MIN_CLUSTERS
 
     @property
     def treated_diff(self) -> float:
@@ -285,6 +290,16 @@ def _pre_trend(pre: pd.Series, leads: list[EventStudyEstimate], alpha: float) ->
     return PreTrend(slope, slope_se, df, p, p >= alpha, len(lead_values), max_abs_lead)
 
 
+def _satterthwaite_df(pre: pd.Series, post: pd.Series) -> float:
+    """Welch-Satterthwaite df of the two-sample SE, between min(n) - 1 and n_pre + n_post - 2.
+
+    Written with the pre side's share of the variance, so tiny variances cannot underflow.
+    """
+    a, b = pre.var(ddof=1) / pre.size, post.var(ddof=1) / post.size
+    share = a / (a + b)
+    return float(1.0 / (share**2 / (pre.size - 1) + (1 - share) ** 2 / (post.size - 1)))
+
+
 def estimate_did(cells: pd.DataFrame, *, alpha: float = 0.05) -> DidEstimate:
     """The pinned DiD estimate from `weekly_cells` output.
 
@@ -313,17 +328,10 @@ def estimate_did(cells: pd.DataFrame, *, alpha: float = 0.05) -> DidEstimate:
         raise InsufficientDataError(
             "the weekly treated-minus-control gaps do not vary, so their standard error is zero"
         )
-    df = g - 1
+    df = g - 1 if g >= MIN_CLUSTERS else _satterthwaite_df(pre, post)
     t_stat = att / se
     q = float(stats.t.isf(alpha / 2, df))
     p_value = _p_two_sided(t_stat, df)
-    ci_low, ci_high = att - q * se, att + q * se
-    bootstrap = None
-    if g < MIN_CLUSTERS:  # too few clusters for t(G - 1): wild cluster bootstrap-t
-        bootstrap = inference.wild_cluster_bootstrap_diff(
-            gaps.to_numpy(dtype=float), gaps.index.to_numpy() >= 0, alpha=alpha, seed=SEED
-        )
-        p_value, ci_low, ci_high = bootstrap.p_value, bootstrap.ci_low, bootstrap.ci_high
 
     residuals = pd.concat([pre - pre.mean(), post - post.mean()])
     s_gap = math.sqrt(float(residuals @ residuals) / (g - 2))
@@ -349,19 +357,19 @@ def estimate_did(cells: pd.DataFrame, *, alpha: float = 0.05) -> DidEstimate:
         control_pre.var(ddof=1) / control_pre.size + control_post.var(ddof=1) / control_post.size
     )
     control_shift_p = (
-        _p_two_sided((control_post.mean() - control_pre.mean()) / control_se, df)
+        _p_two_sided((control_post.mean() - control_pre.mean()) / control_se, g - 1)
         if control_se > 0
         else None
     )
     return DidEstimate(
-        att=att, se=se, df=df, t_stat=t_stat, p_value=p_value, ci_low=ci_low,
-        ci_high=ci_high, alpha=alpha, n_clusters=g, n_pre=n_pre, n_post=n_post, s_gap=s_gap,
+        att=att, se=se, df=df, t_stat=t_stat, p_value=p_value, ci_low=att - q * se,
+        ci_high=att + q * se, alpha=alpha, n_clusters=g, n_pre=n_pre, n_post=n_post, s_gap=s_gap,
         lag1_autocorr=_lag1(residuals), reference_period=reference, gaps=gaps,
         treated_pre=float(treated[treated.index < 0].mean()),
         treated_post=float(treated[treated.index >= 0].mean()),
         control_pre=float(control_pre.mean()), control_post=float(control_post.mean()),
         control_shift_p=control_shift_p, event_study=tuple(points),
-        pre_trend=_pre_trend(pre, points, alpha), bootstrap=bootstrap,
+        pre_trend=_pre_trend(pre, points, alpha),
     )  # fmt: skip
 
 
@@ -421,24 +429,13 @@ def _signed(value: float, unit: str) -> str:
     return f"{'+' if value >= 0 else '-'}{text}"
 
 
-def _boot_name(boot: inference.WildClusterBootstrap) -> str:
-    weights = "six-point Webb weights" if boot.weights == "webb" else "Rademacher weights"
-    return f"{boot.n_boot:,} draws, {weights}, seed {boot.seed}"
+def _df_text(df: float) -> str:
+    return f"{df:.0f}" if float(df).is_integer() else f"{df:.1f}"
 
 
 def _verdict(est: DidEstimate, spec: MetricSpec, threshold: float | None) -> dict[str, Any]:
     tost_p = None
-    boot = est.bootstrap
-    if threshold is not None and boot is not None:
-        tost_p = inference.wild_cluster_tost_p(
-            est.gaps.to_numpy(dtype=float),
-            est.gaps.index.to_numpy() >= 0,
-            threshold,
-            n_boot=boot.n_boot,
-            seed=boot.seed,
-            weights=boot.weights,
-        )
-    elif threshold is not None:
+    if threshold is not None:
         tost_p = inference.tost_normal(
             est.att, est.se, threshold, df=est.df, alpha=est.alpha / 2
         ).p_value
@@ -459,12 +456,8 @@ def _verdict(est: DidEstimate, spec: MetricSpec, threshold: float | None) -> dic
         "tost_p": tost_p,
         "method": (
             f"Weekly treated-minus-control gap DiD across {est.n_clusters} relative-week bins, "
-            + (
-                f"wild cluster bootstrap-t ({_boot_name(boot)}); "
-                if boot is not None
-                else f"t(df = {est.df}); "
-            )
-            + "lead/lag SE from pooled gap residual SD"
+            f"t(df = {_df_text(est.df)}{', Welch-Satterthwaite' if est.few_clusters else ''}); "
+            "lead/lag SE from pooled gap residual SD"
         ),
         "basis": spec.basis,
     }
@@ -526,11 +519,11 @@ def _assumptions(
         f"{g} relative-week bins (floor((date - event_date)/7)) in the {pre_weeks}-week pre / "
         f"{post_weeks}-week post window (minimum {MIN_CLUSTERS})."
     )
-    if est.bootstrap is not None:
+    if est.few_clusters:
         clusters_note += (
-            f" With fewer than {MIN_CLUSTERS} clusters the p-value and interval come from a wild "
-            f"cluster bootstrap ({_boot_name(est.bootstrap)}) instead of t({g - 1}); with so few "
-            "weeks it is still approximate."
+            f" With fewer than {MIN_CLUSTERS} clusters the interval, p-value and equivalence test "
+            f"use Welch-Satterthwaite df ({_df_text(est.df)}) instead of t({g - 1}), which widens "
+            "the interval; with so few weeks they are still approximate."
         )
     r1 = est.lag1_autocorr
     if r1 is None:
@@ -630,10 +623,10 @@ def _interpretation(
         )
     else:
         takeaway += f" Pre-event trends were parallel ({format_p(pt.p_value)})."
-    if est.bootstrap is not None:
+    if est.few_clusters:
         takeaway += (
-            f" Only {est.n_clusters} weekly clusters, so the interval and p-value come from a "
-            "wild cluster bootstrap; treat them as approximate."
+            f" Only {est.n_clusters} weekly clusters: the interval and p-value are widened for "
+            "it (Welch-Satterthwaite degrees of freedom) and still approximate."
         )
     if dollar is not None:
         takeaway += (
@@ -666,28 +659,29 @@ def _interpretation(
         "gap_lag1_autocorr": est.lag1_autocorr,
         "n_clusters": float(est.n_clusters),
     }
-    if est.bootstrap is not None:
-        statistics["wild_bootstrap_draws"] = float(est.bootstrap.n_boot)
+    df_source = (
+        "the Welch-Satterthwaite formula, because there are fewer than "
+        f"{MIN_CLUSTERS} weekly clusters"
+        if est.few_clusters
+        else "the number of weekly clusters minus 1"
+    )
     return build_interpretation(
         headline=headline,
         takeaway=takeaway,
         action=action,
         test="Weekly treated-minus-control gap DiD (relative-week clusters)"
-        + (", wild cluster bootstrap-t" if est.bootstrap is not None else ""),
+        + (", Welch-Satterthwaite df" if est.few_clusters else ""),
         statistics=statistics,
         assumptions=assumptions,
         notes=(
             f"Quasi-experimental design: estimates the differential shift in {treated} relative "
             f"to {control} using weekly treated-minus-control gaps (equal weight per relative "
             "week), assuming no unobserved shock specific to the treated arm at the event and "
-            "weak week-to-week residual serial correlation. Lead/lag intervals use the pooled "
-            f"residual SD of the gaps (t with {est.n_clusters - 2} df)."
-            + (
-                " The headline p-value, interval and equivalence test use the wild cluster "
-                f"bootstrap ({_boot_name(est.bootstrap)}); lead/lag intervals stay on t."
-                if est.bootstrap is not None
-                else ""
-            )
+            "weak week-to-week residual serial correlation. The standard error (se) and degrees "
+            "of freedom (df) are analytic: se is the Welch standard error of the weekly gaps, and "
+            f"the headline interval, p-value and equivalence test use t with df = "
+            f"{_df_text(est.df)}, from {df_source}. Lead/lag intervals use the pooled residual "
+            f"SD of the gaps (t with {est.n_clusters - 2} df)."
         ),
         evidence_level=EVIDENCE,
     )
