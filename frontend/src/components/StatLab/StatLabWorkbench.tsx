@@ -45,7 +45,7 @@ const MODULE_TABS: readonly {
   {
     id: 'hypothesis',
     label: 'Hypothesis & A/B',
-    shortDescription: 'Verdicts, bootstrap CIs, MDE & BH-FDR',
+    shortDescription: 'Verdicts, intervals, MDE & BH-FDR',
     conceptId: 'hypothesis_test',
   },
   {
