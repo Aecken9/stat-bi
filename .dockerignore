@@ -1,0 +1,19 @@
+# Allow-list: only what the Dockerfile copies. Everything else (the PDF, the audit notes, docs,
+# e2e, local databases, node_modules) stays out of the build context.
+*
+!sql
+!backend/pyproject.toml
+!backend/uv.lock
+!backend/app
+!frontend/index.html
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/vite.config.ts
+!frontend/tsconfig.json
+!frontend/tsconfig.app.json
+!frontend/tsconfig.node.json
+!frontend/tailwind.config.ts
+!frontend/postcss.config.js
+!frontend/src
+**/__pycache__
+**/*.py[cod]

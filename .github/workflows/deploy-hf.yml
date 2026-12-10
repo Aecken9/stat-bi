@@ -1,0 +1,51 @@
+name: deploy-hf
+# Push the demo to a Hugging Face Docker Space (docs/deploy.md). Needs the repository secret
+# HF_TOKEN (write access to the Space) and the repository variable HF_SPACE ("owner/space-name").
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-hf
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      HF_SPACE: ${{ vars.HF_SPACE }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the configuration
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          if [ -z "$HF_TOKEN" ]; then
+            echo "::error::Repository secret HF_TOKEN is not set (docs/deploy.md)."
+            exit 1
+          fi
+          if ! [[ "$HF_SPACE" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            echo "::error::Repository variable HF_SPACE must look like owner/space-name (docs/deploy.md)."
+            exit 1
+          fi
+      - name: Assemble the Space tree
+        run: bash deploy/assemble_space.sh "$RUNNER_TEMP/space"
+      - name: Push to the Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          cd "$RUNNER_TEMP/space"
+          git init -q -b main
+          git add -A
+          git -c user.name=statlens-deploy -c user.email=statlens-deploy@users.noreply.github.com \
+            commit -q -m "Deploy ${GITHUB_REF_NAME} (${GITHUB_SHA})"
+          # The token reaches git through a credential helper, never through the URL.
+          git -c credential.helper= \
+            -c 'credential.helper=!f() { echo "username=${HF_SPACE%%/*}"; echo "password=$HF_TOKEN"; }; f' \
+            push --force "https://huggingface.co/spaces/${HF_SPACE}" main
+          echo "Pushed. Build log: https://huggingface.co/spaces/${HF_SPACE}" >>"$GITHUB_STEP_SUMMARY"

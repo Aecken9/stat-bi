@@ -19,7 +19,7 @@ class UploadSizeLimit:
         if scope["type"] != "http" or scope["path"] != self.path:
             await self.app(scope, receive, send)
             return
-        limit = registry.MAX_UPLOAD_BYTES + MULTIPART_ALLOWANCE
+        limit = registry.max_upload_bytes() + MULTIPART_ALLOWANCE
         declared = dict(scope["headers"]).get(b"content-length", b"")
         received = 0
 

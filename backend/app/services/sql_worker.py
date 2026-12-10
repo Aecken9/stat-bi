@@ -56,6 +56,9 @@ LOG = logging.getLogger("statlens.sql_worker")
 DEFAULT_MEMORY_CAP_MB = 1536  # 1.5 GB, above DuckDB's own 1 GB memory_limit
 DEFAULT_POOL_SIZE = 4  # concurrent workbench queries (the W6 in-process limit)
 DEFAULT_WARM_WORKERS = 1
+# The public demo (`STATLENS_DEMO=1`) shares one small machine: fewer, smaller workers.
+DEMO_MEMORY_CAP_MB = 1024
+DEMO_POOL_SIZE = 2
 READY_TIMEOUT_S = 60.0  # background warm-up: a first start on a busy Windows machine can be slow
 # A request that has to start its own worker waits at most this long: it holds a server thread.
 INLINE_READY_TIMEOUT_S = 10.0
@@ -1020,15 +1023,18 @@ def configured_pool(config: Mapping[str, Any]) -> WorkerPool:
 
     `STATLENS_SQL_WORKERS` (concurrent workbench queries, default 4), `STATLENS_SQL_WORKERS_WARM`
     (workers kept ready, default 1) and `STATLENS_SQL_WORKER_MEMORY_MB` (cap per worker, default
-    1536) tune it.
+    1536) tune it. In demo mode the defaults are 2 workers of 1024 MB.
     """
     global _POOL
     with _POOL_LOCK:
         if _SHUT_DOWN:
             raise SandboxUnavailable("the SQL Workbench is shut down")
         if _POOL is None or _POOL._closed:
-            size = max(1, _env_int("STATLENS_SQL_WORKERS", DEFAULT_POOL_SIZE))
-            cap_mb = max(256, _env_int("STATLENS_SQL_WORKER_MEMORY_MB", DEFAULT_MEMORY_CAP_MB))
+            demo = demo_mode()
+            default_size = DEMO_POOL_SIZE if demo else DEFAULT_POOL_SIZE
+            default_cap = DEMO_MEMORY_CAP_MB if demo else DEFAULT_MEMORY_CAP_MB
+            size = max(1, _env_int("STATLENS_SQL_WORKERS", default_size))
+            cap_mb = max(256, _env_int("STATLENS_SQL_WORKER_MEMORY_MB", default_cap))
             warm = max(0, _env_int("STATLENS_SQL_WORKERS_WARM", DEFAULT_WARM_WORKERS))
             _POOL = WorkerPool(size, cap_mb * 1024 * 1024, warm=warm, config=config)
         return _POOL
@@ -1049,6 +1055,11 @@ def shutdown_pool() -> None:
         pool, _POOL = _POOL, None
     if pool is not None:
         pool.shutdown()
+
+
+def demo_mode() -> bool:
+    """True on the public demo (`STATLENS_DEMO=1`), which runs with tighter limits."""
+    return os.environ.get("STATLENS_DEMO") == "1"
 
 
 def _env_int(name: str, default: int) -> int:

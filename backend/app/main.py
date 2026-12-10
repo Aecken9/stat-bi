@@ -4,15 +4,17 @@ The routes live in `app.routers`; they answer from NovaCart (`services.bi_querie
 uploaded CSVs (`services.upload_queries`) through the statistical engines.
 """
 
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException
 
@@ -34,8 +36,9 @@ from app.schemas import ErrorCode, ErrorDetail, ErrorResponse
 from app.services import InsufficientDataError
 from app.services.sql_guard import SqlGuardError
 from app.services.sql_workbench import SqlResourceError, SqlTimeoutError, shutdown_pool, warm_pool
+from app.services.sql_worker import demo_mode
 
-__all__ = ["MOCKS_DIR", "app"]
+__all__ = ["MOCKS_DIR", "app", "serve_frontend"]
 
 
 @asynccontextmanager
@@ -79,6 +82,41 @@ for module in (
     app.include_router(module.router)
 
 
+def serve_frontend(api: FastAPI, static_dir: Path) -> None:
+    """Serve the built UI from `static_dir`, with `index.html` for any path that is not a file.
+
+    Call it after the API routers are included, so they keep priority; an unknown `/api` path
+    stays a 404 and never turns into the UI.
+    """
+    root = static_dir.resolve()
+    index = root / "index.html"
+    if not index.is_file():
+        raise RuntimeError(f"STATIC_DIR holds no index.html: {root}")
+
+    def ui(path: str) -> Response:
+        if path == "api" or path.startswith("api/"):
+            raise HTTPException(404)
+        try:
+            file = (root / path).resolve()
+            found = file.is_relative_to(root) and file.is_file()
+        except (OSError, ValueError):  # a name too long, or with a NUL byte
+            found = False
+        hashed = path.startswith("assets/")  # Vite puts a content hash in these names
+        if found and file != index:
+            cache = "public, max-age=31536000, immutable" if hashed else "no-cache"
+            return FileResponse(file, headers={"Cache-Control": cache})
+        if hashed:  # a bundle from an older build must not come back as HTML
+            raise HTTPException(404)
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+    api.add_api_route("/{path:path}", ui, methods=["GET", "HEAD"], include_in_schema=False)
+
+
+# Set in the Docker image, where one process serves the API and the built UI on one origin.
+if static_dir := os.environ.get("STATIC_DIR"):
+    serve_frontend(app, Path(static_dir))
+
+
 def _error(
     status: int,
     code: ErrorCode,
@@ -116,7 +154,10 @@ async def upload_rejected(request: Request, exc: UploadRejected) -> JSONResponse
 
 @app.exception_handler(DatasetNotFoundError)
 async def dataset_not_found(request: Request, exc: DatasetNotFoundError) -> JSONResponse:
-    return _error(404, "dataset_not_found", str(exc))
+    message = str(exc)
+    if demo_mode() and "upload_" in message:
+        message += " The public demo keeps only recent uploads; upload the file again."
+    return _error(404, "dataset_not_found", message)
 
 
 @app.exception_handler(InsufficientDataError)
