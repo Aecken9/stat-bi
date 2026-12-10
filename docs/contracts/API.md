@@ -715,7 +715,10 @@ First flagship NovaCart case: the **2026-08-12** mobile checkout latency step (`
     AR(1) to the independent-week standard error of the contrast, with `rho = clip(r_1 + 1.5 / G, 0, 0.8)` (`r_1` the
     lag-1 autocorrelation of the within-side gap residuals; factor 1 when `rho = 0`, so it never narrows). When AR(1)
     shocks (phi 0.5) are part of the weekly noise (gap lag-1 about 0.1) this takes false positives from 8.7% to 6.5–7% at
-    8 + 8 weeks; if the whole gap series is AR(1) 0.5, from 23% to 14%. With independent weeks and balanced windows they
+    8 + 8 weeks; if the whole gap series is AR(1) 0.5, from 23% to 14%. The widening is partial: the 4–6% target is not met
+    (lowering the df with `rho` met it only by taking independent-week windows out of band), and windows with `G < 12` get
+    no correction at all (6.7% at 4 + 4 when the shocks are part of the noise, about 18% if the whole gap series is
+    AR(1) 0.5). With independent weeks and balanced windows they
     are 3.4–4.3%. Very lopsided windows still over-reject at `t(G - 1)` (13% at 2 + 10; unchanged from before).
     When `G < 12` the CI, p-value and TOST use `df = G - 2` if `pre_weeks` and `post_weeks` hold the same number of weeks
     (the Welch SE equals the pooled SE there), else Welch–Satterthwaite df. In simulation, G = 5–11: 5.0% with equal

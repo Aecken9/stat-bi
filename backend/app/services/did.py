@@ -13,6 +13,9 @@ Pure functions: frames in, dataclasses or dicts out; no FastAPI. The design is p
   AR(1) factor (`serial_adjustment`), because independent-week SEs rejected a true null 8.7% of
   the time when part of the weekly noise was AR(1) 0.5 (about 6.5-7% widened). It reduces but
   does not remove the problem: if the whole gap series is AR(1) 0.5, 23% becomes 14% at 8 + 8.
+  Also lowering the df with rho, e.g. (G - 1)(1 - rho) / (1 + rho), reached 5.9% in the first
+  case only with independent weeks at 3.15% (below the 4-6% band even with simulation error),
+  so it is not used: the 4-6% target is not met for autocorrelated weeks.
 - Leads and lags: `gap_w - gap_ref` (ref = the last pre bin, normally -1), SE `s_gap * sqrt(2)`
   with `s_gap` the pooled within-pre / within-post residual SD of the gaps, t(G - 2).
 - Pre-trend: OLS slope of the pre gaps on `rel_period`, t(pre - 2).
@@ -22,7 +25,8 @@ Pure functions: frames in, dataclasses or dicts out; no FastAPI. The design is p
   is 3x noisier). Unequal: Welch-Satterthwaite (CCR #22 revised), 3.6-5.9% at equal variances
   for mildly unequal sides but 7.5% at 2 + 6 and 9.5% at 2 + 9 weeks, and up to 11% when a very
   short side is also 3x noisier. Serial correlation
-  cannot be estimated from so few weeks, so no AR(1) widening is applied there.
+  cannot be estimated from so few weeks, so no AR(1) widening is applied there: if the whole
+  gap series is AR(1) 0.5, a true null is rejected about 18% of the time at 4 + 4.
 """
 
 import datetime as dt

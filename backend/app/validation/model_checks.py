@@ -246,19 +246,28 @@ def check_event_impact(ctx: Context) -> list[CheckResult]:
          "No event effect, parallel trends, weekly noise autocorrelated (AR(1), phi = 0.5), 8 + 8 weeks"),
         ("did-null-short", 3, 3, 0.0, {}, "No event effect, parallel trends, only 3 weeks before and after"),
     )  # fmt: skip
+    notes = {
+        "did-null-ar1": "Improved, target not met. Widening the standard error for AR(1) weeks "
+        "took false positives from 8.7% to about 6.5% (target 4-6%): this row passes only inside "
+        "the simulation-error allowance. Lowering the degrees of freedom as well reached 6% only "
+        "by pushing the independent-week rows out of band. Windows under 12 weeks get no "
+        "correction (about 18% at 4 + 4 weeks if the whole weekly gap is AR(1) 0.5).",
+    }
     for cid, pre, post, truth, kwargs, scenario in cases:
         fits = run(cid, pre, post, truth, **kwargs)
+        note = notes.get(cid, "")
         out.append(
             rate_result(
                 ctx, id=f"{cid}-fpr", module=MODULE_DID, method=method, metric="fpr",
                 scenario=scenario, outcomes=[f.p_value < 0.05 for f in fits], band=FPR_BAND,
+                note=note,
             )
         )  # fmt: skip
         out.append(
             rate_result(
                 ctx, id=f"{cid}-cov", module=MODULE_DID, method=method, metric="coverage",
                 scenario=scenario, outcomes=[covers(truth, f.ci_low, f.ci_high) for f in fits],
-                band=NULL_COVERAGE_BAND,
+                band=NULL_COVERAGE_BAND, note=note,
             )
         )  # fmt: skip
 
