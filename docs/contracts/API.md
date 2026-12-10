@@ -773,18 +773,58 @@ second connection with different config fails), **the hardened read-only connect
 read_only=True)` is the primary security control**, and `services/sql_guard.py` is the **second defense-in-depth
 layer**. Resource caps are mandatory on both NovaCart and upload connections.
 
-**Accepted residual risk (user decision, 2026-12-09, CCR #20):** a short query can build multi-GB scalar values
-(nested `replace()`, `||` chains across CTE columns) that `memory_limit` does not fully track and `interrupt()` cannot
-stop, so a hostile query can exhaust the API process's memory. No data is exposed. Accepted for the local single-user
-app; an OS-level sandbox (worker process with a hard memory cap, killed on timeout) is required before any shared or
-hosted deployment and is scheduled for W7 hardening.
+**Execution model (W7a `L-SQL-SANDBOX`, closes CCR #20):** every workbench query (`/api/sql/query` and each
+`/api/sql/export`) runs in a **separate worker process** (`services/sql_worker.py`), never in the API process.
+*History: through W6 the queries ran in-process and a short query (nested `replace()`, `||` chains across CTE columns)
+could build multi-GB values that `memory_limit` does not track and `interrupt()` cannot stop; that residual risk was
+accepted for the local single-user app on 2026-12-09 and is now closed.*
+
+- **Pool:** `STATLENS_SQL_WORKERS` workers at most (default 4 concurrent queries), `STATLENS_SQL_WORKERS_WARM` kept
+  ready (default 1; started by the FastAPI lifespan in the background). A request waits 0.5 s for a free worker, else
+  `408 sql_timeout` ("Too many SQL Workbench queries are running"). A request that has to start its own worker waits at
+  most 10 s for it, else `408 sql_timeout` ("busy starting a worker"). The lifespan shutdown (and `atexit`) kills every
+  worker and refuses to start new ones until the next startup; a worker also exits by itself when its stdin closes, so a
+  crashed API process leaves no orphans. A worker that dies on its own is logged with its exit code and stderr tail.
+- **Worker:** a fresh interpreter (`python -I sql_worker.py`, not a fork) that imports only the standard library and
+  DuckDB (no FastAPI, pandas or `app` code), opens the dataset **read-only with `READ_ONLY_CONFIG`** per request (the
+  parent passes the path of the validated dataset's own `.duckdb` file, so an upload only ever sees its own table), and
+  answers over stdin/stdout with length-prefixed **JSON** frames (no pickle in either direction). It inherits no handle
+  but its three standard streams and a scrubbed environment. `sql_guard.py` and the catalog check still run first, in the
+  API process, before any worker is touched.
+- **OS memory cap per worker** (default **1.5 GB**, `STATLENS_SQL_WORKER_MEMORY_MB`; above DuckDB's own 1 GB
+  `memory_limit`): Windows — a Job Object per worker with `JOB_OBJECT_LIMIT_PROCESS_MEMORY`, `ACTIVE_PROCESS = 1` (no
+  child processes), `KILL_ON_JOB_CLOSE` and `DIE_ON_UNHANDLED_EXCEPTION`; Linux — `RLIMIT_DATA` set by the worker on
+  itself before it reports ready (`RLIMIT_AS` cannot be used: DuckDB reserves address space far beyond what it uses, and
+  even a 4 GB `RLIMIT_AS` made `SELECT 1` fail). Other POSIX systems (macOS) cannot enforce a heap limit: the pool logs a
+  warning and the timeout kill is the only hard stop there.
+- **Timeout = kill:** the **parent** enforces the 10 s budget (worker time only; export time between batches is not
+  charged). On expiry it kills the worker, starts a replacement in the background and returns `408 sql_timeout` with the
+  same message as before.
+- **Resource errors:** a worker that dies (the OS cap, a crash, an external kill), hits a Python `MemoryError`, or whose
+  DuckDB reports `OutOfMemoryException` (its own 1 GB limit) answers **`422 sql_resource_limit`**: "The query needed more
+  memory than the SQL Workbench allows. Aggregate, filter or add a LIMIT before sorting, joining or building large
+  values." (this also replaces the old `400 sql_syntax_error` for a DuckDB out-of-memory). The API process and the
+  dashboards are never at risk. The worker is replaced after any memory error, and a worker left holding more than half
+  its cap after a successful query is retired too (allocators keep freed memory mapped, which would starve later
+  queries).
+- **CSV export** streams from the worker one batch at a time (the worker sends a batch when asked, never ahead of the
+  client) with the same 1,000,000-row cap and `X-StatLens-Row-Count` / `X-StatLens-Truncated` headers; closing the
+  stream, the client leaving, **60 s without the client taking the next batch**, or the 600 s wall-clock cap gives the
+  worker back, killing it if a fetch is still running.
+- **Residual risks (documented, not closed):** the worker runs as the same OS user and the file system is not isolated
+  (DuckDB's `enable_external_access = False` and the guard are what stop file reads); the OS does not block the worker's
+  network access (it makes none, and DuckDB's external access is off); only Windows forbids the worker to start child
+  processes (POSIX kills the whole process group, but a fork is not prevented); on non-Linux POSIX the cap is not
+  enforced; a cold worker start (about 0.3–1 s) is paid after a kill, timeout, crash or memory error unless the pool is
+  warm; at peak the pool can hold `size + warm` workers (5 × 1.5 GB at the defaults).
 
 1. **Primary control — hardened read-only connection (`app.db.database.READ_ONLY_CONFIG`):**
    Every read-only connection (NovaCart and uploads) opens with `read_only=True` and:
    - `enable_external_access = False` (blocks all filesystem, HTTP, and extension file access)
    - `autoload_known_extensions = False` and `autoinstall_known_extensions = False` (blocks `httpfs`, `autocomplete` /
      `sql_auto_complete`, `spatial` / `st_read`, `aws`, `sqlite`, `postgres`, etc.)
-   - `memory_limit = "1GB"`, `threads = 2`, `max_temp_directory_size = "128MB"` (mandatory resource caps)
+   - `memory_limit = "1GB"`, `threads = 2`, `max_temp_directory_size = "128MB"` (mandatory resource caps; the worker's
+     OS memory cap sits above them)
    - `lock_configuration = True` (prevents `SET`/`RESET` from ever mutating connection settings)
    Error messages never echo server filesystem paths.
 2. **Second layer — single statement only (`services/sql_guard.py`):** validated with DuckDB's own `extract_statements`
@@ -821,11 +861,12 @@ hosted deployment and is scheduled for W7 hardening.
    - `/api/sql/query`: server fetches at most `limit + 1` rows (default `limit = 1,000`, max `10,000`); if `limit + 1` rows
      exist, returns `limit` rows with `truncated: true`. `limit < 1` or `limit > 10_000` ⇒ `422 bad_filter`.
    - `/api/sql/export`: streams at most `1,000,000` rows as UTF-8 CSV.
-   - **Timeout:** `10` seconds per query (watchdog calls `conn.interrupt()`), returning `408 sql_timeout`.
+   - **Timeout:** `10` seconds per query (the parent kills the worker and replaces it), returning `408 sql_timeout`.
 6. **Error shape (extends `ErrorResponse`):**
    - Uses `{ error: { code, message, line?, column? } }`.
    - New `ErrorCode` values: `"sql_forbidden"` (HTTP 400), `"sql_syntax_error"` (HTTP 400, with optional 1-based `line`
-     and `column` parsed from DuckDB's error when available), `"sql_timeout"` (HTTP 408).
+     and `column` parsed from DuckDB's error when available), `"sql_timeout"` (HTTP 408), `"sql_resource_limit"`
+     (HTTP 422, W7a: the query needed more memory than a worker may use; see the execution model above).
    - `line` and `column` are optional on `ErrorDetail` and omitted when null so existing error payloads do not change.
 
 #### 4c. Frontend modal contract (`L-SQL-UI`)

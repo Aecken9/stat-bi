@@ -4,6 +4,8 @@ The routes live in `app.routers`; they answer from NovaCart (`services.bi_querie
 uploaded CSVs (`services.upload_queries`) through the statistical engines.
 """
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -31,11 +33,23 @@ from app.routers.registry import UploadRejected
 from app.schemas import ErrorCode, ErrorDetail, ErrorResponse
 from app.services import InsufficientDataError
 from app.services.sql_guard import SqlGuardError
-from app.services.sql_workbench import SqlTimeoutError
+from app.services.sql_workbench import SqlResourceError, SqlTimeoutError, shutdown_pool, warm_pool
 
 __all__ = ["MOCKS_DIR", "app"]
 
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    """Start one warm SQL Workbench worker; kill every worker on shutdown (no orphans)."""
+    warm_pool()
+    try:
+        yield
+    finally:
+        shutdown_pool()
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="StatLens BI API",
     version="0.1.0",
     # One `Filters` type in the generated TypeScript, not `Filters-Input` / `Filters-Output`.
@@ -118,6 +132,11 @@ async def sql_guard_error(request: Request, exc: SqlGuardError) -> JSONResponse:
 @app.exception_handler(SqlTimeoutError)
 async def sql_timeout(request: Request, exc: SqlTimeoutError) -> JSONResponse:
     return _error(408, "sql_timeout", str(exc))
+
+
+@app.exception_handler(SqlResourceError)
+async def sql_resource_limit(request: Request, exc: SqlResourceError) -> JSONResponse:
+    return _error(422, "sql_resource_limit", str(exc))
 
 
 @app.exception_handler(ValueError)

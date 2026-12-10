@@ -7,10 +7,8 @@ import csv
 import io
 import json
 import re
-import threading
 from pathlib import Path
 
-import duckdb
 import pytest
 
 from app import schemas as s
@@ -275,8 +273,7 @@ def test_timeout_is_408_for_query_and_export(api_client, monkeypatch):
     for response in (query(api_client, slow), export(api_client, slow)):
         assert response.status_code == 408, response.text
         assert error_of(response).code == "sql_timeout"
-    # No watchdog survives the request, and the connection is usable again.
-    assert not [t for t in threading.enumerate() if isinstance(t, threading.Timer)]
+    # The timed-out workers were killed and replaced: the pool is whole and usable again.
     monkeypatch.setattr(wb, "QUERY_TIMEOUT_S", 10.0)
     assert query(api_client, "SELECT 1").status_code == 200
 
@@ -347,12 +344,14 @@ def test_upload_dataset_queries_and_exports_its_table(api_client, leads):
     assert response.headers["content-disposition"].startswith(f'attachment; filename="{leads}_')
 
 
-def test_export_closes_its_connection_when_abandoned(novacart_path: Path, monkeypatch):
+def test_export_gives_its_worker_back_when_abandoned(novacart_path: Path, monkeypatch):
     monkeypatch.setattr(wb, "EXPORT_BATCH_ROWS", 100)
-    conn = duckdb.connect(str(novacart_path), read_only=True)
-    stream = iter(wb.CsvExport(conn, "SELECT * FROM fact_sessions", []))
+    pool = wb.get_pool()
+    free = pool._slots._value
+    stream = iter(wb.CsvExport(str(novacart_path), "SELECT * FROM fact_sessions", []))
     next(stream)
     next(stream)
+    assert pool._slots._value == free - 1
     stream.close()  # what garbage collection does when a client disconnects
-    with pytest.raises(duckdb.ConnectionException):
-        conn.execute("SELECT 1")
+    assert pool._slots._value == free
+    assert wb.run_query(str(novacart_path), "SELECT 1", [], 10).rows == [[1]]

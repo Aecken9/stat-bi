@@ -7,8 +7,9 @@ Security, in order of strength (pin 4b):
 2. `sql_guard.precheck` refuses forbidden or malformed SQL before any database is opened, and
    `sql_guard.check_catalog` then checks the tables it reads against the active dataset's own
    tables and views, so an upload only ever sees its own table.
-3. `services.sql_workbench` bounds each request's DuckDB time (10 s, `conn.interrupt()`), the
-   rows returned (`limit`, 1,000,000 for exports) and the size of a displayed result.
+3. `services.sql_workbench` runs each query in a separate worker process under an OS memory cap
+   (`services.sql_worker`), bounds each request's time (10 s, then the worker is killed), the rows
+   returned (`limit`, 1,000,000 for exports) and the size of a displayed result.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from fastapi import APIRouter
 from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 
-from app.db.database import NOVACART_DATASET, get_conn
+from app.db.database import NOVACART_DATASET, dataset_path, get_conn
 from app.routers import registry
 from app.routers.common import DatasetNotFoundError, check_input
 from app.routers.datasets import NOVACART_NAME
@@ -141,7 +142,10 @@ def sql_query(body: SqlQueryRequest) -> Any:
     params = _check_params(checked.sql, body.params)
     with _open(body.dataset) as (conn, _):
         validated = _validated(conn, checked)
-        result = wb.run_query(conn, validated, params, body.limit, original_sql=body.sql)
+    # The worker opens the dataset itself (read-only); this connection only read the catalog.
+    result = wb.run_query(
+        str(dataset_path(body.dataset)), validated, params, body.limit, original_sql=body.sql
+    )
     return {
         "dataset": body.dataset,
         "columns": [{"name": c.name, "dtype": c.dtype, "role": c.role} for c in result.columns],
@@ -171,14 +175,10 @@ def _export_filename(dataset: str) -> str:
 def sql_export(body: SqlExportRequest) -> Response:
     checked = precheck(body.sql)
     params = _check_params(checked.sql, body.params)
-    conn, _ = _connect(body.dataset)
-    try:
+    with _open(body.dataset) as (conn, _):
         validated = _validated(conn, checked)
-    except BaseException:
-        conn.close()
-        raise
-    # The export owns the connection from here and closes it when the stream ends.
-    export = wb.CsvExport(conn, validated, params, original_sql=body.sql)
+    # The export owns a worker from here and gives it back when the stream ends.
+    export = wb.CsvExport(str(dataset_path(body.dataset)), validated, params, original_sql=body.sql)
     headers = {"Content-Disposition": f'attachment; filename="{_export_filename(body.dataset)}"'}
     media_type = "text/csv; charset=utf-8"
     if export.done:  # small result: already in memory, so the row count can be sent up front
@@ -186,7 +186,7 @@ def sql_export(body: SqlExportRequest) -> Response:
         headers["X-StatLens-Row-Count"] = str(export.row_count)
         headers["X-StatLens-Truncated"] = "true" if export.truncated else "false"
         return Response(content=content, media_type=media_type, headers=headers)
-    # The background task frees the connection and slot even when the client leaves before the
+    # The background task frees the worker even when the client leaves before the
     # first chunk (then the generator never starts, so its own cleanup never runs).
     return StreamingResponse(
         iter(export),
