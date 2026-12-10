@@ -243,11 +243,19 @@ def checks(result) -> dict[str, bool]:
 def test_rejected_trend_is_not_called_normal_variation():
     rng = np.random.default_rng(0)
     values = 100 + 0.3 * np.arange(365) + rng.normal(0, 10, 365)
-    values[250:] += 60
     result = cusum_changepoints(daily(values))
     assert result.changepoints == [] and result.p_value <= 0.01
     assert headline(result) == "The level moves, but not as one clean step"
     assert checks(result)["Weak autocorrelation"] is False
+
+
+def test_step_riding_on_a_trend_is_dated_and_sized_net_of_the_slope():
+    rng = np.random.default_rng(0)
+    values = 100 + 0.3 * np.arange(365) + rng.normal(0, 10, 365)
+    values[250:] += 60
+    (shift,) = cusum_changepoints(daily(values)).changepoints
+    assert shift.date == daily(values).index[250].date()
+    assert shift.magnitude == pytest.approx(60.35, abs=0.01)  # the two means differ by 115
 
 
 def test_shift_inside_the_edge_margin_is_not_misdated():
@@ -591,7 +599,7 @@ def _stl_shift_dates(series: pd.Series) -> list[date]:
 def test_trend_false_alarms_stay_under_six_percent_and_steps_are_still_found():
     rng = np.random.default_rng(timeseries.SEED)
     alarms = sum(bool(_stl_shift_dates(_drift_series(rng, trend_sd=2.0))) for _ in range(300))
-    assert alarms == 8
+    assert alarms == 9
     assert alarms / 300 <= 0.06  # without the margin: about 15%
     truth = date(2026, 4, 11)
     found = sum(
@@ -600,3 +608,33 @@ def test_trend_false_alarms_stay_under_six_percent_and_steps_are_still_found():
     )
     assert found == 97
     assert found >= 90
+
+
+# --- L-STATS-FIX3: line plus step is tested against the line (nested) ----------------------------
+
+
+def _found_near_break(rng, **kwargs) -> bool:
+    return any(
+        abs((d - date(2026, 4, 11)).days) <= 7
+        for d in _stl_shift_dates(_drift_series(rng, **kwargs))
+    )
+
+
+@pytest.mark.parametrize(
+    ("step_sd", "trend_sd", "expected", "floor"),
+    [(1.5, 2.0, 89, 70), (3.0, 4.0, 100, 87)],  # step alone against line: 59 and 79
+)
+def test_a_step_riding_on_a_trend_is_detected(step_sd, trend_sd, expected, floor):
+    rng = np.random.default_rng(timeseries.SEED)
+    found = sum(_found_near_break(rng, step_sd=step_sd, trend_sd=trend_sd) for _ in range(100))
+    assert found == expected
+    assert found >= floor
+
+
+def test_a_curved_trend_with_no_break_is_rarely_called_a_step():
+    """A line plus a step also fits a bend better than a line does; the quadratic guard stops it."""
+    rng = np.random.default_rng(timeseries.SEED)
+    x = np.arange(180) / 180
+    alarms = sum(bool(_stl_shift_dates(_drift_series(rng) + 4 * x**2)) for _ in range(200))
+    assert alarms == 11
+    assert alarms / 200 <= 0.08  # without the guard: about 77%

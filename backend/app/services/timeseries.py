@@ -53,7 +53,9 @@ TRIM_ALPHA = 0.2  # a pinned peak this unusual is cut off, so it cannot hide int
 DATING_MARGIN = 3  # fewest periods a re-dated shift leaves between itself and an end or shift
 DATING_REACH = 2  # farthest a shift is re-dated from its CUSUM split, in minimum segments
 DATING_ROUNDS = 10  # most passes of re-dating over the changepoints; they settle well before
-STEP_PENALTY = 1.5  # of log(n), that a level step must beat a straight line by
+STEP_PENALTY = 1.5  # of log(n), that a level step alone must beat a straight line by
+NESTED_PENALTY = 3.5  # of log(n), that adding a step to a straight line must improve the fit by
+QUADRATIC_PENALTY = 2.0  # of log(n), that line plus step must beat a quadratic by
 # Per frequency: STL period, forecast season (1 = none), CUSUM block and minimum segment.
 FREQUENCIES = {"D": (7, 7, 7, 14), "W": (4, 1, 4, 6)}
 
@@ -445,8 +447,60 @@ def _step_beats_line(values: np.ndarray, split: int) -> bool:
     return bool(step * n ** (STEP_PENALTY / n) < line)
 
 
+@dataclass(frozen=True)
+class _TrendStep:
+    """The best fit of one straight line plus one step to a segment."""
+
+    split: int  # first index of the new level
+    size: float  # fitted height of the step, net of the slope
+    beats_line: bool  # the step improves on the line alone (nested) and on a quadratic
+
+
+def _trend_step(values: np.ndarray, margin: int) -> _TrendStep:
+    """Nested test of y = a + b t + d 1[t >= k] against y = a + b t (sup-F over k).
+
+    This finds a step riding on a trend, which a step alone cannot beat the line on. k is chosen
+    to fit, so the improvement n log(SSE_line / SSE_both) must exceed 3.5 log(n) (calibrated by
+    simulation) rather than BIC's log(n), after dividing out the variance inflation
+    (1 + rho) / (1 - rho) of the residuals' positive lag-1 autocorrelation rho. A curved trend is
+    also better fitted by a line plus a step than by a line, so the pair must beat a quadratic
+    too, by 2 log(n).
+    """
+    n = values.size
+    t = np.arange(n, dtype=float)
+    basis, _ = np.linalg.qr(np.column_stack([np.ones(n), t]))
+    off_line = values - basis @ (basis.T @ values)
+    sizes = np.arange(margin, n - margin + 1)
+    steps = (t[:, None] >= sizes).astype(float)
+    steps -= basis @ (basis.T @ steps)
+    spread = np.sum(steps**2, axis=0)
+    cross = steps.T @ off_line
+    best = int(np.argmax(cross**2 / spread))
+    split, size = int(sizes[best]), float(cross[best] / spread[best])
+    resid = off_line - size * steps[:, best]
+    floor = 1e-24 * max(float(values @ values), 1.0)
+    both = max(float(resid @ resid), floor)
+    rho = min(max(float(resid[1:] @ resid[:-1]) / both, 0.0), 0.9)
+    deflate = (1 - rho) / (1 + rho)
+
+    def gain(error: float) -> float:
+        return n * math.log(max(error, floor) / both) * deflate
+
+    quadratic = values - np.polyval(np.polyfit(t, values, 2), t)
+    beats_line = gain(float(off_line @ off_line)) > NESTED_PENALTY * math.log(n) and gain(
+        float(quadratic @ quadratic)
+    ) > QUADRATIC_PENALTY * math.log(n)
+    return _TrendStep(split, size, bool(beats_line))
+
+
 def _redate(
-    values: np.ndarray, splits: list[int], low: int, high: int, margin: int, reach: int
+    values: np.ndarray,
+    splits: list[int],
+    low: int,
+    high: int,
+    margin: int,
+    reach: int,
+    held: frozenset[int] = frozenset(),
 ) -> list[int]:
     """Least-squares dates for accepted changepoints within values[low:high].
 
@@ -455,7 +509,8 @@ def _redate(
     `margin` periods from both neighbours and at most `reach` periods from its detected split.
     With S_k the CUSUM of that segment of n values, the error is SST - S_k^2 n / (k (n - k)) and
     the step is -S_k n / (k (n - k)); only splits that step in the direction of the detected
-    shift count. Rounds repeat until nothing moves.
+    shift count. Rounds repeat until nothing moves. Splits in `held` were dated with the trend in
+    the model and stay where they are: two means would pull them back towards the middle.
     """
     dates = list(splits)
     bounds = [low, *dates, high]
@@ -466,6 +521,8 @@ def _redate(
     for _ in range(DATING_ROUNDS):
         previous = list(dates)
         for i, at in enumerate(dates):
+            if splits[i] in held:
+                continue
             start = dates[i - 1] if i else low
             stop = dates[i + 1] if i + 1 < len(dates) else high
             segment = values[start:stop]
@@ -476,8 +533,8 @@ def _redate(
             gain[np.sign(-path) != directions[i]] = -np.inf
             if gain.size and np.isfinite(gain.max()):
                 best = start + int(sizes[np.argmax(gain)])
-                held = np.flatnonzero(start + sizes == at)
-                if not held.size or gain.max() > gain[held[0]] * (1 + 1e-12):
+                current = np.flatnonzero(start + sizes == at)
+                if not current.size or gain.max() > gain[current[0]] * (1 + 1e-12):
                     dates[i] = best
         if dates == previous:
             break
@@ -543,6 +600,7 @@ def cusum_changepoints(
     low, high = 0, values.size  # the stretch left after cutting off edge breaks
     edge_break: int | None = None
     found: dict[int, float] = {}
+    on_trend: dict[int, float] = {}  # splits dated by line plus step: split -> fitted step
     queue = [(0, values.size)]
     while queue and not flat:
         start, stop = queue.pop(0)
@@ -558,13 +616,19 @@ def cusum_changepoints(
                 continue
         split, free, pinned, p = _test_split(segment, min_segment, block_length, n_perm, rng)
         shift = segment[split:].mean() - segment[:split].mean()
+        alone = _step_beats_line(segment, split)
+        riding = False  # a step on a trend: date and size come from the line-plus-step fit
+        if not alone and p <= alpha:
+            fit = _trend_step(segment, min_segment)
+            if fit.beats_line:
+                riding, split, shift = True, fit.split, fit.size
         if pinned and p <= max(alpha, EDGE_ALPHA):
             reason = "edge"
         elif p > alpha:
             reason = "evidence"
         elif abs(shift) < min_shift_sd * noise_sd:
             reason = "small"
-        elif not _step_beats_line(segment, split):
+        elif not (alone or riding):
             reason = "trend"
         else:
             reason = "accepted"
@@ -572,6 +636,8 @@ def cusum_changepoints(
             overall_p, rejected_because = p, reason
         if reason == "accepted" and len(found) < max_changepoints:
             found[start + split] = p
+            if riding:
+                on_trend[start + split] = float(shift)
             queue += [(start, start + split), (start + split, stop)]
         elif pinned and p <= TRIM_ALPHA:
             # Cut a suspected break at either end of the whole series off, and search the rest.
@@ -589,7 +655,7 @@ def cusum_changepoints(
 
     accepted = sorted(found)
     margin, reach = min(DATING_MARGIN, min_segment), DATING_REACH * min_segment
-    dates = _redate(values, accepted, low, high, margin, reach)
+    dates = _redate(values, accepted, low, high, margin, reach, frozenset(on_trend))
     p_values = {new: found[old] for old, new in zip(accepted, dates, strict=True)}
     edges = [low, *dates, high]
     changepoints = []
@@ -597,12 +663,11 @@ def cusum_changepoints(
     for i, at in enumerate(edges[1:-1], start=1):
         before = values[edges[i - 1] : at].mean()
         after = values[at : edges[i + 1]].mean()
+        magnitude = on_trend.get(at, float(after - before))
         changepoints.append(
-            Changepoint(
-                date=data.index[at].date(), magnitude=float(after - before), p_value=p_values[at]
-            )
+            Changepoint(date=data.index[at].date(), magnitude=magnitude, p_value=p_values[at])
         )
-        shifts_pct.append(None if before == 0 else float(100 * (after - before) / abs(before)))
+        shifts_pct.append(None if before == 0 else float(100 * magnitude / abs(before)))
 
     leftover = values.copy()
     for first, last in zip(edges[:-1], edges[1:], strict=True):
@@ -698,10 +763,10 @@ def cusum_changepoints(
     elif rejected_because == "trend":
         headline = "The level moves, but not as one clean step"
         takeaway = (
-            "A straight-line trend explains the series at least as well as a single step "
+            "A trend explains the series well enough without a single step "
             f"({p_text} for a change in level), so no changepoint is reported."
         )
-        action = "Examine the trend; a step riding on it would not be isolated by this test."
+        action = "Examine the trend; a small step riding on it could not be isolated."
     elif rejected_because == "small":
         headline = "Only a very small level change was found"
         takeaway = (
@@ -758,8 +823,8 @@ def cusum_changepoints(
         assumption(
             "Changes are abrupt, lasting level shifts",
             True,
-            "Assumed. Steps on a strong trend, reverting shifts and evenly spaced steps can "
-            "be missed; a very fast smooth transition can read as a step.",
+            "Assumed. Steps against a trend, reverting shifts and evenly spaced steps can "
+            "be missed; a very fast smooth transition or a sharp bend can read as a step.",
         )
     )
 
