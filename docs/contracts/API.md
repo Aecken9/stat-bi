@@ -710,7 +710,10 @@ First flagship NovaCart case: the **2026-08-12** mobile checkout latency step (`
   - **Weekly gap series:** for each bin `w`, compute `gap_w = y_bar(treated, w) - y_bar(control, w)` (difference in arm
     means or conversion rates in bin `w`).
   - **Static ATT:** `att = mean(gap_w for w >= 0) - mean(gap_w for w < 0)` with Welch / cluster-robust SE across the
-    relative-week bins (`se = sqrt(s_pre^2 / n_pre + s_post^2 / n_post)`), `t(G - 1)` CI and p-value. (This equals the
+    relative-week bins (`se = sqrt(s_pre^2 / n_pre + s_post^2 / n_post)`), `t(G - 1)` CI and p-value when `G >= 12`. When
+    `G < 12` the CI, p-value and TOST use Welch–Satterthwaite df instead of `t(G - 1)`, which holds size at 3.5–5.2% for
+    G = 5–11 in simulation; a wild cluster bootstrap was tried and over-rejected like `t(G - 1)` (6–8%), so it is not used
+    (CCR #22 revised, orchestrator 2026-12-09). `df` reports the df actually used. (This equals the
     static TWFE DiD estimate on equal-weight weekly cells and is invariant to within-week shared shocks.)
   - **Event-study leads & lags:** do **not** run saturated arm×week dummies with week-clustered SEs (which yields
     degenerate SE = 0 and singular Wald tests). Instead, each lead/lag is `estimate_w = gap_w - gap_{-1}` (with
@@ -723,8 +726,8 @@ First flagship NovaCart case: the **2026-08-12** mobile checkout latency step (`
     failed pre-trend check fails the `"Parallel pre-trends"` assumption and adds a prominent caution to `takeaway`.
   - **Key assumptions (always reported in `interpretation.details.assumptions`):**
     1. *Parallel pre-trends* (from `pre_trend.passed`).
-    2. *Enough clusters* (`n_clusters >= 12`; when `G < 12`, uses `t(G - 1)` and fails this assumption with a caveat —
-       wild cluster bootstrap is deferred to W7).
+    2. *Enough clusters* (`n_clusters >= 12`; when `G < 12`, uses Welch–Satterthwaite df (above) and fails this
+       assumption with a caveat; CCR #22, 2026-12-09).
     3. *No serial correlation across relative weeks* (weekly gap inference handles arbitrary within-week correlation and
        shared shocks, but assumes week-to-week gap residuals are approximately uncorrelated). One-sided (orchestrator,
        2026-12-09): `passed = false` only when the lag-1 residual autocorrelation `r_1 > 0.4` (positive correlation makes
