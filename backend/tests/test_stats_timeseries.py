@@ -666,3 +666,19 @@ def test_trend_step_matches_a_brute_force_least_squares_search(n, margin):
     fit = timeseries._trend_step(values, margin)
     assert fit.split == split
     assert fit.size == pytest.approx(fits[split][1])
+
+
+def test_the_studio_takeaway_does_not_call_a_step_on_a_trend_a_raw_mean_shift():
+    rng = np.random.default_rng(0)
+    values = 100 + 0.3 * np.arange(365) + rng.normal(0, 10, 365)
+    values[250:] += 60
+    analysis = analyze_timeseries(daily(values), "D", 14)
+    takeaway = analysis.interpretation.executive.takeaway
+    assert analysis.changepoints[0].magnitude == pytest.approx(60.0, abs=0.5)
+    assert "raw deseasonalized mean shift" not in takeaway
+    assert "not for the step alone" in takeaway
+
+    flat = 100 + rng.normal(0, 10, 365)
+    flat[250:] += 60
+    takeaway = analyze_timeseries(daily(flat), "D", 14).interpretation.executive.takeaway
+    assert "raw deseasonalized mean shift" in takeaway

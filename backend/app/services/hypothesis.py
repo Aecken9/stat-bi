@@ -1968,7 +1968,8 @@ def run_hypothesis_test(
                     False,
                     f"Very unequal groups ({sizes}) with skewed values: the t interval for the "
                     "mean can then be too narrow, and a true no-change comparison flagged more "
-                    "often than the stated level (up to about 12% instead of 5% in simulation).",
+                    "often than the stated level (about 9-12% instead of 5% for 40 vs 400 and 50 "
+                    "vs 1,000 in simulation; a smaller or more skewed group can be worse).",
                 )
             )
             caution = (

@@ -181,7 +181,8 @@ class CusumResult:
     accepted; `cusum` is the cumulative sum of deviations from the mean. `cusum_p` carries the
     moving-block bootstrap p-value, resample count, floor indicator and block length; `few_blocks`
     flags short, persistent series where fewer than `MIN_BLOCKS` blocks fit and the bootstrap p is
-    optimistic.
+    optimistic. `on_trend` holds the dates of shifts that sit on a trend: their `magnitude` is the
+    step net of the slope, not a difference of means, and the p-value covers the drift too.
     """
 
     changepoints: list[Changepoint]
@@ -192,6 +193,7 @@ class CusumResult:
     interpretation: Interpretation
     cusum_p: CusumP | None = None
     few_blocks: bool = False
+    on_trend: frozenset[dt.date] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -868,7 +870,7 @@ def cusum_changepoints(
                 " A step on a trend (one a step alone cannot beat a straight line on) is instead "
                 "dated and sized by a line-plus-step fit, which must beat a line and a quadratic; "
                 "its p-value is the test for any change in level."
-                if net
+                if net and changepoints
                 else ""
             )
             + ("" if level is not None else " Shift sizes refer to the series supplied.")
@@ -883,6 +885,7 @@ def cusum_changepoints(
         interpretation,
         cusum_p,
         few_blocks,
+        on_trend=frozenset(data.index[at].date() for at in net) & {c.date for c in changepoints},
     )
 
 
@@ -1307,6 +1310,7 @@ def analyze_timeseries(
     changepoints: list[Changepoint] = []
     cusum_p: CusumP | None = None
     few_blocks = False
+    on_trend_dates: frozenset[dt.date] = frozenset()
     if len(stl_initial.points) >= 2 * min_segment:
         shifts = cusum_changepoints(
             stl_initial.resid,
@@ -1320,6 +1324,7 @@ def analyze_timeseries(
         changepoints = shifts.changepoints
         cusum_p = shifts.cusum_p
         few_blocks = shifts.few_blocks
+        on_trend_dates = shifts.on_trend
         executive = shifts.interpretation.executive
         headline, takeaway, action = executive.headline, executive.takeaway, executive.action
         checks += shifts.interpretation.details.assumptions
@@ -1373,18 +1378,26 @@ def analyze_timeseries(
             "does not smear backward."
         )
         # Keep executive prose consistent with the trend- and weekday-adjusted intervention size
-        # while still disclosing the raw deseasonalized mean shift used by CUSUM.
+        # while still disclosing the raw deseasonalized mean shift used by CUSUM. A step on a
+        # trend has no such raw figure (its CUSUM size is already net of the slope).
         if not few_blocks:
             moved = "rose" if level_shift.size > 0 else "fell"
             p_text = _format_cusum_p(cusum_p, changepoints[0].p_value)
             ci_lo_txt = format_change(level_shift.ci_low, unit)
             ci_hi_txt = format_change(level_shift.ci_high, unit)
-            raw_txt = format_change(abs(changepoints[0].magnitude), unit)
+            if changepoints[0].date in on_trend_dates:
+                basis = (
+                    f"{p_text}, which tests for any change in level, the drift included, "
+                    "not for the step alone"
+                )
+            else:
+                raw_txt = format_change(abs(changepoints[0].magnitude), unit)
+                basis = f"{p_text}; raw deseasonalized mean shift {raw_txt}"
             takeaway = (
                 f"The trend- and weekday-adjusted level {moved} by "
                 f"{format_change(abs(level_shift.size), unit)} "
                 f"(95% CI [{ci_lo_txt}, {ci_hi_txt}]) from {level_shift.date.isoformat()} "
-                f"({p_text}; raw deseasonalized mean shift {raw_txt})."
+                f"({basis})."
             )
 
     # Variance-change test on final STL residuals (Wave 5 pin 9).
