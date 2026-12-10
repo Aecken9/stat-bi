@@ -16,6 +16,7 @@ import {
   WhatChangedBrief,
 } from './components/insights';
 import { KpiStrip } from './components/KpiStrip';
+import { MethodsView } from './components/methods';
 import { ErrorPanel } from './components/PanelMessage';
 import { SqlDrawer } from './components/SqlDrawer';
 import {
@@ -47,14 +48,18 @@ type ChartResponse = components['schemas']['ChartResponse'];
 type BlindspotsResponse = components['schemas']['BlindspotsResponse'];
 type SqlTraceEntry = components['schemas']['SqlTraceEntry'];
 
-const NAV_ITEMS: { id: NavSection; label: string; description: string }[] = [
+// 'methods' is a view of its own, held in local state so it needs no change to the shared nav type.
+type NavId = NavSection | 'methods';
+
+const NAV_ITEMS: { id: NavId; label: string; description: string }[] = [
   { id: 'dashboard', label: 'Dashboard', description: 'Executive BI & Lens' },
   { id: 'explore', label: 'Explore', description: 'BH-FDR scan & root cause' },
   { id: 'statlab', label: 'Stat Lab', description: '5 modeling studios' },
+  { id: 'methods', label: 'Methods', description: 'Validation by simulation' },
   { id: 'data', label: 'Data', description: 'NovaCart & BYO CSV' },
 ];
 
-function NavIcon({ id }: { id: NavSection }) {
+function NavIcon({ id }: { id: NavId }) {
   if (id === 'dashboard') {
     return (
       <svg
@@ -108,6 +113,21 @@ function NavIcon({ id }: { id: NavSection }) {
       </svg>
     );
   }
+  if (id === 'methods') {
+    return (
+      <svg
+        className="h-4 w-4 shrink-0"
+        viewBox="0 0 20 20"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        aria-hidden="true"
+      >
+        <path d="M7.5 3h5M8.5 3v4.5L4.25 15a1.5 1.5 0 0 0 1.3 2.25h8.9a1.5 1.5 0 0 0 1.3-2.25L11.5 7.5V3" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M6.5 12.5h7" strokeLinecap="round" />
+      </svg>
+    );
+  }
   return (
     <svg
       className="h-4 w-4 shrink-0"
@@ -150,6 +170,25 @@ export default function App() {
   const hydrateFromUrl = useDashboardStore((s) => s.hydrateFromUrl);
 
   const mocksEnabled = isUsingMocks();
+  const [methodsOpen, setMethodsOpen] = useState<boolean>(false);
+  // What the main column shows: the Methods page, or the active section.
+  const shownNav: NavSection | null = methodsOpen ? null : activeNav;
+  // Any navigation made elsewhere leaves the Methods page: a section change, browser history, or
+  // a button on the guided tour, whose steps point at the data views.
+  useEffect(() => setMethodsOpen(false), [activeNav]);
+  useEffect(() => {
+    if (!methodsOpen) return;
+    const leave = () => setMethodsOpen(false);
+    const onClick = (event: MouseEvent) => {
+      if ((event.target as Element).closest('[data-testid="guided-tour-bar"]')) leave();
+    };
+    window.addEventListener('popstate', leave);
+    document.addEventListener('click', onClick, true);
+    return () => {
+      window.removeEventListener('popstate', leave);
+      document.removeEventListener('click', onClick, true);
+    };
+  }, [methodsOpen]);
 
   const [healthLabel, setHealthLabel] = useState<string>('Checking connection…');
   const [datasets, setDatasets] = useState<Dataset[]>([]);
@@ -425,7 +464,7 @@ export default function App() {
     dashboardScroll.current = 0;
   }, [filters.dataset]);
   useLayoutEffect(() => {
-    if (activeNav !== 'dashboard') {
+    if (shownNav !== 'dashboard') {
       window.scrollTo(0, 0);
       return;
     }
@@ -436,7 +475,7 @@ export default function App() {
     };
     window.addEventListener('scroll', record, { passive: true });
     return () => window.removeEventListener('scroll', record);
-  }, [activeNav]);
+  }, [shownNav]);
 
   const handleInspectSql = useCallback(
     (title: string, traces: SqlTraceEntry[]) => {
@@ -555,12 +594,19 @@ export default function App() {
 
         <nav aria-label="Views" className="flex-1 space-y-1 p-2 xl:p-3">
           {NAV_ITEMS.map((item) => {
-            const isActive = activeNav === item.id;
+            const isActive = item.id === 'methods' ? methodsOpen : shownNav === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveNav(item.id)}
+                onClick={() => {
+                  if (item.id === 'methods') {
+                    setMethodsOpen(true);
+                    return;
+                  }
+                  setMethodsOpen(false);
+                  setActiveNav(item.id);
+                }}
                 aria-current={isActive ? 'page' : undefined}
                 className={`relative flex w-full flex-col items-center gap-1 rounded-md px-1 py-2 text-center transition-colors xl:flex-row xl:gap-3 xl:px-3 xl:py-2.5 xl:text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                   isActive
@@ -655,21 +701,24 @@ export default function App() {
 
       {/* Main Content Column */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <HeaderBar
-          datasets={datasets}
-          filterOptions={filterOptions}
-          statLabOptions={statLabOptions}
-          dateBounds={dateBounds}
-          isLoadingOptions={!isUploadDataset && loadingFilterOptions}
-          onOpenUpload={() => setUploadModalOpen(true)}
-          onOpenSqlWorkbench={handleOpenSqlWorkbench}
-        />
+        {/* The header's title and filters belong to the data views, not to Methods. */}
+        {!methodsOpen && (
+          <HeaderBar
+            datasets={datasets}
+            filterOptions={filterOptions}
+            statLabOptions={statLabOptions}
+            dateBounds={dateBounds}
+            isLoadingOptions={!isUploadDataset && loadingFilterOptions}
+            onOpenUpload={() => setUploadModalOpen(true)}
+            onOpenSqlWorkbench={handleOpenSqlWorkbench}
+          />
+        )}
 
         {/* Guided Tour Banner Slot (L-TOUR) */}
-        <div data-slot="guided-tour" />
+        <div data-slot="guided-tour" hidden={methodsOpen} />
 
         <main id="main-content" tabIndex={-1} className="flex-1 p-4 outline-none xl:p-6">
-          {activeNav === 'dashboard' && (
+          {shownNav === 'dashboard' && (
             <div className="mx-auto w-full max-w-[1800px] space-y-6">
               {isUploadDataset ? (
                 <DatasetOverview
@@ -724,7 +773,7 @@ export default function App() {
             </div>
           )}
 
-          {activeNav === 'explore' && (
+          {shownNav === 'explore' && (
             <ExploreView
               filters={filters}
               datasetName={datasetLabel(filters.dataset, datasets)}
@@ -734,7 +783,7 @@ export default function App() {
             />
           )}
 
-          {activeNav === 'statlab' && (
+          {shownNav === 'statlab' && (
             <div
               data-slot="statlab-workbench"
               className="mx-auto min-w-0 max-w-[1440px]"
@@ -756,7 +805,9 @@ export default function App() {
             </div>
           )}
 
-          {activeNav === 'data' && (
+          {methodsOpen && <MethodsView />}
+
+          {shownNav === 'data' && (
             <div className="mx-auto max-w-[1440px] space-y-4">
               <div className="rounded-lg border border-border bg-surface p-6 shadow-card">
                 <h2 className="text-sm font-semibold text-ink">

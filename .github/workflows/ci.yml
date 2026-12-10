@@ -34,7 +34,24 @@ jobs:
         with: { python-version: "3.12" }
       - run: uv sync --locked
       - run: uv run ruff check .
-      - run: uv run pytest -q
+      # The fast validation suite runs once, in the `validation` job below.
+      - run: uv run pytest -q --ignore=tests/test_validation_fast.py
+
+  # Simulation validation (L-VALIDATE): the real statistical functions on data with a known truth.
+  # A regression guard (the committed full run is the verdict): fails if a check leaves its widened
+  # band, if a known failure starts passing, or if the committed results no longer match the code.
+  validation:
+    needs: detect
+    if: ${{ needs.detect.outputs.backend == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults: { run: { shell: bash, working-directory: backend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with: { python-version: "3.12" }
+      - run: uv sync --locked
+      - run: uv run pytest -q tests/test_validation_fast.py
 
   frontend:
     needs: detect
