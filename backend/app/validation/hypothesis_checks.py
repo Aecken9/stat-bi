@@ -20,6 +20,7 @@ from app.services.hypothesis import HypothesisAnalysis, run_hypothesis_test
 from app.validation.core import (
     COVERAGE_BAND,
     FPR_BAND,
+    NULL_COVERAGE_BAND,
     CheckFn,
     CheckResult,
     Context,
@@ -84,7 +85,7 @@ def _row(
     base = {"module": MODULE, "method": method, "scenario": scenario}
     role = kwargs.pop("role", "guarantee")
     fpr_band = kwargs.pop("fpr_band", FPR_BAND)
-    cov_band = kwargs.pop("cov_band", COVERAGE_BAND)
+    cov_band = kwargs.pop("cov_band", NULL_COVERAGE_BAND)
     note = kwargs.pop("note", "")
     return [
         rate_result(
@@ -363,6 +364,20 @@ def check_welch_bca(ctx: Context) -> list[CheckResult]:
     return out
 
 
+def check_welch_large(ctx: Context) -> list[CheckResult]:
+    """The same mean difference at the size of a NovaCart quarter: more data helps, not enough."""
+    cid, alpha = "welch-pareto-large", 2.5
+    # The excess is small, so this scenario never runs on fewer than 1,000 replicates.
+    run = simulate(ctx,
+        cid, max(ctx.reps(), 1000),
+        lambda rng: (rng.pareto(alpha, 2000), rng.pareto(alpha, 2000), {}), truth=0.0,
+    )  # fmt: skip
+    return _row(
+        ctx, run, id=cid, method="Welch mean difference, BCa bootstrap",
+        scenario="Pareto tail (index 2.5), no true difference, n = 2,000 per group",
+    )  # fmt: skip
+
+
 def check_median(ctx: Context) -> list[CheckResult]:
     """The median difference (quantile method) on skewed money."""
     method = "Median difference, percentile bootstrap"
@@ -596,6 +611,7 @@ CHECKS: list[CheckFn] = [
     check_two_proportion,
     check_clustered_proportion,
     check_welch_bca,
+    check_welch_large,
     check_median,
     check_mean_ci_heavy_tails,
     check_mann_whitney,

@@ -10,11 +10,13 @@ from app.services import SEED
 from app.validation.core import (
     COVERAGE_BAND,
     FPR_BAND,
+    NULL_COVERAGE_BAND,
     REPS,
     TOLERANCE_Z,
     Context,
     binomial_se,
     covers,
+    make_context,
     mean_result,
     rate_result,
     rep_rng,
@@ -113,6 +115,34 @@ def test_result_row_schema_is_the_documented_one():
     json.dumps(row)  # serializable
 
 
+@pytest.mark.parametrize(
+    ("rejections", "verdict"), [(100, "pass"), (121, "borderline"), (160, "fail")]
+)
+def test_verdict_separates_borderline_from_inside_and_outside(rejections, verdict):
+    flags = np.arange(2000) < rejections  # 5.0%, 6.05% and 8.0% against 4-6%
+    ctx = make_context("full")
+    row = rate_result(ctx, metric="fpr", outcomes=flags, band=FPR_BAND, **ROW)
+    assert row.verdict == verdict and row.as_dict()["verdict"] == verdict
+    assert row.passed is (verdict != "fail")
+
+
+def test_null_coverage_band_mirrors_the_false_positive_band():
+    assert NULL_COVERAGE_BAND == pytest.approx((1 - FPR_BAND[1], 1 - FPR_BAND[0]))
+
+
+def test_committed_verdicts_follow_from_the_committed_numbers():
+    document = json.loads(RESULTS_PATH.read_text(encoding="utf-8"))
+    for c in document["checks"]:
+        lo, hi, estimate = c["target_lo"], c["target_hi"], c["estimate"]
+        passed = within_band(estimate, c["mc_se"], lo, hi, c["tolerance_z"])
+        edge = passed and c["role"] == "guarantee" and not lo <= estimate <= hi
+        assert c["pass"] is passed, c["id"]
+        assert c["verdict"] == ("borderline" if edge else "pass" if passed else "fail"), c["id"]
+    assert document["summary"]["guarantees_borderline"] == sum(
+        c["verdict"] == "borderline" for c in document["checks"]
+    )
+
+
 def test_committed_results_document_has_the_documented_shape():
     document = json.loads(RESULTS_PATH.read_text(encoding="utf-8"))
     assert document["schema_version"] == 1 and document["mode"] == "full"
@@ -139,4 +169,5 @@ def test_build_document_counts_guarantees_and_contrasts():
     ]
     summary = build_document("fast", CTX, rows, 1.0)["summary"]
     assert summary == {"checks": 2, "guarantees": 1, "guarantees_passed": 1,
+                       "guarantees_borderline": 0,
                        "contrasts": 1, "contrasts_passed": 0}  # fmt: skip

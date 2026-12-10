@@ -21,6 +21,7 @@ from app.services.modeling import ModelComparison, naive_vs_adjusted
 from app.validation.core import (
     COVERAGE_BAND,
     FPR_BAND,
+    NULL_COVERAGE_BAND,
     CheckFn,
     CheckResult,
     Context,
@@ -257,7 +258,7 @@ def check_event_impact(ctx: Context) -> list[CheckResult]:
             rate_result(
                 ctx, id=f"{cid}-cov", module=MODULE_DID, method=method, metric="coverage",
                 scenario=scenario, outcomes=[covers(truth, f.ci_low, f.ci_high) for f in fits],
-                band=COVERAGE_BAND,
+                band=NULL_COVERAGE_BAND,
             )
         )  # fmt: skip
 

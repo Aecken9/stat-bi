@@ -24,6 +24,7 @@ from app.services import SEED
 from app.validation.core import (
     COVERAGE_BAND,
     FPR_BAND,
+    NULL_COVERAGE_BAND,
     REPO_ROOT,
     REPS,
     SCHEMA_VERSION,
@@ -119,12 +120,17 @@ def build_document(
         "seed_scheme": "replicate r of check c uses SeedSequence([20261203, crc32(c), r])",
         "tolerance_z": TOLERANCE_Z[mode],
         "replicates": REPS[mode],
-        "bands": {"fpr": list(FPR_BAND), "coverage": list(COVERAGE_BAND)},
+        "bands": {
+            "fpr": list(FPR_BAND),
+            "coverage": list(COVERAGE_BAND),
+            "null_coverage": list(NULL_COVERAGE_BAND),
+        },
         "runtime_seconds": round(seconds, 1),
         "summary": {
             "checks": len(results),
             "guarantees": len(guarantees),
-            "guarantees_passed": sum(r.passed for r in guarantees),
+            "guarantees_passed": sum(r.passed for r in guarantees),  # borderline included
+            "guarantees_borderline": sum(r.verdict == "borderline" for r in guarantees),
             "contrasts": len(results) - len(guarantees),
             "contrasts_passed": sum(r.passed for r in results if r.role == "contrast"),
         },
@@ -137,7 +143,7 @@ def format_table(results: list[CheckResult]) -> str:
         f"{'ok':<5}{'id':<34}{'metric':<10}{'estimate':>9}{'+/-SE':>8}{'  band':>14}{'  reps':>6}",
     ]
     for r in results:
-        mark = "PASS" if r.passed else "FAIL"
+        mark = {"pass": "PASS", "borderline": "EDGE", "fail": "FAIL"}[r.verdict]
         band = f"{r.target_lo:.3f}-{r.target_hi:.3f}"
         lines.append(
             f"{mark:<5}{r.id:<34}{r.metric:<10}{r.estimate:9.3f}{r.mc_se:8.3f}{band:>14}"

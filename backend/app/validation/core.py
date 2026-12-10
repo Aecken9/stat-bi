@@ -28,10 +28,12 @@ from app.services import SEED
 SCHEMA_VERSION = 1
 Metric = Literal["fpr", "coverage", "power", "fdr", "detection"]
 Role = Literal["guarantee", "contrast"]
+Verdict = Literal["pass", "borderline", "fail"]
 Mode = Literal["fast", "full"]
 
 #: Pass margin in Monte Carlo standard errors added to each side of a target band. A fast run has
-#: few replicates (large MC error), so it gets a wider margin; the margin is written to the output.
+#: few replicates (large MC error), so it gets a wider margin and only catches large regressions
+#: (about 10.5% false positives still passes at 250 replicates): the full run is the verdict.
 TOLERANCE_Z: dict[str, float] = {"fast": 3.0, "full": 2.0}
 #: Replicates per check of speed class "cheap" / "medium" / "slow" (a slow replicate: over 50 ms).
 REPS: dict[str, dict[str, int]] = {
@@ -41,6 +43,9 @@ REPS: dict[str, dict[str, int]] = {
 
 FPR_BAND = (0.04, 0.06)  # docs/stats-audit.md section 7: 4-6% at alpha = 0.05
 COVERAGE_BAND = (0.93, 0.97)  # 93-97% for a 95% interval
+#: With no true effect, "the interval misses the truth" is the same event as a false positive, so
+#: coverage there is held to the mirror image of the false-positive band.
+NULL_COVERAGE_BAND = (0.94, 0.96)
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -100,9 +105,18 @@ class CheckResult:
     effect_unit: str | None = None
     detail: dict[str, float] = field(default_factory=dict)
 
+    @property
+    def verdict(self) -> Verdict:
+        """`borderline`: a guarantee that passes only thanks to the simulation-error allowance."""
+        if not self.passed:
+            return "fail"
+        outside = not self.target_lo <= self.estimate <= self.target_hi
+        return "borderline" if outside and self.role == "guarantee" else "pass"
+
     def as_dict(self) -> dict[str, Any]:
         data = {k: v for k, v in self.__dict__.items() if k != "passed"}
         data["pass"] = self.passed
+        data["verdict"] = self.verdict
         for key in ("estimate", "mc_se", "target_lo", "target_hi"):
             data[key] = round(float(data[key]), 6)
         data["detail"] = {k: round(float(v), 6) for k, v in self.detail.items()}
@@ -110,7 +124,7 @@ class CheckResult:
 
 
 def binomial_se(successes: int, n: int) -> float:
-    """sqrt(p(1-p)/n) at the Agresti-Coull shrunk rate (k + 1)/(n + 2): never 0 at p = 0 or 1."""
+    """sqrt(p(1-p)/n) at the Laplace-adjusted rate (k + 1)/(n + 2): never 0 at p = 0 or 1."""
     p = (successes + 1) / (n + 2)
     return math.sqrt(p * (1 - p) / n)
 

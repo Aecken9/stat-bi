@@ -21,6 +21,9 @@ CHECK_IDS = [c["id"] for c in COMMITTED["checks"]]
 #: Guarantees known to miss their band in the committed full run. Edit by hand, on purpose.
 KNOWN_FAILING: dict[str, str] = {
     "welch-lognormal-fpr": "BCa mean difference rejects too often on skewed money data",
+    "welch-lognormal-cov": "BCa interval misses a true zero too often on skewed money data",
+    "welch-pareto-large-fpr": "BCa mean difference still rejects too often at n = 2,000",
+    "welch-pareto-large-cov": "BCa interval still misses a true zero too often at n = 2,000",
     "welch-pareto-fpr": "BCa mean difference rejects too often on a Pareto tail",
     "welch-pareto-cov": "BCa interval undercovers on a Pareto tail (no true difference)",
     "welch-pareto-alt-cov": "BCa interval undercovers on a Pareto tail (true difference)",
