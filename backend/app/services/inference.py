@@ -609,6 +609,13 @@ def cluster_ratio_difference(
     variance, g = _clustered_variance(scores, codes)
     se = math.sqrt(variance)
     diff = b.ratio - a.ratio
+    if not (math.isfinite(se) and math.isfinite(diff)):
+        # Group means at the edge of floating point (or a cluster total that overflows): there
+        # is no usable standard error, so say so instead of printing inf / nan statistics.
+        raise InsufficientDataError(
+            "the cluster-robust standard error of the difference is not finite "
+            "(a group mean is too close to zero, or the values are too large, to divide by)"
+        )
     q = float(stats.t.isf(alpha / 2, g - 1))
     half = q * se
     statistic = _signed_stat(diff, se)
@@ -620,9 +627,16 @@ def cluster_ratio_difference(
         )
         log_se = math.sqrt(_clustered_variance(log_scores, codes)[0])
         log_ratio = math.log(b.ratio / a.ratio)
-        rel = 100 * math.expm1(log_ratio)
-        rel_low = 100 * math.expm1(log_ratio - q * log_se)
-        rel_high = 100 * math.expm1(log_ratio + q * log_se)
+        try:
+            rel = 100 * math.expm1(log_ratio)
+            rel_low = 100 * math.expm1(log_ratio - q * log_se)
+            rel_high = 100 * math.expm1(log_ratio + q * log_se)
+        except OverflowError:
+            # A group mean near zero makes the ratio astronomically large: the percent change
+            # (and its interval) is undefined, while the absolute difference is still valid.
+            rel = rel_low = rel_high = None
+        if not all(v is None or math.isfinite(v) for v in (rel, rel_low, rel_high)):
+            rel = rel_low = rel_high = None
     return RatioDifference(
         a, b, diff, se, diff - half, diff + half, float(statistic), g - 1, p_value, rel, rel_low,
         rel_high, g, alpha,

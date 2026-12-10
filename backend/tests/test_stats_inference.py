@@ -1167,3 +1167,26 @@ def test_penalized_tau_stays_inside_its_interval_at_any_alpha(alpha):
     )
     assert result.tau_ci_low <= result.tau <= result.tau_ci_high
     assert result.omega_ci_low <= result.omega <= result.omega_ci_high
+
+
+# --- L-STATS-FIX2: near-zero group means must not raise ----------------------------------------
+
+
+def test_cluster_ratio_difference_near_zero_mean_leaves_relative_change_undefined():
+    # mean(a) = 1e-300: the log-ratio is ~691 with a huge SE, so expm1 used to raise OverflowError.
+    a = np.array([-1.0, 1.0, 3e-300])
+    b = np.array([1.0, 2.0, 3.0])
+    res = cluster_ratio_difference(a, b, cluster_a=[1, 2, 3], cluster_b=[4, 5, 6])
+    assert res.diff == pytest.approx(2.0)
+    assert math.isfinite(res.se) and math.isfinite(res.p_value)
+    assert (res.relative_pct, res.relative_ci_low_pct, res.relative_ci_high_pct) == (
+        None,
+        None,
+        None,
+    )
+
+
+def test_cluster_ratio_difference_overflowing_values_report_insufficient_data():
+    big = np.array([1e200, -1e200, 1e200, 3e200])
+    with pytest.raises(InsufficientDataError, match="not finite"):
+        cluster_ratio_difference(big, -big, cluster_a=[1, 2, 3, 4], cluster_b=[5, 6, 7, 8])
