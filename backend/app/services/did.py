@@ -13,9 +13,10 @@ Pure functions: frames in, dataclasses or dicts out; no FastAPI. The design is p
   AR(1) factor (`serial_adjustment`), because independent-week SEs rejected a true null 8.7% of
   the time when part of the weekly noise was AR(1) 0.5 (about 6.5-7% widened). It reduces but
   does not remove the problem: if the whole gap series is AR(1) 0.5, 23% becomes 14% at 8 + 8.
-  Also lowering the df with rho, e.g. (G - 1)(1 - rho) / (1 + rho), reached 5.9% in the first
-  case only with independent weeks at 3.15% (below the 4-6% band even with simulation error),
-  so it is not used: the 4-6% target is not met for autocorrelated weeks.
+  The 4-6% target is not met for autocorrelated weeks. Also lowering the df with rho, as
+  (G - 1)(1 - rho) / (1 + rho), gives 6.1% (3.35% with independent weeks). It reaches 5.9% only
+  with `SERIAL_BIAS` raised to 2.0 as well, which takes independent weeks to 3.15%, below the
+  band even with simulation error (they are 3.4% now), so neither change is used.
 - Leads and lags: `gap_w - gap_ref` (ref = the last pre bin, normally -1), SE `s_gap * sqrt(2)`
   with `s_gap` the pooled within-pre / within-post residual SD of the gaps, t(G - 2).
 - Pre-trend: OLS slope of the pre gaps on `rel_period`, t(pre - 2).

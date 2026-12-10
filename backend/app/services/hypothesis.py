@@ -1967,8 +1967,8 @@ def run_hypothesis_test(
                     "Similar group sizes for skewed values",
                     False,
                     f"Very unequal groups ({sizes}) with skewed values: the t interval for the "
-                    "mean is then too narrow, and a true no-change comparison is flagged about "
-                    "twice as often as the stated level (9-12% instead of 5% in simulation).",
+                    "mean can then be too narrow, and a true no-change comparison flagged more "
+                    "often than the stated level (up to about 12% instead of 5% in simulation).",
                 )
             )
             caution = (

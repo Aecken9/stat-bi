@@ -252,8 +252,9 @@ def check_event_impact(ctx: Context) -> list[CheckResult]:
     notes = {
         "did-null-ar1": "Improved, target not met. Widening the standard error for AR(1) weeks "
         "took false positives from 8.7% to about 6.5% (target 4-6%): this row passes only inside "
-        "the simulation-error allowance. Lowering the degrees of freedom as well reached 6% only "
-        "by pushing the independent-week rows out of band. Windows under 12 weeks get no "
+        "the simulation-error allowance. Lowering the degrees of freedom too gives 6.1%; reaching "
+        "6% also needed a larger bias correction, which pushed the independent-week rows out of "
+        "band. Windows under 12 weeks get no "
         "correction (about 18% at 4 + 4 weeks if the whole weekly gap is AR(1) 0.5).",
     }
     for cid, pre, post, truth, kwargs, scenario in cases:

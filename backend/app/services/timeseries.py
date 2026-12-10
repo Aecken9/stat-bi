@@ -471,13 +471,14 @@ def _trend_step(values: np.ndarray, margin: int) -> _TrendStep:
     basis, _ = np.linalg.qr(np.column_stack([np.ones(n), t]))
     off_line = values - basis @ (basis.T @ values)
     sizes = np.arange(margin, n - margin + 1)
-    steps = (t[:, None] >= sizes).astype(float)
-    steps -= basis @ (basis.T @ steps)
-    spread = np.sum(steps**2, axis=0)
-    cross = steps.T @ off_line
+    # Tail sums give every candidate step's projections off the line without building the steps.
+    cross = np.cumsum(off_line[::-1])[::-1][sizes]
+    shared = np.cumsum(basis[::-1], axis=0)[::-1][sizes]
+    spread = (n - sizes) - np.sum(shared**2, axis=1)
     best = int(np.argmax(cross**2 / spread))
     split, size = int(sizes[best]), float(cross[best] / spread[best])
-    resid = off_line - size * steps[:, best]
+    step = (t >= split).astype(float)
+    resid = off_line - size * (step - basis @ (basis.T @ step))
     floor = 1e-24 * max(float(values @ values), 1.0)
     both = max(float(resid @ resid), floor)
     rho = min(max(float(resid[1:] @ resid[:-1]) / both, 0.0), 0.9)
@@ -491,6 +492,13 @@ def _trend_step(values: np.ndarray, margin: int) -> _TrendStep:
         float(quadratic @ quadratic)
     ) > QUADRATIC_PENALTY * math.log(n)
     return _TrendStep(split, size, bool(beats_line))
+
+
+def _steps_on_a_common_slope(values: np.ndarray, splits: list[int]) -> np.ndarray:
+    """Least-squares step heights at `splits`, fitted together with one straight line."""
+    t = np.arange(values.size)
+    design = np.column_stack([np.ones(values.size), t, *(t >= at for at in splits)])
+    return np.linalg.lstsq(design.astype(float), values, rcond=None)[0][2:]
 
 
 def _redate(
@@ -600,7 +608,7 @@ def cusum_changepoints(
     low, high = 0, values.size  # the stretch left after cutting off edge breaks
     edge_break: int | None = None
     found: dict[int, float] = {}
-    on_trend: dict[int, float] = {}  # splits dated by line plus step: split -> fitted step
+    on_trend: set[int] = set()  # splits dated by line plus step, not by two means
     queue = [(0, values.size)]
     while queue and not flat:
         start, stop = queue.pop(0)
@@ -637,7 +645,7 @@ def cusum_changepoints(
         if reason == "accepted" and len(found) < max_changepoints:
             found[start + split] = p
             if riding:
-                on_trend[start + split] = float(shift)
+                on_trend.add(start + split)
             queue += [(start, start + split), (start + split, stop)]
         elif pinned and p <= TRIM_ALPHA:
             # Cut a suspected break at either end of the whole series off, and search the rest.
@@ -658,12 +666,17 @@ def cusum_changepoints(
     dates = _redate(values, accepted, low, high, margin, reach, frozenset(on_trend))
     p_values = {new: found[old] for old, new in zip(accepted, dates, strict=True)}
     edges = [low, *dates, high]
+    # A step on a trend is sized net of the slope, with every other accepted step in the model.
+    net = {}
+    if on_trend:
+        heights = _steps_on_a_common_slope(values[low:high], [at - low for at in dates])
+        net = {at: float(h) for at, h in zip(dates, heights, strict=True) if at in on_trend}
     changepoints = []
     shifts_pct = []
     for i, at in enumerate(edges[1:-1], start=1):
         before = values[edges[i - 1] : at].mean()
         after = values[at : edges[i + 1]].mean()
-        magnitude = on_trend.get(at, float(after - before))
+        magnitude = net.get(at, float(after - before))
         changepoints.append(
             Changepoint(date=data.index[at].date(), magnitude=magnitude, p_value=p_values[at])
         )
@@ -750,6 +763,11 @@ def cusum_changepoints(
             takeaway += (
                 f" A possible further break around {data.index[edge_break].date().isoformat()} is "
                 "too close to the end of the series to date."
+            )
+        if data.index.get_loc(pd.Timestamp(main.date)) in net:
+            takeaway += (
+                " The step sits on a trend: its size is net of the slope, and the p-value is for "
+                "a change in level overall (the drift included), not for the step alone."
             )
         action = _shift_action(metric, main.date.isoformat())
         statistics |= {"shift": main.magnitude, "shift_pct": pct, "shift_p_value": main.p_value}
@@ -846,6 +864,13 @@ def cusum_changepoints(
             "standard deviations. Accepted shifts are then dated by least squares between their "
             f"neighbours, within {DATING_REACH * min_segment} periods of the split that was "
             "tested; p-values refer to that split."
+            + (
+                " A step on a trend (one a step alone cannot beat a straight line on) is instead "
+                "dated and sized by a line-plus-step fit, which must beat a line and a quadratic; "
+                "its p-value is the test for any change in level."
+                if net
+                else ""
+            )
             + ("" if level is not None else " Shift sizes refer to the series supplied.")
         ),
     )
