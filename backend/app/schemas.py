@@ -46,6 +46,7 @@ ErrorCode = Literal[
     "sql_forbidden",
     "sql_syntax_error",
     "sql_timeout",
+    "sql_resource_limit",
 ]
 
 Probability = Annotated[float, Field(ge=0, le=1)]

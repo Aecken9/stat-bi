@@ -1025,7 +1025,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "bad_filter" | "dataset_not_found" | "insufficient_data" | "upload_invalid" | "sql_forbidden" | "sql_syntax_error" | "sql_timeout";
+            code: "bad_filter" | "dataset_not_found" | "insufficient_data" | "upload_invalid" | "sql_forbidden" | "sql_syntax_error" | "sql_timeout" | "sql_resource_limit";
             /** Message */
             message: string;
             /** Line */
