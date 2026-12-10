@@ -378,6 +378,30 @@ def check_welch_large(ctx: Context) -> list[CheckResult]:
     )  # fmt: skip
 
 
+def check_welch_unbalanced(ctx: Context) -> list[CheckResult]:
+    """Very unequal groups of skewed values: the known limit of the t interval for a mean."""
+    method = "Welch t (cluster-robust t when clustered)"
+    note = (
+        "A known limit: with a small group beside a large one, skew no longer cancels and the "
+        "interval is too narrow. The Stat Lab adds a caution to such comparisons."
+    )
+    cases = (
+        ("welch-lognormal-unbal", lambda rng: rng.lognormal(3, 1.0, 40),
+         lambda rng: rng.lognormal(3, 1.0, 400),
+         "Order-value-like lognormal (sigma 1.0), no true difference, n = 40 vs 400"),
+        ("welch-pareto-unbal", lambda rng: rng.pareto(2.5, 50), lambda rng: rng.pareto(2.5, 1000),
+         "Pareto tail (index 2.5), no true difference, n = 50 vs 1,000"),
+    )  # fmt: skip
+    out: list[CheckResult] = []
+    for cid, small, large, scenario in cases:
+        run = simulate(ctx,
+            cid, ctx.reps(),
+            lambda rng, small=small, large=large: (small(rng), large(rng), {}), truth=0.0,
+        )  # fmt: skip
+        out += _row(ctx, run, id=cid, method=method, scenario=scenario, note=note)
+    return out
+
+
 def check_median(ctx: Context) -> list[CheckResult]:
     """The median difference (quantile method) on skewed money."""
     method = "Median difference, percentile bootstrap"
@@ -612,6 +636,7 @@ CHECKS: list[CheckFn] = [
     check_clustered_proportion,
     check_welch_bca,
     check_welch_large,
+    check_welch_unbalanced,
     check_median,
     check_mean_ci_heavy_tails,
     check_mann_whitney,

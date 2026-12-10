@@ -679,7 +679,14 @@ def welch_mean_difference(
     difference, because a bootstrap of a heavy-tailed mean is too narrow in exactly the samples
     whose mean is far from the truth. The studentized bootstrap-t did no better on the Pareto
     tail (8.0% false positives). Welch's t divides by the standard error of the same sample, which
-    is what corrects for the skew, and held 3.7-5.0% / 95-96% in the same scenarios.
+    is what corrects for the skew, and held 3.7-5.0% / 95-96% in the same scenarios, all with
+    similar group sizes.
+
+    With very unequal groups of skewed values it does not: 9.4% false positives on lognormal
+    40 vs 400 and 11.8% on a Pareto tail at 50 vs 1,000, because the small group's skew no longer
+    cancels against the large group's. The Johnson (1978) and Hall (1992) skewness corrections
+    were tried and rejected: they lowered those only to 8-10% and raised balanced groups from
+    4-4.5% to 7-9%.
 
     Satterthwaite df = (u + v)^2 / (u^2 / (n_a - 1) + v^2 / (n_b - 1)), u and v the two variances of
     the means (Welch 1947). Raises InsufficientDataError if both groups are constant.

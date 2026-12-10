@@ -40,6 +40,8 @@ TestName = Literal["welch_t", "mann_whitney_u", "two_proportion_z"]
 
 SKEW_LIMIT = 2.0  # |skewness| above this makes the mean a poor summary: use ranks
 SMALL_N = 30
+UNEQUAL_RATIO = 3.0  # larger / smaller group from which skew makes the mean test's size drift
+COCHRAN = 25.0  # the smaller group needs about this many times skewness squared (Cochran 1977)
 MIN_EXPECTED = 10
 N_BOOT = 5000
 TARGET_POWER = 0.8
@@ -1155,6 +1157,7 @@ def _interpret_w5(
     assumptions: list[Assumption],
     notes: str,
     unit: Unit | None,
+    caution: str | None = None,
 ) -> Interpretation:
     a_name, b_name = (_group_words(name) for name in names)
     ci_level_pct = f"{100 * verdict_model.ci_level:g}%"
@@ -1319,6 +1322,8 @@ def _interpret_w5(
         action += (
             f" At least one group has fewer than {SMALL_N} observations: interpret with caution."
         )
+    if caution:
+        action += f" {caution}"
 
     interp = build_interpretation(
         headline=headline[:1].upper() + headline[1:] if headline.startswith("the ") else headline,
@@ -1778,6 +1783,7 @@ def run_hypothesis_test(
     mde_units: Literal["metric", "rank_biserial"] = "metric"
     effect_key = "cohens_d"
     effect_val: float | None = cohens_d
+    caution: str | None = None
 
     if method_out == "welch_bca":
         test_name = "welch_t"
@@ -1831,7 +1837,8 @@ def run_hypothesis_test(
                 )
             else:
                 # Studentized: on skewed clustered money a cluster-level BCa interval rejected a
-                # true null 7.8-10.6% of the time; this t interval held 4.3-5.1%.
+                # true null 7.8-10.6% of the time; this t interval held 4.3-5.1% with similar
+                # group sizes.
                 diff, ci_low, ci_high, p_value = cr.diff, cr.ci_low, cr.ci_high, cr.p_value
                 if threshold is not None:
                     if cr.se > 0:
@@ -1946,6 +1953,29 @@ def run_hypothesis_test(
                 ),
             )
         )
+        units = (cr.a.n_clusters, cr.b.n_clusters) if clustered_by_out else (na, nb)
+        small_units, large_units = min(units), max(units)
+        if (
+            large_units >= UNEQUAL_RATIO * small_units
+            and max_skew > SKEW_LIMIT
+            and small_units < COCHRAN * max_skew**2
+        ):
+            what = f"{cluster_by} clusters" if clustered_by_out else "observations"
+            sizes = f"{units[0]:,} vs {units[1]:,} {what}"
+            checks.append(
+                assumption(
+                    "Similar group sizes for skewed values",
+                    False,
+                    f"Very unequal groups ({sizes}) with skewed values: the t interval for the "
+                    "mean is then too narrow, and a true no-change comparison is flagged about "
+                    "twice as often as the stated level (9-12% instead of 5% in simulation).",
+                )
+            )
+            caution = (
+                f"Caution: the groups are very unequal ({sizes}) and the values are skewed, "
+                "so this result is less certain than it looks. Check the Median (Quantile) "
+                "method, or gather more data for the smaller group."
+            )
         checks.append(
             assumption(
                 "Unequal spread",
@@ -2247,6 +2277,7 @@ def run_hypothesis_test(
         assumptions=checks,
         notes=notes,
         unit=unit,
+        caution=caution,
     )
     return HypothesisAnalysis(
         result=result_dict,

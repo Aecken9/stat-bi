@@ -19,7 +19,16 @@ from app.validation.run import RESULTS_PATH, run_checks
 COMMITTED = json.loads(RESULTS_PATH.read_text(encoding="utf-8"))
 CHECK_IDS = [c["id"] for c in COMMITTED["checks"]]
 #: Guarantees known to miss their band in the committed full run. Edit by hand, on purpose.
-KNOWN_FAILING: dict[str, str] = {}
+_UNBALANCED = (
+    "Welch t on skewed values with very unequal groups (n = 40 vs 400 lognormal, 50 vs 1,000 "
+    "Pareto): about 9-12% false positives. Skewness corrections did not fix size (L-STATS-FIX3); "
+    "the Stat Lab warns on such comparisons."
+)
+KNOWN_FAILING: dict[str, str] = {
+    f"welch-{tail}-unbal-{metric}": _UNBALANCED
+    for tail in ("lognormal", "pareto")
+    for metric in ("fpr", "cov")
+}
 COPY = RESULTS_PATH.parents[2] / "frontend" / "src" / "methods" / "validation-results.json"
 DESCRIBED_BY = ("module", "method", "scenario", "metric", "role")
 
