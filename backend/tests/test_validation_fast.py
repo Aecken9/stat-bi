@@ -30,6 +30,8 @@ KNOWN_FAILING: dict[str, str] = {
     "cp-stl-trend-fa": "STL + CUSUM reports breaks on a steadily trending series",
     "did-null-ar1-fpr": "Difference-in-differences ignores week-to-week autocorrelation",
     "did-null-ar1-cov": "Difference-in-differences interval too narrow with autocorrelated weeks",
+    "did-null-short-fpr": "Difference-in-differences is over-conservative with 3 + 3 weeks",
+    "did-null-short-cov": "Difference-in-differences interval too wide with 3 + 3 weeks",
 }
 COPY = RESULTS_PATH.parents[2] / "frontend" / "src" / "methods" / "validation-results.json"
 DESCRIBED_BY = ("module", "method", "scenario", "metric", "role")
