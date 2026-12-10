@@ -104,7 +104,7 @@ with the channel fixture.
 |---|---|---|
 | `dashboard-chart-trend` | `{ granularity, points: {period, sessions, orders, conversion_pct, revenue, aov}[] }` | `{ conversion_ci: {period, ci_low, ci_high}[], changepoints: {metric, device, date, magnitude, p_value}[] }` |
 | `dashboard-chart-channel` | `{ periods, rows: {channel, q2, q3}[], overall: {q2, q3} }`; each quarter is `{sessions, orders, conversion_pct, spend}` | `{ simpson_detected, kitagawa: {total_change_pp, rate_effect_pp, mix_effect_pp}, channels: {channel, q2_share_pct, q3_share_pct, q2_ci_pct, q3_ci_pct, rate_effect_pp, mix_effect_pp}[] }` |
-| `dashboard-chart-campaigns` | `{ rows: {campaign_id, campaign_name, channel, start_date, end_date, sessions, orders, conversion_pct, spend, revenue, roi}[] }`; `roi` is a ratio, `(revenue − spend) / spend` | `{ pooled_rate_pct, prior: {alpha, beta}, fdr_q, n_significant, rows: {campaign_id, ci_low, ci_high, shrunk_pct, raw_rank, shrunk_rank, p_value, q_value, significant}[], funnel: {n, lo95_pct, hi95_pct, lo998_pct, hi998_pct} }` |
+| `dashboard-chart-campaigns` | `{ rows: {campaign_id, campaign_name, channel, start_date, end_date, sessions, orders, conversion_pct, spend, revenue, roi}[] }`; `roi` is a ratio, `(revenue − spend) / spend`; idle campaigns (spend but no sessions in the window) are included with `conversion_pct: null` and are left out of the statistics (CCR #23b) | `{ pooled_rate_pct, prior: {alpha, beta}, fdr_q, n_significant, rows: {campaign_id, ci_low, ci_high, shrunk_pct, raw_rank, shrunk_rank, p_value, q_value, significant}[], funnel: {n, lo95_pct, hi95_pct, lo998_pct, hi998_pct} }` |
 | `dashboard-chart-aov` | `{ quarters: {period, orders, revenue, mean_order_value, median_order_value}[], promo: {group, customers, orders, mean_ltv, mean_net_margin}[] }` | `{ distributions: {period, skew, mean_excl_top1pct, values}[], wholesale_values, promo_adjusted: Coef }` |
 | `statlab-hypothesis` | `{ test, reason, groups: {name, n, successes, rate_pct, ci_low, ci_high}[], diff_pp, relative_lift_pct, ci_low, ci_high, z, p_value, alpha, significant, cohens_h, power, mde_pp }`; differences are second group minus first, `ci_low`/`ci_high` of `diff_pp` in points | `charts: { group_rates, bootstrap_diff_pp: {bin_edges, counts} }` |
 | `statlab-regression` | | `charts: { promo_share_pct_by_tier, residuals: {fitted, resid} }` |
@@ -713,7 +713,7 @@ First flagship NovaCart case: the **2026-08-12** mobile checkout latency step (`
     relative-week bins (`se = sqrt(s_pre^2 / n_pre + s_post^2 / n_post)`), `t(G - 1)` CI and p-value when `G >= 12`. When
     `G < 12` the CI, p-value and TOST use Welch–Satterthwaite df instead of `t(G - 1)`, which holds size at 3.5–5.2% for
     G = 5–11 in simulation; a wild cluster bootstrap was tried and over-rejected like `t(G - 1)` (6–8%), so it is not used
-    (CCR #22 revised, orchestrator 2026-12-09). `df` reports the df actually used. (This equals the
+    (CCR #22 revised, orchestrator 2026-12-09). `df` reports the df actually used (a float; CCR #24). (This equals the
     static TWFE DiD estimate on equal-weight weekly cells and is invariant to within-week shared shocks.)
   - **Event-study leads & lags:** do **not** run saturated arm×week dummies with week-clustered SEs (which yields
     degenerate SE = 0 and singular Wald tests). Instead, each lead/lag is `estimate_w = gap_w - gap_{-1}` (with

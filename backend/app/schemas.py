@@ -1350,7 +1350,7 @@ class EventImpactResponse(ApiModel):
     unit: VerdictUnit
     cluster_unit: Literal["week"]
     n_clusters: int = Field(ge=1)
-    df: int | None = Field(default=None, ge=1)
+    df: float | None = Field(default=None, ge=1)  # CCR #24: Welch–Satterthwaite df is fractional for G < 12
     verdict: Verdict
     pre_trend: PreTrendCheck
     group_means: DidGroupMeans
