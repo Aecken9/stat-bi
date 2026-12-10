@@ -432,6 +432,29 @@ def test_a_channel_filter_keeps_the_hierarchy(api_client):
     assert all("adjusted_pct" in row for row in overlay["rows"])
 
 
+def test_campaigns_card_keeps_idle_spend_and_tests_only_campaigns_with_sessions(api_client):
+    """CCR #23: on 2026-08-01 nine campaigns spent without a session. They stay on the
+    leaderboard with their spend; the statistics see only the nine that had trials."""
+    filters = NOVACART | {"date_from": "2026-08-01", "date_to": "2026-08-01"}
+    for lens in ("traditional", "statistical"):
+        body = post(
+            api_client, "/api/dashboard/chart/campaigns", {"filters": filters, "lens": lens}
+        )
+        rows = body["data"]["rows"]
+        idle = [r for r in rows if r["sessions"] == 0]
+        assert (len(rows), len(idle)) == (18, 9)
+        assert sum(r["spend"] for r in idle) == pytest.approx(2540.0)  # their August budgets
+        assert all(r["revenue"] == 0 and r["roi"] == -1.0 for r in idle)
+    overlay = body["lens_overlay"]
+    active = [r["campaign_id"] for r in rows if r["sessions"] > 0]
+    assert [r["campaign_id"] for r in overlay["rows"]] == active
+    successes = sum(r["orders"] for r in rows)
+    trials = sum(r["sessions"] for r in rows)
+    assert overlay["pooled_rate_pct"] == pytest.approx(100 * successes / trials)
+    assert sum(c["campaigns"] for c in overlay["hierarchy"]["channels"]) == 9
+    assert "penalized" in overlay["hierarchy"]["method"]
+
+
 # --- Trend card: a related event, not a cause (D11) -----------------------------------------
 
 
