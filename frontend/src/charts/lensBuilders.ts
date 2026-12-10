@@ -885,7 +885,7 @@ function buildChannelRatesChart(
 /* -------------------------------------------------------------------------- */
 
 export interface MergedCampaign {
-  row: CampaignRow;
+  row: CampaignRow & { conversion_pct: number };
   lens: CampaignLensRow | null;
 }
 
@@ -896,7 +896,9 @@ export function mergeCampaigns(
   const byId = new Map<number, CampaignLensRow>(
     (overlay?.rows ?? []).map((r) => [r.campaign_id, r]),
   );
-  return [...data.rows]
+  // A campaign without sessions has no rate: it stays out of every statistical view.
+  return data.rows
+    .filter((r): r is MergedCampaign['row'] => r.conversion_pct !== null)
     .sort((a, b) => b.conversion_pct - a.conversion_pct)
     .map((row) => ({
       row,

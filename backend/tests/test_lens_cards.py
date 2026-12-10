@@ -445,6 +445,8 @@ def test_campaigns_card_keeps_idle_spend_and_tests_only_campaigns_with_sessions(
         assert (len(rows), len(idle)) == (18, 9)
         assert sum(r["spend"] for r in idle) == pytest.approx(2540.0)  # their August budgets
         assert all(r["revenue"] == 0 and r["roi"] == -1.0 for r in idle)
+        assert all(r["conversion_pct"] is None for r in idle)
+        assert rows[-9:] == idle  # unrated campaigns close the leaderboard
     overlay = body["lens_overlay"]
     active = [r["campaign_id"] for r in rows if r["sessions"] > 0]
     assert [r["campaign_id"] for r in overlay["rows"]] == active

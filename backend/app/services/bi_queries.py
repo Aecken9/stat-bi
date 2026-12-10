@@ -869,8 +869,9 @@ def get_campaigns(
 
     A campaign with no sessions in the window is left out, unless ``include_idle`` is set: then
     one that still spent in the window (see ``_idle_campaign_scope``) comes back with zero
-    sessions, orders and revenue, so its spend is not lost. Statistics that need trials must
-    drop those rows (``sessions > 0``); the default keeps every existing caller unchanged.
+    sessions, orders and revenue and a null conversion rate, so its spend is not lost.
+    Statistics that need trials must drop those rows (``sessions > 0``); the default keeps every
+    existing caller unchanged.
 
     Frame columns (one row per campaign with matching attributed sessions, plus the idle ones
     when ``include_idle`` is set):
@@ -881,7 +882,7 @@ def get_campaigns(
     - ``end_date`` (date)
     - ``sessions`` (int)
     - ``orders`` (int)
-    - ``conversion_pct`` (float): percent (``12.0`` = 12%).
+    - ``conversion_pct`` (float): percent (``12.0`` = 12%); null for an idle campaign.
     - ``spend`` (float): USD (campaign spend across months overlapping the date filter).
     - ``revenue`` (float): USD.
     - ``roi`` (float): ratio ``(revenue - spend) / spend`` (``0.0`` when ``spend == 0``).
@@ -929,12 +930,17 @@ def get_campaigns(
         sessions_sql = "COALESCE(sa.sessions, 0) AS sessions"
         orders_sql = "COALESCE(sa.orders, 0) AS orders"
         revenue_sql = "COALESCE(sa.revenue, 0.0) AS revenue"
+        # No sessions, no rate: NULL, never 0%.
+        conversion_sql = "100.0 * sa.orders / NULLIF(sa.sessions, 0) AS conversion_pct"
     else:
         join_sql = """FROM session_agg AS sa
     INNER JOIN vw_campaign_performance AS cp
         ON cp.campaign_id = sa.campaign_id"""
         idle_spend_params = list(spend_params)
         sessions_sql, orders_sql, revenue_sql = "sa.sessions", "sa.orders", "sa.revenue"
+        conversion_sql = (
+            "COALESCE(100.0 * sa.orders / NULLIF(sa.sessions, 0), 0.0) AS conversion_pct"
+        )
 
     sql = f"""
 WITH session_agg AS (
@@ -956,7 +962,7 @@ campaign_metrics AS (
         cp.end_date,
         {sessions_sql},
         {orders_sql},
-        COALESCE(100.0 * sa.orders / NULLIF(sa.sessions, 0), 0.0) AS conversion_pct,
+        {conversion_sql},
         {spend_expr} AS spend,
         {revenue_sql}
     {join_sql}
@@ -974,7 +980,7 @@ SELECT
     revenue,
     CASE WHEN spend > 0 THEN (revenue - spend) / spend ELSE 0.0 END AS roi
 FROM campaign_metrics
-ORDER BY conversion_pct DESC, campaign_id ASC
+ORDER BY conversion_pct DESC NULLS LAST, campaign_id ASC
 """
     return _run_query(
         conn,

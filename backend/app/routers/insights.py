@@ -1384,12 +1384,11 @@ def _explore_novacart(
                 is_small = ni < min_n
                 raw_pct = 100.0 * ki / ni
                 adj_pct = shrunk_by_name.get(cname, 100.0 * pooled)
-                try:
-                    test = campaign_vs_rest_clustered(
-                        cluster_frame, int(row["campaign_id"]), alpha=alpha, threshold_pp=0.5
-                    )
-                except InsufficientDataError:
-                    continue
+                # Not caught: both sides have sessions (checked above), so a failure means the
+                # two queries disagree, and skipping would silently shrink the BH family.
+                test = campaign_vs_rest_clustered(
+                    cluster_frame, int(row["campaign_id"]), alpha=alpha, threshold_pp=0.5
+                )
                 p_camp = test.p_value
                 tost_p = test.tost_p
                 v_res = inf.verdict(

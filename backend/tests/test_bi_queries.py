@@ -751,7 +751,8 @@ def test_campaign_leaderboard_includes_idle_spend_only_on_request(novacart):
     assert len(idle.frame) == 18
     zero = idle.frame[idle.frame["sessions"] == 0]
     assert len(zero) == 9
-    assert (zero[["orders", "conversion_pct", "revenue"]] == 0).all().all()
+    assert (zero[["orders", "revenue"]] == 0).all().all()
+    assert zero["conversion_pct"].isna().all()  # no sessions: no rate, not 0%
     assert (zero["roi"] == -1.0).all()  # spent, earned nothing
     # The sessions side is untouched.
     seen = idle.frame[idle.frame["sessions"] > 0].set_index("campaign_id")

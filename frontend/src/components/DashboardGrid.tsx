@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { Data, Layout, PlotMouseEvent, PlotSelectionEvent } from 'plotly.js';
+import type { Annotation, Data, Layout, PlotMouseEvent, PlotSelectionEvent } from 'plotly.js';
 import { isUsingMocks, post } from '../api/client';
 import { describeError } from '../api/errors';
 import type { components } from '../api/types';
@@ -195,7 +195,7 @@ function buildTraditionalCampaignsChart(
   totalCount: number;
 } {
   const sorted = [...data.rows].sort(
-    (a, b) => b.conversion_pct - a.conversion_pct,
+    (a, b) => (b.conversion_pct ?? -1) - (a.conversion_pct ?? -1),
   );
   const visible = showAll ? sorted : sorted.slice(0, 10);
 
@@ -220,7 +220,9 @@ function buildTraditionalCampaignsChart(
       y: names,
       x: rates,
       customdata,
-      text: visible.map((r) => `${r.conversion_pct.toFixed(1)}%`),
+      text: visible.map((r) =>
+        r.conversion_pct === null ? '' : `${r.conversion_pct.toFixed(1)}%`,
+      ),
       textposition: 'outside',
       textfont: {
         family: theme.typography.fontSans,
@@ -234,7 +236,29 @@ function buildTraditionalCampaignsChart(
     },
   ];
 
-  const maxRate = rates.length > 0 ? arrayMax(rates, 30) : 30;
+  const maxRate = arrayMax(
+    rates.filter((r): r is number => r !== null),
+    30,
+  );
+
+  // A campaign that spent without a session has no bar: say so, with its spend, not 0%.
+  // Annotations, not a trace, so the chart's data table never lists a zero for it.
+  const idleNotes: Partial<Annotation>[] = visible
+    .filter((r) => r.conversion_pct === null)
+    .map((r) => ({
+      x: 0,
+      y: r.campaign_name,
+      xref: 'x',
+      yref: 'y',
+      xanchor: 'left',
+      showarrow: false,
+      text: `n/a (no sessions) · spend ${fmtOptUsd(r.spend)}`,
+      font: {
+        family: theme.typography.fontSans,
+        size: 10,
+        color: theme.colors.textSecondary,
+      },
+    }));
 
   const layout: Partial<Layout> = {
     xaxis: {
@@ -250,6 +274,7 @@ function buildTraditionalCampaignsChart(
     },
     margin: { l: 132, r: 40, t: 12, b: 38, pad: 4 },
     showlegend: false,
+    annotations: idleNotes,
   };
 
   return { traces, layout, totalCount: sorted.length };

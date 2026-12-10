@@ -283,7 +283,7 @@ def campaigns(
                 "end_date": iso(r.end_date),
                 "sessions": int(r.sessions),
                 "orders": int(r.orders),
-                "conversion_pct": float(r.conversion_pct),
+                "conversion_pct": None if r.sessions == 0 else float(r.conversion_pct),
                 "spend": float(r.spend),
                 "revenue": float(r.revenue),
                 "roi": float(r.roi) if spend_matches else None,
