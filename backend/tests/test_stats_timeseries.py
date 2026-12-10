@@ -567,3 +567,36 @@ def test_metric_tailored_recommendations_avoid_pricing_for_latency():
 
     generic = analyze_timeseries(series, "D", 14)
     assert "pricing" not in generic.interpretation.executive.action.lower()
+
+
+# --- L-STATS-FIX2: a trend with no break must not read as a level shift --------------------------
+
+
+def _drift_series(rng: np.random.Generator, *, trend_sd: float = 0.0, step_sd: float = 0.0):
+    """180 days: weekly pattern + unit noise, optionally a total drift or a step at day 100."""
+    days = np.arange(180)
+    values = 100 + np.tile([3.0, 1, 0, -1, -2, 0, 2], 26)[:180] + rng.normal(0, 1, 180)
+    values += trend_sd * days / 180 + step_sd * (days >= 100)
+    return pd.Series(values, index=pd.date_range("2026-01-01", periods=180, freq="D"))
+
+
+def _stl_shift_dates(series: pd.Series) -> list[date]:
+    stl = timeseries.stl_decompose(series, 7)
+    result = timeseries.cusum_changepoints(
+        stl.resid, level=stl.deseasonalized, block_length=7, min_segment=14, n_perm=199
+    )
+    return [c.date for c in result.changepoints]
+
+
+def test_trend_false_alarms_stay_under_six_percent_and_steps_are_still_found():
+    rng = np.random.default_rng(timeseries.SEED)
+    alarms = sum(bool(_stl_shift_dates(_drift_series(rng, trend_sd=2.0))) for _ in range(300))
+    assert alarms == 8
+    assert alarms / 300 <= 0.06  # without the margin: about 15%
+    truth = date(2026, 4, 11)
+    found = sum(
+        any(abs((d - truth).days) <= 7 for d in _stl_shift_dates(_drift_series(rng, step_sd=1.5)))
+        for _ in range(100)
+    )
+    assert found == 97
+    assert found >= 90

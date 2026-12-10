@@ -705,16 +705,25 @@ First flagship NovaCart case: the **2026-08-12** mobile checkout latency step (`
 - **Estimation & inference model (weekly treated−control gap series):**
   - **Relative-week bins (also the clusters):** every row is assigned `rel_period = floor((date - event_date) / 7)` for
     `rel_period in [-pre_weeks, post_weeks - 1]`. These `G = pre_weeks + post_weeks` relative-week bins are the clusters
-    (`cluster_unit: "week"`, `n_clusters = G`, `df = G - 1` when `G >= 12`, Welch–Satterthwaite below) — not Monday-aligned calendar weeks, so the event boundary
+    (`cluster_unit: "week"`, `n_clusters = G`, `df = G - 1` when `G >= 12`, fewer below) — not Monday-aligned calendar weeks, so the event boundary
     never splits a cluster.
   - **Weekly gap series:** for each bin `w`, compute `gap_w = y_bar(treated, w) - y_bar(control, w)` (difference in arm
     means or conversion rates in bin `w`).
   - **Static ATT:** `att = mean(gap_w for w >= 0) - mean(gap_w for w < 0)` with Welch / cluster-robust SE across the
-    relative-week bins (`se = sqrt(s_pre^2 / n_pre + s_post^2 / n_post)`), `t(G - 1)` CI and p-value when `G >= 12`. When
-    `G < 12` the CI, p-value and TOST use Welch–Satterthwaite df instead of `t(G - 1)`, which holds size at 3.5–5.2% for G = 5–11 with similar pre/post variances (up to 7.4% at G = 5 when the shorter side is 3×
-    noisier, vs 15% for `t(G - 1)`) in simulation; a wild cluster bootstrap was tried and over-rejected like `t(G - 1)` (6–8%), so it is not used
-    (CCR #22 revised, orchestrator 2026-12-09). `df` reports the df actually used (a float; CCR #24). (This equals the
-    static TWFE DiD estimate on equal-weight weekly cells and is invariant to within-week shared shocks.)
+    relative-week bins (`se = sqrt(s_pre^2 / n_pre + s_post^2 / n_post)`), `t(G - 1)` CI and p-value when `G >= 12`.
+    When `G >= 12`, `se` is then widened for week-to-week correlation (W7a, L-STATS-FIX2): multiplied by the ratio of the
+    AR(1) to the independent-week standard error of the contrast, with `rho = clip(r_1 + 1.5 / G, 0, 0.8)` (`r_1` the
+    lag-1 autocorrelation of the within-side gap residuals; factor 1 when `rho = 0`, so it never narrows). When AR(1)
+    shocks (phi 0.5) are part of the weekly noise (gap lag-1 about 0.1) this takes false positives from 8.7% to 6.5–7% at
+    8 + 8 weeks; if the whole gap series is AR(1) 0.5, from 23% to 14%. With independent weeks and balanced windows they
+    are 3.4–4.3%. Very lopsided windows still over-reject at `t(G - 1)` (13% at 2 + 10; unchanged from before).
+    When `G < 12` the CI, p-value and TOST use `df = G - 2` if `pre_weeks` and `post_weeks` hold the same number of weeks
+    (the Welch SE equals the pooled SE there), else Welch–Satterthwaite df. In simulation, G = 5–11: 5.0% with equal
+    week counts and similar variances (3.6–5.9% with mildly unequal counts; 7.5% at 2 + 6 and 9.5% at 2 + 9), up to 7.5%
+    when one side of a balanced window is 3× noisier and up to 11% when a very short side is; no autocorrelation correction is applied (too few weeks to estimate it). A wild cluster bootstrap was
+    tried and over-rejected like `t(G - 1)` (6–8%), so it is not used (CCR #22 revised, orchestrator 2026-12-09).
+    `df` reports the df actually used (a float; CCR #24). (The point estimate equals the static TWFE DiD estimate on
+    equal-weight weekly cells and is invariant to within-week shared shocks.)
   - **Event-study leads & lags:** do **not** run saturated arm×week dummies with week-clustered SEs (which yields
     degenerate SE = 0 and singular Wald tests). Instead, each lead/lag is `estimate_w = gap_w - gap_{-1}` (with
     `rel_period == -1` omitted as reference: `estimate = 0.0`, `ci_low = ci_high = p_value = null`,
@@ -726,7 +735,7 @@ First flagship NovaCart case: the **2026-08-12** mobile checkout latency step (`
     failed pre-trend check fails the `"Parallel pre-trends"` assumption and adds a prominent caution to `takeaway`.
   - **Key assumptions (always reported in `interpretation.details.assumptions`):**
     1. *Parallel pre-trends* (from `pre_trend.passed`).
-    2. *Enough clusters* (`n_clusters >= 12`; when `G < 12`, uses Welch–Satterthwaite df (above) and fails this
+    2. *Enough clusters* (`n_clusters >= 12`; when `G < 12`, uses the smaller df (above) and fails this
        assumption with a caveat; CCR #22, 2026-12-09).
     3. *No serial correlation across relative weeks* (weekly gap inference handles arbitrary within-week correlation and
        shared shocks, but assumes week-to-week gap residuals are approximately uncorrelated). One-sided (orchestrator,

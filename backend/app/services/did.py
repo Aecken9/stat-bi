@@ -9,14 +9,20 @@ Pure functions: frames in, dataclasses or dicts out; no FastAPI. The design is p
 - ATT = mean(post gaps) - mean(pre gaps), Welch SE across bins, t(G - 1). That equals the
   static two-way fixed-effects DiD on equal-weight weekly cells and is invariant to any shock the
   two arms share within a week.
+- Week-to-week correlation: with at least `MIN_CLUSTERS` bins the Welch SE is widened by an
+  AR(1) factor (`serial_adjustment`), because independent-week SEs rejected a true null 8.7% of
+  the time when part of the weekly noise was AR(1) 0.5 (about 6.5-7% widened). It reduces but
+  does not remove the problem: if the whole gap series is AR(1) 0.5, 23% becomes 14% at 8 + 8.
 - Leads and lags: `gap_w - gap_ref` (ref = the last pre bin, normally -1), SE `s_gap * sqrt(2)`
   with `s_gap` the pooled within-pre / within-post residual SD of the gaps, t(G - 2).
 - Pre-trend: OLS slope of the pre gaps on `rel_period`, t(pre - 2).
 - Fewer than `MIN_CLUSTERS` bins: t(G - 1) rejects too often, so the interval, p-value and TOST
-  use the Welch-Satterthwaite df of the same SE (CCR #22 revised). It is still approximate: with
-  independent normal weekly gaps of equal variance it rejects under 5% (nominal 5%) for
-  G = 5-11, but about 7% when the side with fewer weeks is much noisier, and it does nothing
-  about serial correlation.
+  use fewer df (`_few_cluster_df`). Equal weeks before and after: G - 2 (the Welch SE equals the
+  pooled SE there, so this is Student's exact test at equal variances; up to 7.5% when one side
+  is 3x noisier). Unequal: Welch-Satterthwaite (CCR #22 revised), 3.6-5.9% at equal variances
+  for mildly unequal sides but 7.5% at 2 + 6 and 9.5% at 2 + 9 weeks, and up to 11% when a very
+  short side is also 3x noisier. Serial correlation
+  cannot be estimated from so few weeks, so no AR(1) widening is applied there.
 """
 
 import datetime as dt
@@ -36,8 +42,15 @@ from app.services.interpret import assumption, build_interpretation, format_numb
 Kind = Literal["mean", "per_day"]
 
 MIN_BINS_EACH_SIDE = 2
-MIN_CLUSTERS = 12  # fewer relative-week bins: Welch-Satterthwaite df instead of G - 1
+MIN_CLUSTERS = 12  # fewer relative-week bins: fewer df than G - 1 (`_few_cluster_df`)
 SERIAL_CORRELATION_LIMIT = 0.40
+# AR(1) widening of the SE: the lag-1 estimate from G demeaned weeks is biased low (by 1/G to
+# 2/G), so BIAS / G is added back. 1.5 was calibrated by simulation on the validation scenarios:
+# false positives 6.45% with AR(1) weekly noise and 3.4% with none (2.0 gave 6.05% and 3.2%).
+# One-sided: it never narrows an
+# interval (the serial check is one-sided too), and it is capped.
+SERIAL_BIAS = 1.5
+SERIAL_RHO_MAX = 0.8
 DAYS_PER_MONTH = 365.25 / 12
 EVIDENCE: EvidenceLevel = "quasi_experimental"
 TINY_P = sys.float_info.min  # analytic p-values are never reported as exactly 0
@@ -222,7 +235,7 @@ class PreTrend:
 class DidEstimate:
     att: float
     se: float
-    df: float  # of the interval, p-value and TOST: G - 1, or Welch-Satterthwaite below MIN_CLUSTERS
+    df: float  # of the interval, p-value and TOST: G - 1, or `_few_cluster_df`
     t_stat: float
     p_value: float
     ci_low: float
@@ -242,6 +255,8 @@ class DidEstimate:
     control_shift_p: float | None
     event_study: tuple[EventStudyEstimate, ...]
     pre_trend: PreTrend
+    serial_rho: float  # AR(1) coefficient the SE was rescaled with (0 when not applied)
+    serial_factor: float  # se = Welch SE * this factor
 
     @property
     def few_clusters(self) -> bool:
@@ -300,6 +315,60 @@ def _satterthwaite_df(pre: pd.Series, post: pd.Series) -> float:
     return float(1.0 / (share**2 / (pre.size - 1) + (1 - share) ** 2 / (post.size - 1)))
 
 
+def _few_cluster_df(pre: pd.Series, post: pd.Series) -> float:
+    """df below `MIN_CLUSTERS` bins: G - 2 with balanced sides, else Welch-Satterthwaite.
+
+    Satterthwaite with 3 + 3 weeks rejected a true null only 2.75% of the time (nominal 5%),
+    because its estimated df falls towards 2; with equal sides the pooled df is exact.
+    """
+    if pre.size == post.size:
+        return float(pre.size + post.size - 2)
+    return _satterthwaite_df(pre, post)
+
+
+def _df_rule(est: "DidEstimate") -> str:
+    """Name of the small-window df rule that `est` used."""
+    return "pooled G - 2" if est.n_pre == est.n_post else "Welch-Satterthwaite"
+
+
+def serial_adjustment(pre: pd.Series, post: pd.Series) -> tuple[float, float]:
+    """(rho, factor) that widens the Welch SE of the post - pre gap mean for AR(1) weeks.
+
+    `rho = clip(r1 + 1.5 / G, 0, 0.8)`, r1 the lag-1 autocorrelation of the within-side
+    residuals over adjacent relative weeks. The factor is the ratio of the AR(1) standard error
+    of the difference to what the Welch SE expects to see: with `R[i, j] = rho ** |week_i -
+    week_j|`, `w` the contrast (-1/n_pre, +1/n_post) and `C` the demeaning matrix of one side,
+    `factor^2 = w' R w / sum_sides(trace(C R_side) / ((n_side - 1) n_side))`. That is exactly 1
+    at rho = 0 and also corrects for the within-side variances being too small under positive
+    correlation.
+
+    Returns (0, 1) when rho is 0, with fewer than `MIN_CLUSTERS` bins, or with fewer than two
+    adjacent pairs.
+    """
+    residuals = pd.concat([pre - pre.mean(), post - post.mean()])
+    rel = residuals.index.to_numpy(dtype=int)
+    e = residuals.to_numpy(dtype=float)
+    g, n_pre, n_post = e.size, pre.size, post.size
+    adjacent = np.diff(rel) == 1
+    scale = float(np.max(np.abs(e), initial=0.0))
+    if g < MIN_CLUSTERS or int(adjacent.sum()) < 2 or not scale > 0:
+        return 0.0, 1.0
+    e = e / scale  # so tiny or huge gaps cannot under- or overflow the sums of squares
+    r1 = float((e[:-1] * e[1:])[adjacent].sum() / (e @ e))
+    rho = float(np.clip(r1 + SERIAL_BIAS / g, 0.0, SERIAL_RHO_MAX))
+    if rho == 0:
+        return 0.0, 1.0
+    corr = np.power(rho, np.abs(rel[:, None] - rel[None, :]))
+    w = np.r_[np.full(n_pre, -1.0 / n_pre), np.full(n_post, 1.0 / n_post)]
+    welch_expects = 0.0  # E[Welch variance] / sigma^2 under this correlation
+    for side in (slice(None, n_pre), slice(n_pre, None)):
+        block = corr[side, side]
+        n = block.shape[0]
+        welch_expects += (np.trace(block) - block.sum() / n) / ((n - 1) * n)
+    ratio = (w @ corr @ w) / welch_expects
+    return rho, math.sqrt(max(float(ratio), 1.0))
+
+
 def estimate_did(cells: pd.DataFrame, *, alpha: float = 0.05) -> DidEstimate:
     """The pinned DiD estimate from `weekly_cells` output.
 
@@ -328,7 +397,9 @@ def estimate_did(cells: pd.DataFrame, *, alpha: float = 0.05) -> DidEstimate:
         raise InsufficientDataError(
             "the weekly treated-minus-control gaps do not vary, so their standard error is zero"
         )
-    df = g - 1 if g >= MIN_CLUSTERS else _satterthwaite_df(pre, post)
+    df = g - 1 if g >= MIN_CLUSTERS else _few_cluster_df(pre, post)
+    serial_rho, serial_factor = serial_adjustment(pre, post)
+    se *= serial_factor
     t_stat = att / se
     q = float(stats.t.isf(alpha / 2, df))
     p_value = _p_two_sided(t_stat, df)
@@ -370,6 +441,7 @@ def estimate_did(cells: pd.DataFrame, *, alpha: float = 0.05) -> DidEstimate:
         control_pre=float(control_pre.mean()), control_post=float(control_post.mean()),
         control_shift_p=control_shift_p, event_study=tuple(points),
         pre_trend=_pre_trend(pre, points, alpha),
+        serial_rho=serial_rho, serial_factor=serial_factor,
     )  # fmt: skip
 
 
@@ -433,6 +505,12 @@ def _df_text(df: float) -> str:
     return f"{df:.0f}" if float(df).is_integer() else f"{df:.1f}"
 
 
+def _serial_text(est: DidEstimate) -> str:
+    if est.serial_factor == 1.0:
+        return ""
+    return f" times {est.serial_factor:.2f} for week-to-week correlation"
+
+
 def _verdict(est: DidEstimate, spec: MetricSpec, threshold: float | None) -> dict[str, Any]:
     tost_p = None
     if threshold is not None:
@@ -456,7 +534,8 @@ def _verdict(est: DidEstimate, spec: MetricSpec, threshold: float | None) -> dic
         "tost_p": tost_p,
         "method": (
             f"Weekly treated-minus-control gap DiD across {est.n_clusters} relative-week bins, "
-            f"t(df = {_df_text(est.df)}{', Welch-Satterthwaite' if est.few_clusters else ''}); "
+            f"t(df = {_df_text(est.df)}{f', {_df_rule(est)}' if est.few_clusters else ''})"
+            f"{'' if est.serial_factor == 1.0 else ', AR(1)-adjusted SE'}; "
             "lead/lag SE from pooled gap residual SD"
         ),
         "basis": spec.basis,
@@ -522,7 +601,7 @@ def _assumptions(
     if est.few_clusters:
         clusters_note += (
             f" With fewer than {MIN_CLUSTERS} clusters the interval, p-value and equivalence test "
-            f"use Welch-Satterthwaite df ({_df_text(est.df)}) instead of t({g - 1}), which widens "
+            f"use {_df_rule(est)} df ({_df_text(est.df)}) instead of t({g - 1}), which widens "
             "the interval; with so few weeks they are still approximate."
         )
     r1 = est.lag1_autocorr
@@ -540,8 +619,8 @@ def _assumptions(
         serial_note = f"Lag-1 autocorrelation of weekly gap residuals is {r1:+.2f}"
         if not serial_ok:
             serial_note += (
-                f" (above +{SERIAL_CORRELATION_LIMIT:.2f}: positive week-to-week correlation "
-                "makes the weekly gap SE too small, so the interval may be too narrow)."
+                f" (above +{SERIAL_CORRELATION_LIMIT:.2f}: strong week-to-week correlation, so "
+                "the interval may still be too narrow)."
             )
         elif r1 < -SERIAL_CORRELATION_LIMIT:
             serial_note += (
@@ -550,6 +629,11 @@ def _assumptions(
             )
         else:
             serial_note += f" (at most +{SERIAL_CORRELATION_LIMIT:.2f})."
+    if est.serial_factor != 1.0:
+        serial_note += (
+            f" The standard error is multiplied by {est.serial_factor:.2f} for it (AR(1) with "
+            f"rho = {est.serial_rho:+.2f}); {g} weeks pin that down only roughly."
+        )
     shift_p = est.control_shift_p
     control_moved = shift_p is not None and shift_p < est.alpha
     if control_moved and spec.threshold is not None:
@@ -626,7 +710,7 @@ def _interpretation(
     if est.few_clusters:
         takeaway += (
             f" Only {est.n_clusters} weekly clusters: the interval and p-value are widened for "
-            "it (Welch-Satterthwaite degrees of freedom) and still approximate."
+            f"it ({_df_rule(est)} degrees of freedom) and still approximate."
         )
     if dollar is not None:
         takeaway += (
@@ -660,8 +744,7 @@ def _interpretation(
         "n_clusters": float(est.n_clusters),
     }
     df_source = (
-        "the Welch-Satterthwaite formula, because there are fewer than "
-        f"{MIN_CLUSTERS} weekly clusters"
+        f"the {_df_rule(est)} rule, because there are fewer than {MIN_CLUSTERS} weekly clusters"
         if est.few_clusters
         else "the number of weekly clusters minus 1"
     )
@@ -670,7 +753,7 @@ def _interpretation(
         takeaway=takeaway,
         action=action,
         test="Weekly treated-minus-control gap DiD (relative-week clusters)"
-        + (", Welch-Satterthwaite df" if est.few_clusters else ""),
+        + (f", {_df_rule(est)} df" if est.few_clusters else ""),
         statistics=statistics,
         assumptions=assumptions,
         notes=(
@@ -678,7 +761,8 @@ def _interpretation(
             f"to {control} using weekly treated-minus-control gaps (equal weight per relative "
             "week), assuming no unobserved shock specific to the treated arm at the event and "
             "weak week-to-week residual serial correlation. The standard error (se) and degrees "
-            "of freedom (df) are analytic: se is the Welch standard error of the weekly gaps, and "
+            "of freedom (df) are analytic: se is the Welch standard error of the weekly gaps"
+            f"{_serial_text(est)}, and "
             f"the headline interval, p-value and equivalence test use t with df = "
             f"{_df_text(est.df)}, from {df_source}. Lead/lag intervals use the pooled residual "
             f"SD of the gaps (t with {est.n_clusters - 2} df)."

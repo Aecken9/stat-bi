@@ -124,8 +124,8 @@ def test_global_date_range_is_replaced_by_the_event_window(api_client, flagship)
     assert assumptions(payload)["Study window replaces the global date range"]["passed"]
 
 
-def test_a_short_window_uses_welch_satterthwaite_df(api_client, novacart):
-    """4 + 4 weeks is 8 relative-week clusters: Welch-Satterthwaite df instead of t(7).
+def test_a_short_balanced_window_uses_the_pooled_df(api_client, novacart):
+    """4 + 4 weeks is 8 relative-week clusters: pooled df 6 instead of t(7).
 
     Before W7a it was t(7): p = 1.7e-8 and the interval [157.21, 185.74] around 171.48.
     """
@@ -134,14 +134,14 @@ def test_a_short_window_uses_welch_satterthwaite_df(api_client, novacart):
     body = response.json()
     EventImpactResponse.model_validate(body)
     assert body["n_clusters"] == 8
-    assert body["df"] == pytest.approx(5.409, abs=0.001)
+    assert body["df"] == 6
     assert body["att"] == pytest.approx(171.48, abs=0.01)
     assert body["se"] == pytest.approx(6.03, abs=0.01)  # the analytic Welch SE is unchanged
-    assert body["p_value"] == pytest.approx(4.25e-7, rel=0.01)
-    assert (body["ci_low"], body["ci_high"]) == pytest.approx((156.32, 186.64), abs=0.01)
-    assert "t(df = 5.4, Welch-Satterthwaite)" in body["verdict"]["method"]
+    assert body["p_value"] == pytest.approx(1.255e-7, rel=0.01)
+    assert (body["ci_low"], body["ci_high"]) == pytest.approx((156.72, 186.23), abs=0.02)
+    assert "t(df = 6, pooled G - 2)" in body["verdict"]["method"]
     note = assumptions(body)["Enough clusters for relative-week inference"]
-    assert note["passed"] is False and "Welch-Satterthwaite df (5.4)" in note["note"]
+    assert note["passed"] is False and "pooled G - 2 df (6)" in note["note"]
 
 
 def test_conversion_dollar_impact_is_att_times_sessions_times_aov(api_client, novacart):

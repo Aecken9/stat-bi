@@ -141,7 +141,16 @@ def test_matches_the_pinned_formulas_by_hand():
     gap = (cells["treated_value"] - cells["control_value"]).to_numpy()
     rel = cells["rel_period"].to_numpy()
     pre, post = gap[rel < 0], gap[rel >= 0]
-    se = math.sqrt(pre.var(ddof=1) / 8 + post.var(ddof=1) / 8)
+    welch_se = math.sqrt(pre.var(ddof=1) / 8 + post.var(ddof=1) / 8)
+    # AR(1) widening, recomputed from its definition: rho = max(0, r1 + 1.5 / G).
+    e = np.r_[pre - pre.mean(), post - post.mean()]
+    rho = max(0.0, float((e[:-1] * e[1:]).sum() / (e @ e)) + 1.5 / 16)
+    corr = rho ** np.abs(np.subtract.outer(np.arange(16), np.arange(16)))
+    w = np.r_[-np.ones(8), np.ones(8)] / 8
+    m = np.eye(16) - np.kron(np.eye(2), np.full((8, 8), 1 / 8))
+    factor = math.sqrt((w @ corr @ w) / np.trace(m @ corr) / ((w @ w) / 14))
+    se = welch_se * factor
+    assert (est.serial_rho, est.serial_factor) == pytest.approx((rho, factor))
     assert est.att == pytest.approx(post.mean() - pre.mean())
     assert est.se == pytest.approx(se)
     q = stats.t.isf(0.025, 15)
@@ -214,8 +223,8 @@ def welch_df(pre: np.ndarray, post: np.ndarray) -> float:
     return float((a + b) ** 2 / (a**2 / (pre.size - 1) + b**2 / (post.size - 1)))
 
 
-@pytest.mark.parametrize(("pre_weeks", "post_weeks"), [(4, 4), (3, 6), (5, 6)])
-def test_few_clusters_use_welch_satterthwaite_df(pre_weeks, post_weeks):
+@pytest.mark.parametrize(("pre_weeks", "post_weeks"), [(4, 5), (3, 6), (5, 6)])
+def test_few_unbalanced_clusters_use_welch_satterthwaite_df(pre_weeks, post_weeks):
     rng = np.random.default_rng(SEED)
     panel_ = panel(rng, step=50, pre_weeks=pre_weeks, post_weeks=post_weeks)
     cells = cells_of(panel_, pre_weeks, post_weeks)
@@ -231,21 +240,78 @@ def test_few_clusters_use_welch_satterthwaite_df(pre_weeks, post_weeks):
     assert (est.ci_low, est.ci_high) == pytest.approx((low, high))
 
 
+@pytest.mark.parametrize("weeks", [3, 4, 5])
+def test_few_balanced_clusters_use_the_pooled_df(weeks):
+    rng = np.random.default_rng(SEED)
+    cells = cells_of(panel(rng, step=50, pre_weeks=weeks, post_weeks=weeks), weeks, weeks)
+    est = did.estimate_did(cells)
+    gap = (cells["treated_value"] - cells["control_value"]).to_numpy()
+    post = cells["rel_period"].to_numpy() >= 0
+    pooled = stats.ttest_ind(gap[post], gap[~post], equal_var=True)  # an independent oracle
+    low, high = pooled.confidence_interval(0.95)
+    assert est.few_clusters and est.df == 2 * weeks - 2 and est.serial_factor == 1.0
+    assert est.p_value == pytest.approx(pooled.pvalue)
+    assert (est.ci_low, est.ci_high) == pytest.approx((low, high))
+    method = response(est, cells, weeks, weeks)["verdict"]["method"]
+    assert f"t(df = {2 * weeks - 2}, pooled G - 2)" in method
+
+
+def _gap_cells(gaps: np.ndarray, n_pre: int) -> pd.DataFrame:
+    rel = np.arange(gaps.size) - n_pre
+    return pd.DataFrame(
+        {"rel_period": rel, "period_start": rel, "treated_value": gaps, "control_value": 0.0}
+    )
+
+
+def _gap_rejections(n_pre: int, n_post: int, phi: float, reps: int) -> int:
+    """Null rejections when a weekly gap is AR(1) shocks (variance 8) plus noise (200 / 7)."""
+    rng = np.random.default_rng(SEED)
+    g = n_pre + n_post
+    rejected = 0
+    for _ in range(reps):
+        shocks = np.empty(g + 30)
+        eps = rng.normal(0, 1, g + 30)
+        shocks[0] = eps[0]
+        for t in range(1, g + 30):
+            shocks[t] = phi * shocks[t - 1] + math.sqrt(1 - phi**2) * eps[t]
+        gaps = math.sqrt(8) * shocks[30:] + rng.normal(0, math.sqrt(200 / 7), g)
+        rejected += did.estimate_did(_gap_cells(gaps, n_pre)).p_value < 0.05
+    return rejected
+
+
+def test_short_balanced_window_has_nominal_size():
+    # 3 + 3 weeks: Welch-Satterthwaite df rejected 2.75-3.5%; the pooled df is exact.
+    rejected = _gap_rejections(3, 3, 0.0, 4000)
+    assert rejected == 194
+    assert 0.045 <= rejected / 4000 <= 0.055
+
+
+def test_autocorrelated_weeks_no_longer_over_reject():
+    # AR(1) phi = 0.5 shocks, 8 + 8 weeks: independent-week SEs reject 8.5-9% of true nulls. The
+    # widened SE rejects 6.9% (20,000 replicates): better, but 16 weeks cannot reach 6%.
+    rejected = _gap_rejections(8, 8, 0.5, 4000)
+    assert rejected == 296
+    assert rejected / 4000 <= 0.075
+    quiet = _gap_rejections(8, 8, 0.0, 4000)  # no correlation: slightly conservative
+    assert quiet == 179
+    assert 0.033 <= quiet / 4000 <= 0.05
+
+
 def test_few_clusters_say_which_df_they_used_and_fail_enough_clusters():
     rng = np.random.default_rng(SEED)
-    cells = cells_of(panel(rng, step=50, pre_weeks=4, post_weeks=4), 4, 4)
+    cells = cells_of(panel(rng, step=50, pre_weeks=4, post_weeks=5), 4, 5)
     est = did.estimate_did(cells)
     shown = f"{est.df:.1f}"
-    payload = response(est, cells, 4, 4)
+    payload = response(est, cells, 4, 5)
     assert payload["df"] == pytest.approx(est.df) and not float(payload["df"]).is_integer()
     check = by_name(payload)["Enough clusters for relative-week inference"]
     assert check["passed"] is False
-    assert f"Welch-Satterthwaite df ({shown}) instead of t(7)" in check["note"]
+    assert f"Welch-Satterthwaite df ({shown}) instead of t(8)" in check["note"]
     assert f"t(df = {shown}, Welch-Satterthwaite)" in payload["verdict"]["method"]
     details = payload["interpretation"]["details"]
     assert details["statistics"]["df"] == pytest.approx(est.df)
     assert "(se) and degrees of freedom (df) are analytic" in details["notes"]
-    assert f"df = {shown}, from the Welch-Satterthwaite formula" in details["notes"]
+    assert f"df = {shown}, from the Welch-Satterthwaite rule" in details["notes"]
     assert "Welch-Satterthwaite" in payload["interpretation"]["executive"]["takeaway"]
     assert "bootstrap" not in str(payload).lower()
 
@@ -519,7 +585,8 @@ def null_sim() -> dict[str, np.ndarray]:
 
 def test_null_false_positive_rate_is_nominal(null_sim):
     fpr = float((null_sim["p"] < 0.05).mean())
-    assert 0.035 <= fpr <= 0.065, fpr
+    # Slightly under 5% since the one-sided autocorrelation widening (these weeks are independent).
+    assert 0.03 <= fpr <= 0.065, fpr
     coverage = float(((null_sim["low"] <= 0) & (0 <= null_sim["high"])).mean())
     assert coverage == pytest.approx(1 - fpr)
 
@@ -528,8 +595,10 @@ def test_gap_se_is_wider_than_naive_row_level_ols_se(null_sim):
     assert null_sim["se"].mean() > 1.5 * null_sim["naive_se"].mean()
     # The naive SE ignores the shared arm-week shocks and rejects far too often.
     assert float((null_sim["naive_p"] < 0.05).mean()) > 0.2
-    # The gap SE tracks the real spread of the estimator.
-    assert null_sim["se"].mean() == pytest.approx(null_sim["att"].std(), rel=0.1)
+    # The gap SE tracks the real spread of the estimator, about 10% above it: the price of the
+    # one-sided autocorrelation widening when the weeks are in fact independent.
+    ratio = null_sim["se"].mean() / null_sim["att"].std()
+    assert 1.0 <= ratio <= 1.18, ratio
 
 
 def test_pre_trend_test_has_nominal_size_under_parallel_trends(null_sim):
@@ -543,3 +612,18 @@ def test_ci_coverage_with_a_planted_step():
     coverage = float(((sim["low"] <= 10) & (10 <= sim["high"])).mean())
     assert 0.935 <= coverage <= 0.965, coverage
     assert sim["att"].mean() == pytest.approx(10, abs=0.2)
+
+
+def test_serial_factor_matches_the_welch_se_expectation_on_unbalanced_windows():
+    # A smooth drift gives strong positive lag-1 correlation within each side.
+    pre = pd.Series(np.sin(np.arange(4) / 2.0), index=np.arange(-4, 0))
+    post = pd.Series(np.sin(np.arange(12) / 2.0), index=np.arange(12))
+    rho, factor = did.serial_adjustment(pre, post)
+    assert rho > 0.3
+    corr = rho ** np.abs(np.subtract.outer(np.arange(16), np.arange(16)))
+    w = np.r_[-np.ones(4) / 4, np.ones(12) / 12]
+    expects = sum(
+        np.trace((np.eye(n) - 1 / n) @ block) / ((n - 1) * n)
+        for n, block in ((4, corr[:4, :4]), (12, corr[4:, 4:]))
+    )
+    assert factor == pytest.approx(math.sqrt(w @ corr @ w / expects))
