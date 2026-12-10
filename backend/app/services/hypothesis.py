@@ -901,7 +901,6 @@ DEFAULT_THRESHOLDS: dict[str, float] = {
 }
 
 MIN_CLUSTERS_FOR_BOOT = 20
-MAX_INVALID_BOOT_SHARE = 0.01
 _CLUSTER_CHUNK_CELLS = 2_000_000
 
 
@@ -983,99 +982,20 @@ def _factorize_pair_clusters(
     return codes[:na], codes[na:], g_count
 
 
-def _cluster_bca_mean_difference(
-    a: np.ndarray,
-    b: np.ndarray,
-    cluster_a: Sequence[Any],
-    cluster_b: Sequence[Any],
-    *,
-    threshold: float | None,
-    n_boot: int,
-    alpha: float,
-    seed: int,
-) -> tuple[float, float, float, float, float | None, np.ndarray] | None:
-    """Union-cluster BCa bootstrap for mean(b) - mean(a).
-
-    Resamples clusters jointly across both groups so clusters appearing in both groups preserve
-    their cross-period covariance, and applies Efron (1987) BCa bias and cluster-jackknife
-    acceleration corrections with matched achieved-significance p-value and TOST p-value
-    (Efron & Tibshirani 1993, §15.4). Returns None when too few clusters or too many empty-group
-    replicates occur so the caller can fall back to the delta-method cluster SE.
-    """
-    codes_a, codes_b, g_count = _factorize_pair_clusters(cluster_a, cluster_b)
-    if g_count < MIN_CLUSTERS_FOR_BOOT:
-        return None
-    ya = np.bincount(codes_a, weights=a, minlength=g_count)
-    na = np.bincount(codes_a, minlength=g_count).astype(float)
-    yb = np.bincount(codes_b, weights=b, minlength=g_count)
-    nb = np.bincount(codes_b, minlength=g_count).astype(float)
-    tot_ya, tot_na = float(ya.sum()), float(na.sum())
-    tot_yb, tot_nb = float(yb.sum()), float(nb.sum())
-    if (tot_na - na <= 0).any() or (tot_nb - nb <= 0).any():
-        return None  # a single cluster holds an entire group: jackknife undefined
-
-    rng = np.random.default_rng(seed)
-    chunk = max(1, _CLUSTER_CHUNK_CELLS // g_count)
-    draws_list: list[np.ndarray] = []
-    valid_count = 0
-    for start in range(0, n_boot, chunk):
-        size = min(chunk, n_boot - start)
-        idx = rng.integers(0, g_count, (size, g_count))
-        sna = na[idx].sum(axis=1)
-        snb = nb[idx].sum(axis=1)
-        valid = (sna > 0) & (snb > 0)
-        valid_count += int(valid.sum())
-        if valid.any():
-            sa = ya[idx[valid]].sum(axis=1)
-            sb = yb[idx[valid]].sum(axis=1)
-            draws_list.append(sb / snb[valid] - sa / sna[valid])
-    if valid_count / n_boot < 1.0 - MAX_INVALID_BOOT_SHARE or valid_count < 100:
-        return None
-    boot = np.concatenate(draws_list)
-    theta = tot_yb / tot_nb - tot_ya / tot_na
-    jack = (tot_yb - yb) / (tot_nb - nb) - (tot_ya - ya) / (tot_na - na)
-    influence = jack.mean() - jack
-
-    b_size = boot.size
-    share = float((np.sum(boot < theta) + 0.5 * np.sum(boot == theta)) / b_size)
-    z0 = float(stats.norm.ppf(min(max(share, 0.5 / b_size), 1.0 - 0.5 / b_size)))
-    squares = float(np.sum(influence**2))
-    accel = float(np.sum(influence**3) / (6.0 * squares**1.5)) if squares > 0 else 0.0
-
-    def bca_level(z_val: float) -> float:
-        shifted = z0 + z_val
-        if 1.0 - accel * shifted <= 0:
-            return 1.0 if shifted > 0 else 0.0
-        return float(stats.norm.cdf(z0 + shifted / (1.0 - accel * shifted)))
-
-    def bca_tail(value: float) -> float:
-        below = float((np.sum(boot < value) + 0.5 * np.sum(boot == value)) / b_size)
-        q_val = min(max(below, 0.5 / b_size), 1.0 - 0.5 / b_size)
-        w = float(stats.norm.ppf(q_val)) - z0
-        if 1.0 + accel * w <= 0:
-            return 0.0 if w < 0 else 1.0
-        return float(stats.norm.cdf(w / (1.0 + accel * w) - z0))
-
-    z_crit = float(stats.norm.isf(alpha / 2))
-    ci_low, ci_high = (float(v) for v in np.quantile(boot, [bca_level(-z_crit), bca_level(z_crit)]))
-    floor = 1.0 / b_size
-    g0 = bca_tail(0.0)
-    p_value = max(floor, min(1.0, 2.0 * min(g0, 1.0 - g0)))
-    tost_p: float | None = None
-    if threshold is not None:
-        tost_p = max(floor, bca_tail(-threshold), 1.0 - bca_tail(threshold))
-    return float(theta), ci_low, ci_high, float(p_value), tost_p, boot
-
-
-def _cluster_rate_draws(
+def _cluster_difference_draws(
     a: np.ndarray,
     b: np.ndarray,
     cluster_a: Sequence[Any],
     cluster_b: Sequence[Any],
     n_boot: int,
     seed: int,
+    scale: float = 1.0,
 ) -> np.ndarray:
-    """Cluster-level bootstrap draws of 100 * (rate_b - rate_a) for histogram visualization."""
+    """Cluster-level bootstrap draws of scale * (mean_b - mean_a), for the histogram only.
+
+    No interval or p-value is read from these draws (a bootstrap interval of a skewed mean
+    over-rejects); they only picture the spread. `scale=100` gives rate differences in pp.
+    """
     codes_a, codes_b, g_count = _factorize_pair_clusters(cluster_a, cluster_b)
     draws_n = min(n_boot, 2000)
     if g_count < 2:
@@ -1096,7 +1016,7 @@ def _cluster_rate_draws(
         if valid.any():
             sa = ya[idx[valid]].sum(axis=1)
             sb = yb[idx[valid]].sum(axis=1)
-            parts.append(100.0 * (sb / snb[valid] - sa / sna[valid]))
+            parts.append(scale * (sb / snb[valid] - sa / sna[valid]))
     return np.concatenate(parts) if parts else np.zeros(draws_n)
 
 
@@ -1437,12 +1357,13 @@ def run_hypothesis_test(
     """Wave 5 two-group hypothesis test (docs/stats-audit.md §4.1; API.md Wave 5 pins 1 and 6).
 
     - No observed power anywhere; reports two-sided 80% MDE (`mde_text`) and `power_at_target`.
-    - No pretest-driven test switching: continuous metrics default to `welch_bca` (mean with BCa
-      bootstrap CI), with explicit `quantile` (median difference) and `mann_whitney` (stochastic
+    - No pretest-driven test switching: continuous metrics default to `welch_bca` (the id is
+      kept for the API; the mean now gets a studentized t interval, not a BCa one), with explicit
+      `quantile` (median difference) and `mann_whitney` (stochastic
       dominance) choices.
     - Matched p-values and CIs: Newcombe hybrid score CI + inverted p (or cluster-robust
-      delta-method CI + t-test when clustered) for proportions; BCa / cluster-BCa CI + inverted p
-      for means; percentile bootstrap CI + inverted p for medians.
+      delta-method CI + t-test when clustered) for proportions; Welch / cluster-robust t CI + t
+      test for means; percentile bootstrap CI + inverted p for medians.
     - Three-state verdict + TOST at `alpha / 2` per side when `threshold` is given.
     """
     from app.services import inference  # lazy import avoids circular import with wilson_bounds
@@ -1586,7 +1507,7 @@ def run_hypothesis_test(
                 reason_parts.append(
                     f"using cluster-robust delta-method standard errors clustered by {cluster_by}."
                 )
-                draws = _cluster_rate_draws(values_a, values_b, ca, cb, n_boot, seed)
+                draws = _cluster_difference_draws(values_a, values_b, ca, cb, n_boot, seed)
                 notes = (
                     f"Confidence interval, p-value, and TOST use the same cluster-robust "
                     f"delta-method estimator clustered by {cluster_by} "
@@ -1907,59 +1828,38 @@ def run_hypothesis_test(
                     "exact with zero width."
                 )
             else:
-                cbca = _cluster_bca_mean_difference(
-                    values_a,
-                    values_b,
-                    ca,
-                    cb,
-                    threshold=threshold,
-                    n_boot=n_boot,
-                    alpha=alpha,
-                    seed=seed,
+                # Studentized: on skewed clustered money a cluster-level BCa interval rejected a
+                # true null 7.8-10.6% of the time; this t interval held 4.3-5.1%.
+                diff, ci_low, ci_high, p_value = cr.diff, cr.ci_low, cr.ci_high, cr.p_value
+                if threshold is not None:
+                    if cr.se > 0:
+                        tost_p = inference.tost_normal(
+                            diff, cr.se, threshold, df=cr.df, alpha=alpha / 2
+                        ).p_value
+                    else:
+                        tost_p = 0.0 if abs(diff) < threshold else 1.0
+                draws = (
+                    _cluster_difference_draws(values_a, values_b, ca, cb, n_boot, seed)
+                    if n_clusters >= MIN_CLUSTERS_FOR_BOOT
+                    else None
                 )
-                if cbca is not None:
-                    diff, ci_low, ci_high, p_value, tost_p, draws = cbca
-                    verdict_method = f"Cluster-level BCa bootstrap CI, clustered by {cluster_by}"
-                    test_label = (
-                        f"Welch mean comparison with cluster-level BCa bootstrap CI "
-                        f"(clustered by {cluster_by})"
-                    )
-                    reason = (
-                        f"{_design_prefix(design)} on group means using cluster-level BCa "
-                        f"bootstrap (clustered by {cluster_by}; no pretest switching)."
-                    )
-                    notes = (
-                        f"CI, p-value, and TOST invert the same cluster-level BCa bootstrap "
-                        f"interval (clustered by {cluster_by}, {n_clusters:,} clusters), so p "
-                        "and CI agree. MDE and target power use the Welch normal approximation "
-                        "at the effective group sizes (n divided by each group's design effect)."
-                    )
-                else:
-                    diff, ci_low, ci_high, p_value = cr.diff, cr.ci_low, cr.ci_high, cr.p_value
-                    if threshold is not None:
-                        if cr.se > 0:
-                            tost_p = inference.tost_normal(
-                                diff, cr.se, threshold, df=cr.df, alpha=alpha / 2
-                            ).p_value
-                        else:
-                            tost_p = 0.0 if abs(diff) < threshold else 1.0
-                    draws = None
-                    verdict_method = f"Cluster-robust delta-method CI, clustered by {cluster_by}"
-                    test_label = (
-                        f"Cluster-robust mean comparison (delta method, clustered by {cluster_by})"
-                    )
-                    reason = (
-                        f"{_design_prefix(design)} on group means using cluster-robust "
-                        f"delta-method standard errors (clustered by {cluster_by}; fallback "
-                        "because too few clusters for cluster BCa bootstrap)."
-                    )
-                    notes = (
-                        f"CI, p-value, and TOST use the same cluster-robust delta-method "
-                        f"t-estimator clustered by {cluster_by} (df = {cr.df:,}), so p and CI "
-                        "agree. Cluster-level BCa bootstrap requires at least 20 clusters. MDE "
-                        "and target power use the Welch normal approximation at the effective "
-                        "group sizes (n divided by each group's design effect)."
-                    )
+                verdict_method = f"Cluster-robust delta-method CI, clustered by {cluster_by}"
+                test_label = (
+                    f"Cluster-robust mean comparison (delta method, clustered by {cluster_by})"
+                )
+                reason = (
+                    f"{_design_prefix(design)} on group means using cluster-robust "
+                    f"delta-method standard errors (clustered by {cluster_by}; "
+                    "no pretest switching)."
+                )
+                notes = (
+                    f"CI, p-value, and TOST use the same cluster-robust delta-method t estimator "
+                    f"clustered by {cluster_by} ({n_clusters:,} clusters, df = {cr.df:,}), "
+                    "so p and CI agree. "
+                    "A t interval is used because bootstrap intervals of skewed money means "
+                    "reject too often. MDE and target power use the Welch normal approximation "
+                    "at the effective group sizes (n divided by each group's design effect)."
+                )
             groups = (
                 _continuous_group(names[0], values_a, (cr.a.ci_low, cr.a.ci_high)),
                 _continuous_group(names[1], values_b, (cr.b.ci_low, cr.b.ci_high)),
@@ -1985,17 +1885,11 @@ def run_hypothesis_test(
                     tost_p = 0.0 if abs(diff) < threshold else 1.0
                 draws = np.full(n_boot, diff)
             else:
-                bca = inference.bca_mean_difference(
-                    values_a,
-                    values_b,
-                    threshold=threshold,
-                    n_boot=n_boot,
-                    alpha=alpha,
-                    seed=seed,
+                welch_ci = inference.welch_mean_difference(
+                    values_a, values_b, threshold=threshold, alpha=alpha
                 )
-                diff, ci_low, ci_high = bca.estimate, bca.ci_low, bca.ci_high
-                p_value = float(bca.p_value) if bca.p_value is not None else 1.0
-                tost_p = bca.tost_p
+                diff, ci_low, ci_high = welch_ci.estimate, welch_ci.ci_low, welch_ci.ci_high
+                p_value, tost_p = welch_ci.p_value, welch_ci.tost_p
                 draws = _bootstrap_difference(
                     values_a, values_b, np.mean, n_boot, np.random.default_rng(seed)
                 )
@@ -2010,8 +1904,8 @@ def run_hypothesis_test(
                 _continuous_group(names[0], values_a, _bca_group_ci(values_a)),
                 _continuous_group(names[1], values_b, _bca_group_ci(values_b)),
             )
-            verdict_method = "BCa bootstrap CI & matched test on the mean"
-            test_label = "Welch mean comparison with BCa bootstrap CI"
+            verdict_method = "Welch t interval & matched test on the mean"
+            test_label = "Welch mean comparison (t-test)"
             checks.append(
                 assumption(
                     "Independent observations",
@@ -2020,13 +1914,13 @@ def run_hypothesis_test(
                 )
             )
             reason = (
-                f"{_design_prefix(design)} on group means using Welch / BCa bootstrap "
-                "(heavy-tail aware; no pretest switching)."
+                f"{_design_prefix(design)} on group means using Welch's t "
+                "(unequal variances allowed; no pretest switching)."
             )
             notes = (
-                "CI, p-value, and TOST invert the same seeded BCa bootstrap interval (Efron & "
-                "Tibshirani §15.4), so p and CI agree. Welch's parametric t-statistic and p-value "
-                "are shown alongside for reference. MDE and target power use Welch's approximation."
+                "CI, p-value, and TOST come from the same Welch t distribution, so p and CI agree. "
+                "A t interval is used because bootstrap intervals of skewed money means reject "
+                "too often. MDE and target power use Welch's approximation."
             )
 
         checks.append(
@@ -2043,10 +1937,10 @@ def run_hypothesis_test(
                 f"Sample skewness is {_minus(f'{skew_a:.2f}')} ({names[0]}) and "
                 f"{_minus(f'{skew_b:.2f}')} ({names[1]}). "
                 + (
-                    "Heavy skew: BCa adjusts for skewness, and checking the Median (Quantile) "
-                    "method shows whether typical values moved the same way."
+                    "Heavy skew: a few large values can move the mean, so check the Median "
+                    "(Quantile) method to see whether typical values moved the same way."
                     if max_skew > SKEW_LIMIT
-                    else "Mild or moderate skew; BCa bootstrap is well-suited for the mean."
+                    else "Mild or moderate skew; the t interval for the mean is well-suited."
                 ),
             )
         )
@@ -2055,7 +1949,7 @@ def run_hypothesis_test(
                 "Unequal spread",
                 True,
                 f"Group SDs are {format_number(sd_a, unit)} and {format_number(sd_b, unit)}; "
-                "Welch and BCa bootstrap do not require equal variances.",
+                "Welch's t does not require equal variances.",
             )
         )
 

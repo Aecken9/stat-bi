@@ -7,7 +7,6 @@ from scipy import stats
 from app.services import SEED, InsufficientDataError, inference
 from app.services.hypothesis import (
     DollarImpactContext,
-    _cluster_bca_mean_difference,
     run_hypothesis_test,
 )
 
@@ -203,9 +202,9 @@ def test_binary_clustering_widens_interval_and_matches_inference_toolkit():
     assert "clustered by customer_id" in clustered.interpretation.details.test.lower()
 
 
-def test_continuous_cluster_bca_and_small_cluster_fallback():
+def test_continuous_clustered_mean_uses_cluster_robust_t():
     rng = np.random.default_rng(19)
-    # 50 clusters per group -> uses cluster-level BCa.
+    # 50 clusters per group: cluster-robust t interval (histogram draws are display only).
     ca = np.repeat(np.arange(50), 6)
     cb = np.repeat(np.arange(50, 100), 6)
     ua, ub = rng.normal(100, 25, 50), rng.normal(100, 25, 50)
@@ -219,7 +218,7 @@ def test_continuous_cluster_bca_and_small_cluster_fallback():
     assert res.verdict.tost_p is not None
     assert (res.verdict.p_value < 0.05) == (res.verdict.ci_low > 0 or res.verdict.ci_high < 0)
 
-    # Fewer than 20 clusters -> falls back cleanly to delta-method cluster SE.
+    # Fewer than 20 clusters: same estimator, no histogram.
     ca_small = np.repeat(np.arange(6), 10)
     cb_small = np.repeat(np.arange(6, 12), 10)
     res_small = run_hypothesis_test(
@@ -324,7 +323,7 @@ def test_clustered_mde_power_and_n_needed_use_effective_n():
     assert cont.mde_text.endswith(", accounting for clustering by account_id.")
 
 
-def test_cluster_bca_matches_clustered_delta_method_with_shared_clusters():
+def test_clustered_mean_verdict_is_the_cluster_robust_t_with_shared_clusters():
     # 2,000 customers seen in BOTH periods (1-4 rows each) with a strong shared customer effect.
     rng = np.random.default_rng(SEED)
     g = 2000
@@ -336,29 +335,81 @@ def test_cluster_bca_matches_clustered_delta_method_with_shared_clusters():
 
     cr = inference.cluster_ratio_difference(a, b, cluster_a=ca, cluster_b=cb)
     assert cr.a.design_effect > 2.0  # clustering matters here
-    threshold = 1.75  # just outside the CI's upper end, so TOST p is not at the 1/B floor
-    out = _cluster_bca_mean_difference(
-        a, b, ca, cb, threshold=threshold, n_boot=4000, alpha=0.05, seed=SEED
+    threshold = 1.75  # just outside the CI's upper end
+    res = run_hypothesis_test(
+        a,
+        b,
+        cluster_a=ca,
+        cluster_b=cb,
+        cluster_by="customer_id",
+        threshold=threshold,
+        n_boot=500,
     )
-    assert out is not None
-    theta, ci_low, ci_high, p_value, tost_p, boot = out
-    assert boot.size == 4000
-    assert theta == pytest.approx(cr.diff, rel=1e-12)
-    assert theta == pytest.approx(0.9561, abs=1e-3)
-    # CI width within 5% of the clustered delta-method t interval; p within 0.01.
-    width_bca, width_delta = ci_high - ci_low, cr.ci_high - cr.ci_low
-    assert width_bca == pytest.approx(width_delta, rel=0.05)
-    assert ci_low == pytest.approx(cr.ci_low, abs=0.05 * width_delta)
-    assert ci_high == pytest.approx(cr.ci_high, abs=0.05 * width_delta)
-    assert p_value == pytest.approx(cr.p_value, abs=0.01)
-    assert p_value < 0.05 and ci_low > 0
-    # CI inside +/- threshold -> TOST (alpha / 2 per side) rejects non-equivalence.
-    assert -threshold < ci_low and ci_high < threshold
-    assert tost_p is not None and tost_p < 0.025
-    delta_tost = inference.tost_normal(cr.diff, cr.se, threshold, df=cr.df, alpha=0.025).p_value
-    assert delta_tost == pytest.approx(0.0120, abs=1e-3)
-    assert tost_p == pytest.approx(0.0140, abs=1e-3)
-    assert tost_p == pytest.approx(delta_tost, abs=0.005)
+    v = res.verdict
+    assert v.estimate == pytest.approx(0.9561, abs=1e-3)
+    assert (v.ci_low, v.ci_high, v.p_value) == (cr.ci_low, cr.ci_high, cr.p_value)
+    assert -threshold < v.ci_low and v.ci_high < threshold
+    assert v.tost_p == pytest.approx(0.0120, abs=1e-3)
+    assert v.method == "Cluster-robust delta-method CI, clustered by customer_id"
+
+
+def test_unclustered_mean_verdict_is_the_welch_t_interval():
+    rng = np.random.default_rng(SEED)
+    a, b = rng.lognormal(3, 1, 200), rng.lognormal(3.2, 1, 200)
+    res = run_hypothesis_test(a, b, threshold=5.0, n_boot=500)
+    ref = stats.ttest_ind(b, a, equal_var=False)
+    ci = ref.confidence_interval(0.95)
+    v = res.verdict
+    assert v.p_value == pytest.approx(ref.pvalue, rel=1e-12)
+    assert (v.ci_low, v.ci_high) == pytest.approx((ci.low, ci.high), rel=1e-12)
+    assert v.method == "Welch t interval & matched test on the mean"
+    assert "BCa" not in res.interpretation.details.notes
+
+
+@pytest.mark.parametrize(
+    ("draw", "n", "true_diff", "scale", "rejections", "covered"),
+    [
+        # lognormal order values, no difference (BCa: 7.4% false positives)
+        (lambda r, n: r.lognormal(3, 1, n), 200, 0.0, 1.0, 204, 3796),
+        # Pareto tail index 2.5, no difference (BCa: 9.1%)
+        (lambda r, n: r.pareto(2.5, n), 500, 0.0, 1.0, 161, 3839),
+        # Pareto tail, true +25% difference (BCa coverage: 90.4%)
+        (lambda r, n: r.pareto(2.5, n), 500, 1 / 1.5 * 0.25, 1.25, 1938, 3828),
+    ],
+    ids=["lognormal-null", "pareto-null", "pareto-alt"],
+)
+def test_welch_interval_holds_size_and_coverage_on_skewed_money(
+    draw, n, true_diff, scale, rejections, covered
+):
+    rng = np.random.default_rng(SEED)
+    reps, rejected, hits = 4000, 0, 0
+    for _ in range(reps):
+        res = inference.welch_mean_difference(draw(rng, n), scale * draw(rng, n))
+        rejected += res.p_value < 0.05
+        hits += res.ci_low <= true_diff <= res.ci_high
+    assert (rejected, hits) == (rejections, covered)
+    assert 0.93 <= hits / reps <= 0.97
+    if true_diff == 0:
+        assert 0.04 <= rejected / reps <= 0.06
+
+
+def test_clustered_t_holds_size_on_skewed_money():
+    """Customers with 1+ orders and a shared spend level: cluster-BCa rejected 7.8% here."""
+
+    def group(rng: np.random.Generator, first: int) -> tuple[np.ndarray, np.ndarray]:
+        sizes = 1 + rng.poisson(2, 100)
+        ids = np.repeat(np.arange(100) + first, sizes)
+        return np.repeat(rng.lognormal(0, 0.5, 100), sizes) * rng.lognormal(3, 1, ids.size), ids
+
+    rng = np.random.default_rng(SEED)
+    rejected = 0
+    for _ in range(2000):
+        (a, ca), (b, cb) = group(rng, 0), group(rng, 10_000)
+        rejected += (
+            inference.cluster_ratio_difference(a, b, cluster_a=ca, cluster_b=cb).p_value < 0.05
+        )
+    assert rejected == 111
+    assert 0.04 <= rejected / 2000 <= 0.06
 
 
 # --- 6. Dollar impact per month -------------------------------------------------------------
@@ -490,7 +541,7 @@ def test_mann_whitney_p_and_ci_agree_under_unequal_variances_and_complete_separa
 
 
 def test_small_cluster_welch_fallback_prose_and_zero_se_tost():
-    # Fewer than 20 clusters -> delta-method fallback; prose must NOT claim BCa bootstrap.
+    # Fewer than 20 clusters: delta-method prose, no bootstrap histogram.
     rng = np.random.default_rng(SEED + 99)
     ca = np.repeat([f"a_{i}" for i in range(6)], 5)
     cb = np.repeat([f"b_{i}" for i in range(6)], 5)
