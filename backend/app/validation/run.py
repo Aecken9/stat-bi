@@ -33,7 +33,9 @@ from app.validation.core import (
     CheckResult,
     Context,
     Mode,
+    git_sha,
     make_context,
+    uncommitted_sources,
 )
 
 RESULTS_PATH = REPO_ROOT / "docs" / "validation" / "results.json"
@@ -188,6 +190,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     mode: Mode = "full" if args.full else "fast"
+    publish = mode == "full" and not args.only
+    if publish and (dirty := uncommitted_sources()):
+        print("commit first: results.json records the git sha of the code that produced it.")
+        print("\n".join(dirty))
+        return 2
     known_failing = _committed_failures()
     ctx = make_context(mode)
     print(f"validation run: mode={mode}, tolerance={TOLERANCE_Z[mode]} MC SE, sha={ctx.sha[:10]}")
@@ -199,7 +206,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"{document['summary']}  runtime {seconds:.0f} s")
     if args.json:
         args.json.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
-    if mode == "full" and not args.only:
+    if publish:
+        if uncommitted_sources() or git_sha() != ctx.sha:
+            print("not written: the code changed during the run")
+            return 2
         write_results(document)
         print(f"wrote {RESULTS_PATH} and {FRONTEND_COPY}")
     failed = [r.id for r in results if not r.passed]

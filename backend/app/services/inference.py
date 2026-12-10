@@ -525,13 +525,17 @@ def _ratio_rows(y: Any, n: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 
 def _clustered_variance(scores: np.ndarray, codes: np.ndarray) -> tuple[float, int]:
-    """G/(G-1) * sum_g (sum_{i in g} s_i)^2 and G, for per-row linearized scores s_i."""
+    """G/(G-1) * sum_g (sum_{i in g} s_i)^2 and G, for per-row linearized scores s_i.
+
+    Scores too large to square give inf without a warning; callers check for a finite result.
+    """
     _, inverse = np.unique(codes, return_inverse=True)
     totals = np.bincount(inverse, weights=scores)
     g = totals.size
     if g < 2:
         return math.nan, g
-    return float(g / (g - 1) * np.sum(totals**2)), g
+    with np.errstate(over="ignore"):
+        return float(g / (g - 1) * np.sum(totals**2)), g
 
 
 def cluster_ratio(

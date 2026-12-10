@@ -21,7 +21,8 @@ uv run python -m app.validation.run --full --jobs 8                     # worker
 
 On Windows run it as `uv run python -m ...` (never an `.exe` shim). A full run takes roughly 10-15 minutes on 4
 workers. Commit the code first, then run `--full`, then commit the two JSON files: the `git_sha` recorded in
-the file is the code that produced it.
+the file is the code that produced it. `--full` refuses to run (or to write) while anything under `backend/app`,
+`backend/pyproject.toml` or `backend/uv.lock` is uncommitted.
 
 ## What is checked
 
