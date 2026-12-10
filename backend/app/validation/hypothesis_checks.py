@@ -272,8 +272,8 @@ def check_clustered_proportion(ctx: Context) -> list[CheckResult]:
 
 
 def check_welch_bca(ctx: Context) -> list[CheckResult]:
-    """Mean difference with a BCa bootstrap interval, from light to heavy tails."""
-    method = "Welch mean difference, BCa bootstrap"
+    """Mean difference with Welch's t interval, from light to heavy tails."""
+    method = "Welch t (cluster-robust t when clustered)"
     n_reps = ctx.reps()
     out: list[CheckResult] = []
 
@@ -356,7 +356,7 @@ def check_welch_bca(ctx: Context) -> list[CheckResult]:
                 ctx, id=cid, module=MODULE, method=method, metric="power",
                 scenario=f"Power curve: normal data, shift {d:g} SD, n = 150 per group",
                 outcomes=run.rejected, band=(max(0.0, analytic - 0.05), min(1.0, analytic + 0.05)),
-                curve="Welch / BCa, normal data, n = 150 per group", effect=d, effect_unit="SD",
+                curve="Welch t, normal data, n = 150 per group", effect=d, effect_unit="SD",
                 detail={"analytic_power": analytic},
                 note="Band = the t-test power +/- 5 points.",
             )
@@ -373,7 +373,7 @@ def check_welch_large(ctx: Context) -> list[CheckResult]:
         lambda rng: (rng.pareto(alpha, 2000), rng.pareto(alpha, 2000), {}), truth=0.0,
     )  # fmt: skip
     return _row(
-        ctx, run, id=cid, method="Welch mean difference, BCa bootstrap",
+        ctx, run, id=cid, method="Welch t (cluster-robust t when clustered)",
         scenario="Pareto tail (index 2.5), no true difference, n = 2,000 per group",
     )  # fmt: skip
 
@@ -527,8 +527,8 @@ def check_mann_whitney(ctx: Context) -> list[CheckResult]:
 
 
 def check_clustered_mean(ctx: Context) -> list[CheckResult]:
-    """Customer-clustered means (cluster-level BCa bootstrap)."""
-    method = "Mean difference, cluster-level BCa"
+    """Customer-clustered means (cluster-robust t)."""
+    method = "Welch t (cluster-robust t when clustered)"
     n_reps = ctx.reps()
 
     def draw(rng: np.random.Generator, clustered: bool) -> Sample:
@@ -544,7 +544,7 @@ def check_clustered_mean(ctx: Context) -> list[CheckResult]:
     )  # fmt: skip
     out += _row(
         ctx, simulate(ctx, "clus-mean-naive", n_reps, lambda rng: draw(rng, False), truth=0.0),
-        id="clus-mean-naive", method="Mean difference, BCa, clusters ignored",
+        id="clus-mean-naive", method="Welch t, clusters ignored",
         scenario=scenario + " (clusters ignored)", role="contrast",
         fpr_band=(0.08, 1.0), cov_band=(0.0, 0.92),
         note="A contrast, not a guarantee: the cost of treating repeat customers as independent.",
@@ -610,7 +610,7 @@ def check_three_state_verdict(ctx: Context) -> list[CheckResult]:
     out.append(
         rate_result(
             ctx, id=f"{cid}-nmc", module=MODULE, method=method, metric="detection",
-            scenario="Means (BCa), threshold 0.5 SD, n = 128 per group, no true change: "
+            scenario="Means (Welch t), threshold 0.5 SD, n = 128 per group, no true change: "
             "share called 'No meaningful change'",
             outcomes=run.states == "no_meaningful_change", band=(0.90, 1.0),
         )
@@ -623,7 +623,7 @@ def check_three_state_verdict(ctx: Context) -> list[CheckResult]:
     out.append(
         rate_result(
             ctx, id=f"{cid}-clear", module=MODULE, method=method, metric="detection",
-            scenario="Means (BCa), threshold 0.5 SD, n = 128 per group, true change 1 SD: "
+            scenario="Means (Welch t), threshold 0.5 SD, n = 128 per group, true change 1 SD: "
             "share called 'Clear change'",
             outcomes=run.states == "clear_change", band=(0.95, 1.0),
         )

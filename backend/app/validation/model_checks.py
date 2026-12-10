@@ -232,7 +232,10 @@ def _gap_sd(phi_free_shock: float = SHOCK_SD) -> float:
 
 def check_event_impact(ctx: Context) -> list[CheckResult]:
     """False positives and coverage of the weekly-gap DiD, and its parallel-trends check."""
-    method = "Difference-in-differences on weekly gaps, t(G - 1)"
+    method = (
+        "Difference-in-differences on weekly gaps, t(G - 1) with the SE widened for AR(1) weeks; "
+        "G - 2 df for balanced windows under 12 weeks"
+    )
     n_reps = ctx.reps()
     out: list[CheckResult] = []
 

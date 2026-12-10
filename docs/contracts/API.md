@@ -357,7 +357,8 @@ assignment column. Wording follows the level: associational verbs ("coincided wi
 - **Request (new, optional):** `threshold` (> 0, in the verdict's unit: pp for a binary metric, metric units for a
   continuous one). Defaults: `converted` 0.5 pp, `gross_revenue` 5 USD; none for every other metric and for uploads
   (then `verdict.threshold`, `tost_p` and `power_at_target` are null). `continuous_method`:
-  `"welch_bca"` (default: Welch on the mean with a BCa bootstrap CI) · `"quantile"` (median difference with a bootstrap
+  `"welch_bca"` (default: Welch t on the mean, cluster-robust t when clustered; the id keeps its old name, and the
+  bootstrap histogram is a plain (cluster) bootstrap that no interval or p-value is read from) · `"quantile"` (median difference with a bootstrap
   CI) · `"mann_whitney"` (explicit only; it tests whether one group tends to be larger, not medians);
   `cluster_by` (uploads: an id column; NovaCart clusters by `customer_id`, anonymous sessions are singletons).
   The options response (`GET /api/statlab/options/{dataset}`) gets optional `hypothesis.cluster_columns: string[]`, the

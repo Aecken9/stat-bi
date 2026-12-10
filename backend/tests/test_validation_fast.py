@@ -85,6 +85,14 @@ def test_check_is_within_its_band(fast_results, check_id):
     )
 
 
+def test_only_the_single_group_mean_is_still_labelled_bca(fast_results):
+    """CCR #26: every mean difference is a Welch or cluster-robust t; one interval is still BCa."""
+    labelled = {
+        cid for cid, r in fast_results.items() if "BCa" in f"{r.method} {r.scenario} {r.curve}"
+    }
+    assert labelled == {"bcamean-lognormal", "bcamean-pareto"}
+
+
 def test_results_do_not_depend_on_the_number_of_workers(fast_results):
     """A replicate draws from its own seed, so one process gives the same rows as several."""
     from app.validation.detector_checks import check_simpson

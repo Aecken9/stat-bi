@@ -27,9 +27,9 @@ the file is the code that produced it.
 
 | Module | Checks (each runs the production function) |
 |---|---|
-| Hypothesis studio | `run_hypothesis_test`: two-proportion (Newcombe), clustered proportion and mean, Welch with BCa on normal, lognormal and Pareto data, median difference, Mann-Whitney / Brunner-Munzel, three-state verdict with a threshold; false-positive rate, coverage, power curves |
+| Hypothesis studio | `run_hypothesis_test`: two-proportion (Newcombe), clustered proportion and mean, Welch t (cluster-robust t when clustered) on normal, lognormal and Pareto data, with similar and very unequal group sizes, the single-group BCa mean interval, median difference, Mann-Whitney / Brunner-Munzel, three-state verdict with a threshold; false-positive rate, coverage, power curves |
 | Simpson detector | `blindspots.simpson` on a six-channel funnel: planted paradox vs three non-paradoxes |
-| Changepoint detector | `stl_decompose` + `cusum_changepoints` as `blindspots.latency_shifts` runs them (STL + block-bootstrap CUSUM, seeded per replicate) and `insights_explore.analytic_level_shift` on flat, trending and autocorrelated series, and on planted steps |
+| Changepoint detector | `stl_decompose` + `cusum_changepoints` as `blindspots.latency_shifts` runs them (STL + block-bootstrap CUSUM, seeded per replicate) and `insights_explore.analytic_level_shift` on flat, trending and autocorrelated series, and on planted steps (for STL + CUSUM, also steps riding on a drift) |
 | Explore scan (BH-FDR) | `segment_vs_rest_candidates` (the uploaded-CSV scan; the NovaCart scan builds its own candidates, so only the shared pass is covered for it) + `finalize_explore_response` (rate and numeric metrics), global-null family-wise rate, and `bh_fdr` on independent and equicorrelated tests |
 | Driver (regression) | `modeling.naive_vs_adjusted` under confounding, heteroskedastic noise and customer clustering |
 | Event Impact | `did.weekly_cells` + `did.estimate_did`: no effect, autocorrelated weeks, few weeks, planted effect, non-parallel trends, the pre-trend check |
@@ -115,5 +115,8 @@ Each entry of `checks`:
 - Bootstrap-based methods are run with 1,000 bootstrap draws in the full run and 300 in the fast run (the app
   uses 5,000), to keep a run affordable.
 - The Explore level-shift scan is run with 399 simulations (the app uses 999).
+- The trend scenarios are straight drifts. The STL + CUSUM detector can also read a bend as a step: on curved
+  (quadratic) drifts of 2 and 4 SD with no break it raised a false alarm on about 12% and 5% of series (500
+  replicates, not part of the harness). It also misses steps that run against the drift.
 - The STL + CUSUM detector is run stage by stage, as `latency_shifts` runs it, so that each replicate can be
   seeded.
