@@ -8,6 +8,9 @@ export type ValidationMetric = 'fpr' | 'coverage' | 'power' | 'fdr' | 'detection
  *  that is expected to miss, shown so a reader can see what the safeguard buys. */
 export type ValidationRole = 'guarantee' | 'contrast';
 
+/** `borderline`: passes only thanks to the simulation-error allowance. */
+export type ValidationVerdict = 'pass' | 'borderline' | 'fail';
+
 export interface ValidationCheck {
   id: string;
   module: string;
@@ -19,6 +22,7 @@ export interface ValidationCheck {
   target_lo: number;
   target_hi: number;
   pass: boolean;
+  verdict: ValidationVerdict;
   n_reps: number;
   seed: number;
   git_sha: string;
@@ -48,6 +52,7 @@ export interface ValidationResults {
     checks: number;
     guarantees: number;
     guarantees_passed: number;
+    guarantees_borderline: number;
     contrasts: number;
     contrasts_passed: number;
   };

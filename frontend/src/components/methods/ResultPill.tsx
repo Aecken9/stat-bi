@@ -5,7 +5,13 @@ const COPY: Record<RowStatus, { label: string; glyph: string; hover: string }> =
   pass: {
     label: 'Within target',
     glyph: '✓',
-    hover: 'The estimate is inside the target band, allowing for simulation noise.',
+    hover: 'The estimate is inside the target band.',
+  },
+  borderline: {
+    label: 'Borderline',
+    glyph: '≈',
+    hover:
+      'The estimate is just outside the target band, by no more than simulation noise could explain.',
   },
   fail: {
     label: 'Outside target',
@@ -44,18 +50,25 @@ function styleFor(status: RowStatus) {
         borderColor: semanticColors.down.solidBg,
         borderStyle: 'solid' as const,
       };
-    case 'contrast-shown':
-    default:
+    case 'borderline':
       return {
         backgroundColor: semanticColors.caution.bg,
         color: semanticColors.caution.fg,
         borderColor: semanticColors.caution.border,
+        borderStyle: 'solid' as const,
+      };
+    case 'contrast-shown':
+    default:
+      return {
+        backgroundColor: semanticColors.neutral.bg,
+        color: semanticColors.neutral.fg,
+        borderColor: semanticColors.neutral.border,
         borderStyle: 'dashed' as const,
       };
   }
 }
 
-/** Pass / fail pill. Colour never carries the result alone: the glyph and the words do too. */
+/** Result pill. Colour never carries the result alone: the glyph and the words do too. */
 export function ResultPill({ status }: { status: RowStatus }) {
   const copy = COPY[status];
   return (

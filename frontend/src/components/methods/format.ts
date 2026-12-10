@@ -77,12 +77,15 @@ export function formatRuntime(seconds: number): string {
   return `${Math.round(seconds / 60)} minutes`;
 }
 
-/** The status a row shows: a guarantee passes or fails; a contrast shows the problem or not. */
-export type RowStatus = 'pass' | 'fail' | 'contrast-shown' | 'contrast-missed';
+/**
+ * The status a row shows: a guarantee is within target, borderline or outside; a contrast shows
+ * the problem or not.
+ */
+export type RowStatus = 'pass' | 'borderline' | 'fail' | 'contrast-shown' | 'contrast-missed';
 
 export function rowStatus(check: ValidationCheck): RowStatus {
   if (check.role === 'contrast') return check.pass ? 'contrast-shown' : 'contrast-missed';
-  return check.pass ? 'pass' : 'fail';
+  return check.verdict;
 }
 
 /**

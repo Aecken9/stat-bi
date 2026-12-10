@@ -9,10 +9,16 @@ interface Check {
   module: string;
   role: 'guarantee' | 'contrast';
   pass: boolean;
+  verdict: 'pass' | 'borderline' | 'fail';
   curve?: string;
 }
 interface Results {
-  summary: { guarantees: number; guarantees_passed: number; checks: number };
+  summary: {
+    guarantees: number;
+    guarantees_passed: number;
+    guarantees_borderline: number;
+    checks: number;
+  };
   checks: Check[];
 }
 
@@ -43,9 +49,9 @@ test('Methods page shows every module with its simulation results', async ({ pag
   await expect(kpiStrip(page)).toHaveCount(0);
 
   // The headline count is the committed one.
-  const { guarantees, guarantees_passed: passed } = results.summary;
+  const { guarantees, guarantees_passed: passed, guarantees_borderline: edge } = results.summary;
   await expect(page.getByTestId('methods-summary-count')).toHaveText(
-    `${passed} of ${guarantees} checks within target`,
+    `${passed - edge} of ${guarantees} checks within target · ${edge} borderline · ${guarantees - passed} outside`,
   );
 
   // Every module has its own section and one row (and one status pill) per check.
@@ -66,6 +72,10 @@ test('Methods page shows every module with its simulation results', async ({ pag
   for (const check of failing) {
     await expect(view.locator(`[data-check-id="${check.id}"] [data-status="fail"]`)).toBeVisible();
   }
+
+  // Borderline rows are labelled as such, not counted as within target.
+  const borderline = results.checks.filter((c) => c.verdict === 'borderline');
+  await expect(view.locator('[data-status="borderline"]')).toHaveCount(borderline.length);
 
   // In-page links move within the page; they must not leave it.
   await view.locator(`a[href="#methods-${slug(modules[modules.length - 1])}"]`).click();

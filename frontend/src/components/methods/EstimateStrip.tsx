@@ -1,6 +1,6 @@
 import type { ValidationCheck } from '../../methods/results';
 import { semanticColors } from '../../theme';
-import { bandText, pct, stripWindow } from './format';
+import { bandText, pct, rowStatus, stripWindow } from './format';
 
 const WIDTH = 132;
 const HEIGHT = 18;
@@ -18,8 +18,13 @@ export function EstimateStrip({ check }: { check: ValidationCheck }) {
   const bandRight = x(check.target_hi);
   const reach = check.tolerance_z * check.mc_se;
   const whisker = [x(check.estimate - reach), x(check.estimate + reach)];
-  const failing = check.role === 'guarantee' ? !check.pass : false;
-  const ink = failing ? semanticColors.down.fg : semanticColors.adjusted.fg;
+  const status = rowStatus(check);
+  const ink =
+    status === 'fail'
+      ? semanticColors.down.fg
+      : status === 'borderline'
+        ? semanticColors.caution.fg
+        : semanticColors.adjusted.fg;
   const label = `Estimate ${pct(check.estimate)}, plus or minus ${pct(check.mc_se)} simulation error; target ${bandText(check)}; axis ${pct(lo, 0)} to ${pct(hi, 0)}`;
   return (
     <div className="tabular-nums flex items-center gap-1 text-[13px] text-ink-muted">

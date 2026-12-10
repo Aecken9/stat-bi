@@ -23,7 +23,9 @@ interface ModuleGroup {
   name: string;
   checks: ValidationCheck[];
   guarantees: number;
-  passed: number;
+  /** Inside the band; `borderline` ones pass only thanks to the allowance. */
+  within: number;
+  borderline: number;
   failed: ValidationCheck[];
 }
 
@@ -46,8 +48,9 @@ function groupByModule(checks: ValidationCheck[]): ModuleGroup[] {
         name,
         checks: group,
         guarantees: guarantees.length,
-        passed: guarantees.filter((c) => c.pass).length,
-        failed: guarantees.filter((c) => !c.pass),
+        within: guarantees.filter((c) => c.verdict === 'pass').length,
+        borderline: guarantees.filter((c) => c.verdict === 'borderline').length,
+        failed: guarantees.filter((c) => c.verdict === 'fail'),
       };
     });
 }
@@ -79,6 +82,7 @@ export function MethodsView({ results = validationResults }: MethodsViewProps) {
   const groups = useMemo(() => groupByModule(results.checks), [results.checks]);
   const failing = groups.flatMap((g) => g.failed);
   const { summary } = results;
+  const within = summary.guarantees_passed - summary.guarantees_borderline;
   const reps = results.replicates;
   const mode = results.mode === 'full' ? 'Full run' : 'Quick run (CI)';
 
@@ -133,7 +137,8 @@ export function MethodsView({ results = validationResults }: MethodsViewProps) {
                   }
             }
           >
-            {summary.guarantees_passed} of {summary.guarantees} checks within target
+            {within} of {summary.guarantees} checks within target ·{' '}
+            {summary.guarantees_borderline} borderline · {failing.length} outside
           </span>
           <span>
             plus {summary.contrasts} contrast cases that are expected to miss, to show why the
@@ -150,7 +155,8 @@ export function MethodsView({ results = validationResults }: MethodsViewProps) {
               >
                 <span className="block font-medium text-ink">{group.name}</span>
                 <span className="tabular-nums text-ink-secondary">
-                  {group.passed} of {group.guarantees} within target
+                  {group.within} of {group.guarantees} within target
+                  {group.borderline > 0 && ` · ${group.borderline} borderline`}
                   {group.failed.length > 0 && (
                     <strong className="font-semibold" style={{ color: semanticColors.down.fg }}>
                       {' '}
@@ -210,16 +216,23 @@ export function MethodsView({ results = validationResults }: MethodsViewProps) {
         <p className="max-w-[78ch] text-[13px] leading-relaxed text-ink-secondary">
           Each estimate carries simulation error, the &ldquo;±&rdquo; value: most are a share of
           simulated runs (binomial standard error), while false-discovery, expected-range and
-          forecast rows average a share within each run (standard error of that average). A row
-          passes when the estimate sits inside the target band after allowing{' '}
-          {results.tolerance_z} standard errors of that noise. The little strip shows the estimate
-          (dot) against the shaded target, with a whisker of that allowance: a row is within
-          target when its whisker reaches the shading. The axis range is printed at each end and
+          forecast rows average a share within each run (standard error of that average). A row is
+          &ldquo;Within target&rdquo; when the estimate sits inside the band,
+          &ldquo;Borderline&rdquo; when it is outside by no more than {results.tolerance_z}{' '}
+          standard errors of that noise, and &ldquo;Outside target&rdquo; beyond that. The little
+          strip shows the estimate (dot) against the shaded target, with a whisker of that
+          allowance. The axis range is printed at each end and
           differs between rows. Contrast rows are cases expected to miss, either a naive shortcut
           or a method used where its assumption is broken, and read &ldquo;Problem shown&rdquo;
           when they do.
         </p>
       </section>
+
+      <p className="max-w-[78ch] text-[13px] leading-relaxed text-ink-secondary">
+        Only the full run, shown here, is the verdict. Every code change also re-runs a quicker
+        version with fewer replicates, as a guard against large regressions; it is too small to
+        catch moderate ones (a false-positive rate near 10% can slip past it).
+      </p>
 
       <section aria-labelledby="methods-power" className="space-y-3">
         <h2 id="methods-power" className="text-sm font-semibold text-ink">
@@ -246,7 +259,9 @@ export function MethodsView({ results = validationResults }: MethodsViewProps) {
               {group.name}
             </h2>
             <span className="tabular-nums text-[13px] text-ink-secondary">
-              {group.passed} of {group.guarantees} within target
+              {group.within} of {group.guarantees} within target
+              {group.borderline > 0 && ` · ${group.borderline} borderline`}
+              {group.failed.length > 0 && ` · ${group.failed.length} outside`}
               {group.checks.length > group.guarantees &&
                 ` · ${group.checks.length - group.guarantees} contrast${group.checks.length - group.guarantees === 1 ? '' : 's'}`}
             </span>
@@ -264,7 +279,10 @@ export function MethodsView({ results = validationResults }: MethodsViewProps) {
         Replicate <em>r</em> of a check draws from the seed sequence [{results.base_seed},
         check id, <em>r</em>]. Targets: false-positive rate {pct(results.bands.fpr?.[0] ?? 0.04, 0)}
         –{pct(results.bands.fpr?.[1] ?? 0.06, 0)} at the 5% level; 95% interval coverage{' '}
-        {pct(results.bands.coverage?.[0] ?? 0.93, 0)}–{pct(results.bands.coverage?.[1] ?? 0.97, 0)}.
+        {pct(results.bands.coverage?.[0] ?? 0.93, 0)}–{pct(results.bands.coverage?.[1] ?? 0.97, 0)}
+        , tightened to {pct(results.bands.null_coverage?.[0] ?? 0.94, 0)}–
+        {pct(results.bands.null_coverage?.[1] ?? 0.96, 0)} where there is no true effect (a miss
+        there is a false positive).
         Regenerate everything with <code className="font-mono">python -m app.validation.run --full</code>{' '}
         from <code className="font-mono">backend/</code> (see docs/validation/README.md).
       </footer>

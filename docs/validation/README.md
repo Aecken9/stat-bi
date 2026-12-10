@@ -52,16 +52,25 @@ Everything is seeded from `SEED = 20261203`. Replicate `r` of check `c` draws fr
 whether the checks run serially or on several processes, and adding a check never shifts another check's data.
 
 An estimate is a share of replicates, so it has Monte Carlo (MC) error: the binomial standard error
-`sqrt(p(1-p)/R)`, evaluated at the Agresti-Coull shrunk rate `p = (k+1)/(R+2)` so it is never zero at 0% or 100%.
+`sqrt(p(1-p)/R)`, evaluated at the Laplace-adjusted rate `p = (k+1)/(R+2)` so it is never zero at 0% or 100%.
 Rates averaged across replicates (false discovery proportion, share of a forecast horizon covered) use
 `sd / sqrt(R)` instead. A check **passes** when the estimate lies inside its target band widened by `z` MC
 standard errors on each side: `z = 3` in `--fast` (few replicates, wide error) and `z = 2` in `--full`.
+
+Its `verdict` is `pass` (estimate inside the band itself), `borderline` (a guarantee that passes only thanks to
+that allowance) or `fail`. Coverage in a scenario with **no true effect** is held to 94-96%, the mirror image of
+the 4-6% false-positive band, because missing a true zero and raising a false alarm are the same event.
+
+**Only the full run is the verdict.** `--fast` is a regression guard: at 250 replicates and `z = 3` a method
+with about 10.5% false positives still passes it. Known failures are the exception, and are checked against the
+raw band.
 
 ## `results.json` schema (version 1)
 
 Top level: `schema_version`, `mode` (`fast`/`full`), `run_date`, `git_sha`, `base_seed`, `seed_scheme`,
 `tolerance_z`, `replicates` (per speed class), `bands`, `runtime_seconds`, `summary`
-(`checks`, `guarantees`, `guarantees_passed`, `contrasts`, `contrasts_passed`), `checks`.
+(`checks`, `guarantees`, `guarantees_passed` (borderline included), `guarantees_borderline`, `contrasts`,
+`contrasts_passed`), `checks`.
 
 Each entry of `checks`:
 
@@ -73,6 +82,7 @@ Each entry of `checks`:
 | `estimate`, `mc_se` | proportion in 0..1 and its Monte Carlo standard error |
 | `target_lo`, `target_hi` | the target band (`0` / `1` for a one-sided band) |
 | `pass` | estimate inside the band widened by `tolerance_z` MC standard errors |
+| `verdict` | `pass`, `borderline` or `fail` (see above) |
 | `role` | `guarantee` or `contrast` |
 | `n_reps`, `seed`, `git_sha`, `run_date`, `tolerance_z` | provenance |
 | `note`, `detail` | optional explanation and extra numbers (analytic power, mean estimate, true discovery rate) |
@@ -88,6 +98,8 @@ Each entry of `checks`:
   guarantees that miss their band in the committed full run are listed there by hand and marked
   `xfail(strict=True)`, with the numbers as the reason. Adding or removing one is a deliberate edit. The fast
   run is too small to be sure of noticing a fix: after changing a method, re-run `--full`.
+- In CI the fast suite runs once, as the `validation` job; the `backend` job skips that file. A plain
+  `pytest -q` in `backend/` still includes it.
 
 ## Known limits of the simulations
 
@@ -96,10 +108,10 @@ Each entry of `checks`:
 - `--fast` is a regression guard: with 80-250 replicates it can only catch a method that is clearly off.
   The verdict is the full run.
 - Where no effect is planted, a false-positive row and a coverage row can be the same event counted twice
-  (a 95% interval excludes zero exactly when p < 0.05). The two bands differ in width, so one can pass while
-  the other fails. Count findings by scenario, not by row.
-- The lognormal Welch null scenario runs at least 1,000 replicates even in `--fast`, because its excess
-  false-positive rate is too small to show in fewer.
+  (a 95% interval excludes zero exactly when p < 0.05), so their bands mirror each other. Count findings by
+  scenario, not by row.
+- The lognormal (n = 200) and Pareto n = 2,000 Welch null scenarios run at least 1,000 replicates even in
+  `--fast`, because their excess false-positive rate is too small to show reliably in fewer.
 - Bootstrap-based methods are run with 1,000 bootstrap draws in the full run and 300 in the fast run (the app
   uses 5,000), to keep a run affordable.
 - The Explore level-shift scan is run with 399 simulations (the app uses 999).

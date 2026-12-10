@@ -19,13 +19,18 @@
     "coverage": [
       0.93,
       0.97
+    ],
+    "null_coverage": [
+      0.94,
+      0.96
     ]
   },
   "runtime_seconds": 1749.3,
   "summary": {
-    "checks": 97,
-    "guarantees": 87,
-    "guarantees_passed": 80,
+    "checks": 99,
+    "guarantees": 89,
+    "guarantees_passed": 79,
+    "guarantees_borderline": 6,
     "contrasts": 10,
     "contrasts_passed": 10
   },
@@ -48,7 +53,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "prop-null-cov",
@@ -58,8 +64,8 @@
       "metric": "coverage",
       "estimate": 0.949,
       "mc_se": 0.00494,
-      "target_lo": 0.93,
-      "target_hi": 0.97,
+      "target_lo": 0.94,
+      "target_hi": 0.96,
       "n_reps": 2000,
       "seed": 20261203,
       "git_sha": "fa6ccfd2cb5219ea1cfacf6af3740887a38ae97e",
@@ -68,7 +74,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "prop-null-rare-fpr",
@@ -88,7 +95,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "prop-null-rare-cov",
@@ -98,8 +106,8 @@
       "metric": "coverage",
       "estimate": 0.96,
       "mc_se": 0.004406,
-      "target_lo": 0.93,
-      "target_hi": 0.97,
+      "target_lo": 0.94,
+      "target_hi": 0.96,
       "n_reps": 2000,
       "seed": 20261203,
       "git_sha": "fa6ccfd2cb5219ea1cfacf6af3740887a38ae97e",
@@ -108,7 +116,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "prop-alt-cov",
@@ -128,7 +137,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "prop-power-1",
@@ -153,7 +163,8 @@
       "detail": {
         "analytic_power": 0.243774
       },
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "prop-power-1.5",
@@ -178,7 +189,8 @@
       "detail": {
         "analytic_power": 0.466851
       },
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "prop-power-2",
@@ -203,7 +215,8 @@
       "detail": {
         "analytic_power": 0.697794
       },
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "prop-power-2.5",
@@ -228,7 +241,8 @@
       "detail": {
         "analytic_power": 0.866225
       },
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "clus-prop-fpr",
@@ -248,7 +262,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "clus-prop-cov",
@@ -258,8 +273,8 @@
       "metric": "coverage",
       "estimate": 0.9465,
       "mc_se": 0.005052,
-      "target_lo": 0.93,
-      "target_hi": 0.97,
+      "target_lo": 0.94,
+      "target_hi": 0.96,
       "n_reps": 2000,
       "seed": 20261203,
       "git_sha": "fa6ccfd2cb5219ea1cfacf6af3740887a38ae97e",
@@ -268,7 +283,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "clus-prop-naive-fpr",
@@ -288,7 +304,8 @@
       "tolerance_z": 2.0,
       "note": "A contrast, not a guarantee: it shows how far a test that treats sessions as independent over-rejects when repeat customers share outcomes.",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "clus-prop-naive-cov",
@@ -308,7 +325,8 @@
       "tolerance_z": 2.0,
       "note": "A contrast, not a guarantee: it shows how far a test that treats sessions as independent over-rejects when repeat customers share outcomes.",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "clus-prop-crossed-fpr",
@@ -328,7 +346,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "clus-prop-crossed-cov",
@@ -338,8 +357,8 @@
       "metric": "coverage",
       "estimate": 0.955,
       "mc_se": 0.004658,
-      "target_lo": 0.93,
-      "target_hi": 0.97,
+      "target_lo": 0.94,
+      "target_hi": 0.96,
       "n_reps": 2000,
       "seed": 20261203,
       "git_sha": "fa6ccfd2cb5219ea1cfacf6af3740887a38ae97e",
@@ -348,7 +367,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "welch-normal-fpr",
@@ -368,7 +388,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "borderline"
     },
     {
       "id": "welch-normal-cov",
@@ -378,8 +399,8 @@
       "metric": "coverage",
       "estimate": 0.9395,
       "mc_se": 0.005349,
-      "target_lo": 0.93,
-      "target_hi": 0.97,
+      "target_lo": 0.94,
+      "target_hi": 0.96,
       "n_reps": 2000,
       "seed": 20261203,
       "git_sha": "fa6ccfd2cb5219ea1cfacf6af3740887a38ae97e",
@@ -388,7 +409,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "borderline"
     },
     {
       "id": "welch-lognormal-fpr",
@@ -408,7 +430,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": false
+      "pass": false,
+      "verdict": "fail"
     },
     {
       "id": "welch-lognormal-cov",
@@ -418,8 +441,8 @@
       "metric": "coverage",
       "estimate": 0.925,
       "mc_se": 0.005905,
-      "target_lo": 0.93,
-      "target_hi": 0.97,
+      "target_lo": 0.94,
+      "target_hi": 0.96,
       "n_reps": 2000,
       "seed": 20261203,
       "git_sha": "fa6ccfd2cb5219ea1cfacf6af3740887a38ae97e",
@@ -428,7 +451,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": false,
+      "verdict": "fail"
     },
     {
       "id": "welch-lognormal-alt-cov",
@@ -448,7 +472,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "borderline"
     },
     {
       "id": "welch-pareto-fpr",
@@ -468,7 +493,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": false
+      "pass": false,
+      "verdict": "fail"
     },
     {
       "id": "welch-pareto-cov",
@@ -478,8 +504,8 @@
       "metric": "coverage",
       "estimate": 0.908,
       "mc_se": 0.006476,
-      "target_lo": 0.93,
-      "target_hi": 0.97,
+      "target_lo": 0.94,
+      "target_hi": 0.96,
       "n_reps": 2000,
       "seed": 20261203,
       "git_sha": "fa6ccfd2cb5219ea1cfacf6af3740887a38ae97e",
@@ -488,7 +514,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": false
+      "pass": false,
+      "verdict": "fail"
     },
     {
       "id": "welch-pareto-alt-cov",
@@ -508,7 +535,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": false
+      "pass": false,
+      "verdict": "fail"
     },
     {
       "id": "welch-power-0.15",
@@ -533,7 +561,8 @@
       "detail": {
         "analytic_power": 0.253557
       },
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "welch-power-0.25",
@@ -558,7 +587,8 @@
       "detail": {
         "analytic_power": 0.578543
       },
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "welch-power-0.35",
@@ -583,7 +613,8 @@
       "detail": {
         "analytic_power": 0.855733
       },
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "welch-power-0.45",
@@ -608,7 +639,50 @@
       "detail": {
         "analytic_power": 0.972858
       },
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
+    },
+    {
+      "id": "welch-pareto-large-fpr",
+      "module": "Hypothesis studio",
+      "method": "Welch mean difference, BCa bootstrap",
+      "scenario": "Pareto tail (index 2.5), no true difference, n = 2,000 per group",
+      "metric": "fpr",
+      "estimate": 0.08,
+      "mc_se": 0.006081,
+      "target_lo": 0.04,
+      "target_hi": 0.06,
+      "n_reps": 2000,
+      "seed": 20261203,
+      "git_sha": "14d1f705df7f29c41596e7e8c75951aa12d2f698",
+      "run_date": "2026-12-10",
+      "role": "guarantee",
+      "tolerance_z": 2.0,
+      "note": "",
+      "detail": {},
+      "pass": false,
+      "verdict": "fail"
+    },
+    {
+      "id": "welch-pareto-large-cov",
+      "module": "Hypothesis studio",
+      "method": "Welch mean difference, BCa bootstrap",
+      "scenario": "Pareto tail (index 2.5), no true difference, n = 2,000 per group",
+      "metric": "coverage",
+      "estimate": 0.92,
+      "mc_se": 0.006081,
+      "target_lo": 0.94,
+      "target_hi": 0.96,
+      "n_reps": 2000,
+      "seed": 20261203,
+      "git_sha": "14d1f705df7f29c41596e7e8c75951aa12d2f698",
+      "run_date": "2026-12-10",
+      "role": "guarantee",
+      "tolerance_z": 2.0,
+      "note": "",
+      "detail": {},
+      "pass": false,
+      "verdict": "fail"
     },
     {
       "id": "median-lognormal-fpr",
@@ -628,7 +702,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "median-lognormal-cov",
@@ -638,8 +713,8 @@
       "metric": "coverage",
       "estimate": 0.952,
       "mc_se": 0.004801,
-      "target_lo": 0.93,
-      "target_hi": 0.97,
+      "target_lo": 0.94,
+      "target_hi": 0.96,
       "n_reps": 2000,
       "seed": 20261203,
       "git_sha": "fa6ccfd2cb5219ea1cfacf6af3740887a38ae97e",
@@ -648,7 +723,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "median-lognormal-alt-cov",
@@ -668,7 +744,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "bcamean-lognormal",
@@ -688,7 +765,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "borderline"
     },
     {
       "id": "bcamean-pareto",
@@ -708,7 +786,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "mw-null-fpr",
@@ -728,7 +807,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "mw-null-cov",
@@ -738,8 +818,8 @@
       "metric": "coverage",
       "estimate": 0.949,
       "mc_se": 0.00494,
-      "target_lo": 0.93,
-      "target_hi": 0.97,
+      "target_lo": 0.94,
+      "target_hi": 0.96,
       "n_reps": 2000,
       "seed": 20261203,
       "git_sha": "fa6ccfd2cb5219ea1cfacf6af3740887a38ae97e",
@@ -748,7 +828,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "mw-unequal-spread-fpr",
@@ -768,7 +849,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "mw-unequal-spread-cov",
@@ -778,8 +860,8 @@
       "metric": "coverage",
       "estimate": 0.954,
       "mc_se": 0.004706,
-      "target_lo": 0.93,
-      "target_hi": 0.97,
+      "target_lo": 0.94,
+      "target_hi": 0.96,
       "n_reps": 2000,
       "seed": 20261203,
       "git_sha": "fa6ccfd2cb5219ea1cfacf6af3740887a38ae97e",
@@ -788,7 +870,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "mw-alt-cov",
@@ -808,7 +891,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "mw-power-0.15",
@@ -833,7 +917,8 @@
       "detail": {
         "t_test_power": 0.253557
       },
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "mw-power-0.25",
@@ -858,7 +943,8 @@
       "detail": {
         "t_test_power": 0.578543
       },
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "mw-power-0.35",
@@ -883,7 +969,8 @@
       "detail": {
         "t_test_power": 0.855733
       },
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "mw-power-0.45",
@@ -908,7 +995,8 @@
       "detail": {
         "t_test_power": 0.972858
       },
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "clus-mean-fpr",
@@ -928,7 +1016,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "clus-mean-cov",
@@ -938,8 +1027,8 @@
       "metric": "coverage",
       "estimate": 0.945,
       "mc_se": 0.005117,
-      "target_lo": 0.93,
-      "target_hi": 0.97,
+      "target_lo": 0.94,
+      "target_hi": 0.96,
       "n_reps": 2000,
       "seed": 20261203,
       "git_sha": "fa6ccfd2cb5219ea1cfacf6af3740887a38ae97e",
@@ -948,7 +1037,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "clus-mean-naive-fpr",
@@ -968,7 +1058,8 @@
       "tolerance_z": 2.0,
       "note": "A contrast, not a guarantee: the cost of treating repeat customers as independent.",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "clus-mean-naive-cov",
@@ -988,7 +1079,8 @@
       "tolerance_z": 2.0,
       "note": "A contrast, not a guarantee: the cost of treating repeat customers as independent.",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "verdict-null-nmc",
@@ -1008,7 +1100,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "verdict-null-false-clear",
@@ -1028,7 +1121,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "verdict-edge-false-equivalence",
@@ -1048,7 +1142,8 @@
       "tolerance_z": 2.0,
       "note": "Equivalence is only claimed when the whole interval sits inside the threshold, so a change at the threshold should almost never be waved through (about 2.5%).",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "verdict-big-clear",
@@ -1068,7 +1163,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "verdict-mean-null-nmc",
@@ -1088,7 +1184,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "verdict-mean-big-clear",
@@ -1108,7 +1205,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "simpson-planted",
@@ -1128,7 +1226,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "simpson-none-mix",
@@ -1148,7 +1247,8 @@
       "tolerance_z": 2.0,
       "note": "By chance all 6 channels rise with probability 1/64 (1.6%).",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "simpson-none-rise",
@@ -1168,7 +1268,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "simpson-none-mixed",
@@ -1188,7 +1289,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "cp-stl-flat-fa",
@@ -1208,7 +1310,8 @@
       "tolerance_z": 2.0,
       "note": "False alarm = any break reported on a series with none.",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "cp-stl-trend-fa",
@@ -1228,7 +1331,8 @@
       "tolerance_z": 2.0,
       "note": "False alarm = any break reported on a series with none.",
       "detail": {},
-      "pass": false
+      "pass": false,
+      "verdict": "fail"
     },
     {
       "id": "cp-stl-ar1-fa",
@@ -1248,7 +1352,8 @@
       "tolerance_z": 2.0,
       "note": "False alarm = any break reported on a series with none.",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "cp-stl-step1.5-det",
@@ -1268,7 +1373,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "cp-stl-step3-det",
@@ -1288,7 +1394,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "cp-scan-flat-fa",
@@ -1308,7 +1415,8 @@
       "tolerance_z": 2.0,
       "note": "False alarm = any break reported on a series with none.",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "cp-scan-trend-fa",
@@ -1328,7 +1436,8 @@
       "tolerance_z": 2.0,
       "note": "False alarm = any break reported on a series with none.",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "cp-scan-ar1-fa",
@@ -1348,7 +1457,8 @@
       "tolerance_z": 2.0,
       "note": "False alarm = any break reported on a series with none.",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "cp-scan-step1.5-det",
@@ -1368,7 +1478,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "cp-scan-step3-det",
@@ -1388,7 +1499,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "explore-fdr-rate",
@@ -1410,7 +1522,8 @@
       "detail": {
         "true_discovery_rate": 0.895875
       },
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "explore-fdr-mean",
@@ -1432,7 +1545,8 @@
       "detail": {
         "true_discovery_rate": 0.9885
       },
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "explore-fdr-global-null",
@@ -1452,7 +1566,8 @@
       "tolerance_z": 2.0,
       "note": "Under a global null, BH controls the chance of any false discovery at q.",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "borderline"
     },
     {
       "id": "bh-independent",
@@ -1472,7 +1587,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "bh-correlated",
@@ -1492,7 +1608,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "driver-confounded-adj-cov",
@@ -1515,7 +1632,8 @@
         "mean_estimate": -2.001342,
         "truth": -2.0
       },
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "driver-confounded-naive-cov",
@@ -1538,7 +1656,8 @@
         "mean_estimate": 0.994961,
         "truth": -2.0
       },
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "driver-null-adj-fpr",
@@ -1558,7 +1677,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "driver-null-naive-fpr",
@@ -1578,7 +1698,8 @@
       "tolerance_z": 2.0,
       "note": "A contrast: confounding alone makes the naive comparison 'significant'.",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "driver-hetero-adj-cov",
@@ -1598,7 +1719,8 @@
       "tolerance_z": 2.0,
       "note": "Breusch-Pagan switches the tables to HC3 robust errors when variance is unequal.",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "driver-clustered-adj-cov",
@@ -1618,7 +1740,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "driver-clustered-ignored-cov",
@@ -1638,7 +1761,8 @@
       "tolerance_z": 2.0,
       "note": "A contrast: repeat orders from one customer are not independent evidence.",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "did-null-fpr",
@@ -1658,7 +1782,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "did-null-cov",
@@ -1668,8 +1793,8 @@
       "metric": "coverage",
       "estimate": 0.953,
       "mc_se": 0.004754,
-      "target_lo": 0.93,
-      "target_hi": 0.97,
+      "target_lo": 0.94,
+      "target_hi": 0.96,
       "n_reps": 2000,
       "seed": 20261203,
       "git_sha": "fa6ccfd2cb5219ea1cfacf6af3740887a38ae97e",
@@ -1678,7 +1803,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "did-null-ar1-fpr",
@@ -1698,7 +1824,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": false
+      "pass": false,
+      "verdict": "fail"
     },
     {
       "id": "did-null-ar1-cov",
@@ -1708,8 +1835,8 @@
       "metric": "coverage",
       "estimate": 0.913,
       "mc_se": 0.006316,
-      "target_lo": 0.93,
-      "target_hi": 0.97,
+      "target_lo": 0.94,
+      "target_hi": 0.96,
       "n_reps": 2000,
       "seed": 20261203,
       "git_sha": "fa6ccfd2cb5219ea1cfacf6af3740887a38ae97e",
@@ -1718,7 +1845,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": false
+      "pass": false,
+      "verdict": "fail"
     },
     {
       "id": "did-null-short-fpr",
@@ -1738,7 +1866,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "did-null-short-cov",
@@ -1748,8 +1877,8 @@
       "metric": "coverage",
       "estimate": 0.948,
       "mc_se": 0.004985,
-      "target_lo": 0.93,
-      "target_hi": 0.97,
+      "target_lo": 0.94,
+      "target_hi": 0.96,
       "n_reps": 2000,
       "seed": 20261203,
       "git_sha": "fa6ccfd2cb5219ea1cfacf6af3740887a38ae97e",
@@ -1758,7 +1887,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "did-effect-cov",
@@ -1778,7 +1908,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "did-effect-power",
@@ -1800,7 +1931,8 @@
       "detail": {
         "analytic_power": 0.87063
       },
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "did-trend-1-fpr",
@@ -1820,7 +1952,8 @@
       "tolerance_z": 2.0,
       "note": "A contrast: with non-parallel trends the estimate is biased (by about 8, against a baseline of 100), so the page relies on the pre-trend check below to warn the reader.",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "did-trend-1-pretest",
@@ -1842,7 +1975,8 @@
       "detail": {
         "analytic_power": 0.148589
       },
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "did-trend-3-fpr",
@@ -1862,7 +1996,8 @@
       "tolerance_z": 2.0,
       "note": "A contrast: with non-parallel trends the estimate is biased (by about 24, against a baseline of 100), so the page relies on the pre-trend check below to warn the reader.",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "did-trend-3-pretest",
@@ -1884,7 +2019,8 @@
       "detail": {
         "analytic_power": 0.763773
       },
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "did-parallel-pretest-fpr",
@@ -1904,7 +2040,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "band-rate",
@@ -1924,7 +2061,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "band-flow",
@@ -1944,7 +2082,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "band-trend",
@@ -1964,7 +2103,8 @@
       "tolerance_z": 2.0,
       "note": "A contrast: a trailing band assumes a steady level, so on a clear trend it covers less than 95%. That is why a point outside it means 'unusual for the recent past', not 'broken'.",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "fc-iid-95",
@@ -1984,7 +2124,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "fc-iid-80",
@@ -2004,7 +2145,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "fc-ar1-95",
@@ -2024,7 +2166,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "pass"
     },
     {
       "id": "fc-ar1-80",
@@ -2044,7 +2187,8 @@
       "tolerance_z": 2.0,
       "note": "",
       "detail": {},
-      "pass": true
+      "pass": true,
+      "verdict": "borderline"
     }
   ]
 }
