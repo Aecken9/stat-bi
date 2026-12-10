@@ -580,3 +580,17 @@ def test_small_cluster_welch_fallback_prose_and_zero_se_tost():
     )
     assert out_eq.verdict.state == "no_meaningful_change"
     assert out_eq.verdict.tost_p == 0.0
+
+
+def test_clustered_rate_histogram_is_in_percentage_points_like_the_estimate():
+    rng = np.random.default_rng(SEED)
+    ca, cb = np.repeat(np.arange(100), 5), np.repeat(np.arange(100, 200), 5)
+    a, b = rng.binomial(1, 0.2, 500).astype(float), rng.binomial(1, 0.3, 500).astype(float)
+    res = run_hypothesis_test(
+        a, b, cluster_a=ca, cluster_b=cb, cluster_by="customer_id", n_boot=1000
+    )
+    hist = res.charts["bootstrap_diff_pp"]
+    centres = (np.array(hist["bin_edges"][:-1]) + np.array(hist["bin_edges"][1:])) / 2
+    mean = float(np.average(centres, weights=hist["counts"]))
+    assert res.result["diff_pp"] == pytest.approx(100 * (b.mean() - a.mean()))
+    assert mean == pytest.approx(res.result["diff_pp"], abs=0.5)  # 100x too small without scale

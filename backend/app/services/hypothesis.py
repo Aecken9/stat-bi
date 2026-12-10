@@ -1507,7 +1507,9 @@ def run_hypothesis_test(
                 reason_parts.append(
                     f"using cluster-robust delta-method standard errors clustered by {cluster_by}."
                 )
-                draws = _cluster_difference_draws(values_a, values_b, ca, cb, n_boot, seed)
+                draws = _cluster_difference_draws(
+                    values_a, values_b, ca, cb, n_boot, seed, scale=100.0
+                )
                 notes = (
                     f"Confidence interval, p-value, and TOST use the same cluster-robust "
                     f"delta-method estimator clustered by {cluster_by} "
