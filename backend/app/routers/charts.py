@@ -269,7 +269,8 @@ def _finite(value: float) -> float | None:
 def campaigns(
     queries: Queries, filters: Filters, lens: Lens, options: ChartOptions | None = None
 ) -> Chart:
-    frame = queries.run(bi_queries.get_campaigns, filters)
+    # A campaign that spent in the window without a session stays on the leaderboard.
+    frame = queries.run(bi_queries.get_campaigns, filters, include_idle=True)
     # Spend can only be attributed by date and channel, so a ratio would mislead otherwise.
     spend_matches = not (filters.regions or filters.devices or filters.tiers)
     data = {
@@ -282,7 +283,7 @@ def campaigns(
                 "end_date": iso(r.end_date),
                 "sessions": int(r.sessions),
                 "orders": int(r.orders),
-                "conversion_pct": float(r.conversion_pct),
+                "conversion_pct": None if r.sessions == 0 else float(r.conversion_pct),
                 "spend": float(r.spend),
                 "revenue": float(r.revenue),
                 "roi": float(r.roi) if spend_matches else None,
@@ -295,6 +296,7 @@ def campaigns(
         "comparison_window": None if start > end else f"{range_name(start, end)} · whole range",
         "evidence_level": "descriptive",
     }
+    frame = frame[frame["sessions"] > 0].reset_index(drop=True)  # statistics need trials
     if lens == "traditional" or len(frame) < 2:  # nothing to shrink toward
         return data, None, _present(card)
     result = campaign_shrinkage(frame)
@@ -342,7 +344,8 @@ def _add_hierarchy(
     overlay["hierarchy"] = {
         "level": "channel",
         "method": "Campaigns shrunk toward their channel, channels toward the overall rate "
-        "(two-level normal model on the empirical logit, REML)",
+        "(two-level normal model on the empirical logit; REML, with the spread between "
+        "campaigns penalized so it is not estimated as zero)",
         "tau_pp": 0.0 if tau_at_zero else tree.tau_pp,
         "tau_at_zero": tau_at_zero,
         "tau_ci_pp": None if None in tau_ci else list(tau_ci),

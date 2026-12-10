@@ -47,6 +47,13 @@ SMALL_CELL_MIN_ORDERS = 5
 # Default smallest change worth acting on: 5% of the previous period's |value| (the same 5%
 # default the per-day flows use).
 VERDICT_THRESHOLD_PCT = 5.0
+# ...but never below this many USD per session. Net contribution per session passes through
+# zero at break-even, where 5% of the previous value shrinks to nothing: every cent of change then
+# reads as meaningful (or, at exactly zero, no threshold at all). A quarter per session is about
+# 3% of NovaCart's whole-year net contribution per session ($8.48), roughly $1,200 a month at its
+# ~4,900 sessions a month: the smallest swing worth a decision. A design decision for the
+# orchestrator to confirm (W7a).
+VERDICT_FLOOR_USD = 0.25
 
 
 @dataclass(frozen=True)
@@ -379,6 +386,7 @@ def economics_period_verdict(
     curr_margins: np.ndarray,
     spend_hidden: bool,
     threshold_pct: float = VERDICT_THRESHOLD_PCT,
+    floor_usd: float = VERDICT_FLOOR_USD,
     n_boot: int = N_BOOT_VERDICT,
     seed: int = SEED,
 ) -> dict[str, Any]:
@@ -387,7 +395,8 @@ def economics_period_verdict(
     Uses a seeded session-level bootstrap (``SEED = 20261203``) for the difference
     ``current - previous`` and maps it to Wave 5 ``Verdict`` via ``services/inference.verdict``.
     The smallest change worth acting on is ``threshold_pct`` percent (default 5) of the previous
-    period's absolute value; with a previous value of ~0 there is no equivalence test.
+    period's absolute value, but never less than ``floor_usd`` (default $0.25) per session, so a
+    previous value near break-even keeps a usable equivalence margin instead of a vanishing one.
     """
     metric_name = "margin per session" if spend_hidden else "net contribution per session"
 
@@ -419,9 +428,8 @@ def economics_period_verdict(
     prev_val = (float(prev_margins.sum()) - p_spend) / prev_sessions
     curr_val = (float(curr_margins.sum()) - c_spend) / curr_sessions
     diff = curr_val - prev_val
-    threshold: float | None = threshold_pct / 100.0 * abs(prev_val)
-    if threshold is not None and threshold <= 1e-9:
-        threshold = None  # a previous value of ~0 gives no scale for "small"
+    relative_threshold = threshold_pct / 100.0 * abs(prev_val)
+    threshold = max(relative_threshold, floor_usd)
     rel_pct = 100.0 * (diff / abs(prev_val)) if abs(prev_val) > 1e-12 else None
 
     rng = np.random.default_rng(seed)
@@ -447,12 +455,10 @@ def economics_period_verdict(
     p_floor = 1.0 / (n_boot + 1)
     p_value = max(p_floor, p_value)
 
-    tost_p: float | None = None
-    if threshold is not None:
-        # Bootstrap TOST: the larger of the two one-sided tail shares beyond +/-threshold.
-        p_lower = (int(np.sum(diffs <= -threshold)) + 1) / (n_boot + 1)
-        p_upper = (int(np.sum(diffs >= threshold)) + 1) / (n_boot + 1)
-        tost_p = float(min(1.0, max(p_lower, p_upper)))
+    # Bootstrap TOST: the larger of the two one-sided tail shares beyond +/-threshold.
+    p_lower = (int(np.sum(diffs <= -threshold)) + 1) / (n_boot + 1)
+    p_upper = (int(np.sum(diffs >= threshold)) + 1) / (n_boot + 1)
+    tost_p: float | None = float(min(1.0, max(p_lower, p_upper)))
 
     verdict_res = inf.verdict(
         diff,
@@ -471,8 +477,10 @@ def economics_period_verdict(
         + (
             f"no-meaningful-change threshold +/-${threshold:.2f} "
             f"({threshold_pct:g}% of the previous period's ${abs(prev_val):.2f})"
-            if threshold is not None
-            else "no equivalence threshold (previous value is zero)"
+            if relative_threshold >= floor_usd
+            else f"no-meaningful-change threshold +/-${threshold:.2f} "
+            f"(the ${floor_usd:.2f} per session floor: {threshold_pct:g}% of the previous "
+            f"period's ${abs(prev_val):.2f} is smaller)"
         )
     )
     return {

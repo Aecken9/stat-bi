@@ -2,7 +2,8 @@
 
 The design is pinned in API.md Wave 6 pin 3: weekly treated-minus-control gaps over relative-week
 bins, ATT = mean(post gaps) - mean(pre gaps) with Welch SE and t(G - 1), leads/lags against
-rel_period -1 with SE s_gap * sqrt(2) and t(G - 2), and a slope t-test on the pre gaps.
+rel_period -1 with SE s_gap * sqrt(2) and t(G - 2), and a slope t-test on the pre gaps. With
+fewer than 12 bins the interval, p-value and TOST use Welch-Satterthwaite df (W7a).
 """
 
 import datetime as dt
@@ -193,15 +194,95 @@ def test_diverging_pre_trend_fails_the_check_and_the_assumption():
     assert "Caution" in payload["interpretation"]["executive"]["takeaway"]
 
 
-def test_few_clusters_use_t_g_minus_1_and_fail_enough_clusters():
+def test_enough_clusters_keep_the_t_g_minus_1_interval():
+    rng = np.random.default_rng(SEED)
+    cells = cells_of(panel(rng, step=50, pre_weeks=6, post_weeks=6), 6, 6)
+    est = did.estimate_did(cells)
+    assert (est.n_clusters, est.df, est.few_clusters) == (12, 11, False)
+    assert est.ci_high - est.att == pytest.approx(stats.t.isf(0.025, 11) * est.se)
+    payload = response(est, cells, 6, 6)
+    assert by_name(payload)["Enough clusters for relative-week inference"]["passed"] is True
+    assert "Satterthwaite" not in payload["verdict"]["method"]
+    assert "t(df = 11)" in payload["verdict"]["method"]
+    notes = payload["interpretation"]["details"]["notes"]
+    assert "df = 11, from the number of weekly clusters minus 1" in notes
+
+
+def welch_df(pre: np.ndarray, post: np.ndarray) -> float:
+    """The textbook Welch-Satterthwaite formula."""
+    a, b = pre.var(ddof=1) / pre.size, post.var(ddof=1) / post.size
+    return float((a + b) ** 2 / (a**2 / (pre.size - 1) + b**2 / (post.size - 1)))
+
+
+@pytest.mark.parametrize(("pre_weeks", "post_weeks"), [(4, 4), (3, 6), (5, 6)])
+def test_few_clusters_use_welch_satterthwaite_df(pre_weeks, post_weeks):
+    rng = np.random.default_rng(SEED)
+    panel_ = panel(rng, step=50, pre_weeks=pre_weeks, post_weeks=post_weeks)
+    cells = cells_of(panel_, pre_weeks, post_weeks)
+    est = did.estimate_did(cells)
+    gap = (cells["treated_value"] - cells["control_value"]).to_numpy()
+    post = cells["rel_period"].to_numpy() >= 0
+    welch = stats.ttest_ind(gap[post], gap[~post], equal_var=False)  # an independent oracle
+    low, high = welch.confidence_interval(0.95)
+    assert est.few_clusters and est.df == pytest.approx(welch.df)
+    assert est.df == pytest.approx(welch_df(gap[~post], gap[post]))
+    assert est.df < est.n_clusters - 1  # so the interval is wider than t(G - 1)
+    assert est.p_value == pytest.approx(welch.pvalue)
+    assert (est.ci_low, est.ci_high) == pytest.approx((low, high))
+
+
+def test_few_clusters_say_which_df_they_used_and_fail_enough_clusters():
     rng = np.random.default_rng(SEED)
     cells = cells_of(panel(rng, step=50, pre_weeks=4, post_weeks=4), 4, 4)
     est = did.estimate_did(cells)
-    assert (est.n_clusters, est.df) == (8, 7)
-    q = stats.t.isf(0.025, 7)
-    assert est.ci_high - est.att == pytest.approx(q * est.se)
+    shown = f"{est.df:.1f}"
     payload = response(est, cells, 4, 4)
-    assert by_name(payload)["Enough clusters for relative-week inference"]["passed"] is False
+    assert payload["df"] == pytest.approx(est.df) and not float(payload["df"]).is_integer()
+    check = by_name(payload)["Enough clusters for relative-week inference"]
+    assert check["passed"] is False
+    assert f"Welch-Satterthwaite df ({shown}) instead of t(7)" in check["note"]
+    assert f"t(df = {shown}, Welch-Satterthwaite)" in payload["verdict"]["method"]
+    details = payload["interpretation"]["details"]
+    assert details["statistics"]["df"] == pytest.approx(est.df)
+    assert "(se) and degrees of freedom (df) are analytic" in details["notes"]
+    assert f"df = {shown}, from the Welch-Satterthwaite formula" in details["notes"]
+    assert "Welch-Satterthwaite" in payload["interpretation"]["executive"]["takeaway"]
+    assert "bootstrap" not in str(payload).lower()
+
+
+def test_the_few_cluster_tost_uses_the_same_df():
+    rng = np.random.default_rng(SEED)
+    cells = cells_of(panel(rng, step=0.0, pre_weeks=4, post_weeks=4, noise_sd=5.0), 4, 4)
+    est = did.estimate_did(cells)
+    verdict = did._verdict(est, SPEC, 25.0)  # SPEC's threshold: 25 ms
+    expected = max(
+        stats.t.sf((est.att + 25.0) / est.se, est.df),
+        stats.t.cdf((est.att - 25.0) / est.se, est.df),
+    )
+    assert verdict["tost_p"] == pytest.approx(expected)
+    # The interval is far inside +/-25 ms, so equivalence is declared.
+    assert -25 < est.ci_low and est.ci_high < 25
+    assert verdict["tost_p"] < 0.025 and verdict["state"] == "no_meaningful_change"
+
+
+@pytest.mark.parametrize("g", [6, 7, 8, 9])
+def test_few_cluster_size_holds_where_t_g_minus_1_over_rejects(g):
+    """Seeded null: independent normal weekly gaps. Large-sample simulated rates for G = 6-9
+    are 3.5-4.4% here against 5.6-6.3% for t(G - 1)."""
+    rng = np.random.default_rng(SEED + g)
+    reps = 2000
+    rel = list(range(-(g // 2), g - g // 2))
+    starts = [EVENT + dt.timedelta(7 * w) for w in rel]
+    used = g_minus_1 = 0
+    for gaps in rng.standard_normal((reps, g)):
+        cells = pd.DataFrame(
+            {"rel_period": rel, "period_start": starts, "treated_value": gaps, "control_value": 0.0}
+        )
+        est = did.estimate_did(cells)
+        used += est.p_value < 0.05
+        g_minus_1 += 2 * stats.t.sf(abs(est.t_stat), g - 1) < 0.05
+    assert used / reps <= 0.06
+    assert used < g_minus_1
 
 
 def test_two_pre_weeks_cannot_be_checked_so_the_assumption_fails():
@@ -249,8 +330,18 @@ def test_a_huge_effect_never_reports_p_equal_to_zero():
         }
     )
     est = did.estimate_did(cells)
-    assert 0 < est.p_value < 1e-100
+    assert est.few_clusters and 0 < est.p_value < 1e-50
     assert all(p.p_value is None or p.p_value > 0 for p in est.event_study)
+    rel = list(range(-6, 6))  # 12 bins: analytic t, never exactly zero
+    cells = pd.DataFrame(
+        {
+            "rel_period": rel,
+            "period_start": [EVENT + dt.timedelta(7 * w) for w in rel],
+            "treated_value": [1e6 * (w >= 0) + 1e-9 * (w % 2) for w in rel],
+            "control_value": [0.0] * 12,
+        }
+    )
+    assert 0 < did.estimate_did(cells).p_value < 1e-100
 
 
 def test_monthly_dollar_impact_scales_the_att_and_its_interval():

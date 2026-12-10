@@ -85,7 +85,7 @@ export interface BinaryGroupSummary {
 }
 
 export interface BinaryHypothesisResult {
-  test: 'two_proportion_z';
+  test: 'two_proportion_z' | 'two_proportion_t_clustered';
   reason: string;
   groups: BinaryGroupSummary[];
   diff_pp: number | null;
@@ -183,6 +183,7 @@ export function narrowHypothesisResult(
   const test = raw.test;
   if (
     test === 'two_proportion_z' ||
+    test === 'two_proportion_t_clustered' ||
     test === 'welch_t' ||
     test === 'quantile_diff' ||
     test === 'mann_whitney_u' ||

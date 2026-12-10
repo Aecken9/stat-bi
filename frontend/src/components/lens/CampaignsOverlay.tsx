@@ -33,9 +33,10 @@ export function CampaignsLensBanner({
 }) {
   if (!overlay) return null;
 
-  const total = data.rows.length || overlay.rows.length;
   const nSig = overlay.n_significant;
   const merged = mergeCampaigns(data, overlay);
+  const total = merged.length || overlay.rows.length;
+  const idle = data.rows.filter((r) => r.conversion_pct === null);
   const available = {
     funnel: Boolean(overlay.funnel),
     adjusted: hasAdjustedRates(merged),
@@ -89,6 +90,13 @@ export function CampaignsLensBanner({
           </span>
         )}
       </div>
+
+      {idle.length > 0 && (
+        <p data-testid="campaigns-idle" className="text-ink-secondary">
+          {idle.length === 1 ? '1 campaign' : `${idle.length} campaigns`} spent without a
+          session in this window: conversion n/a, not ranked or tested.
+        </p>
+      )}
 
       {hierarchy && (
         <p data-testid="campaigns-hierarchy" className="leading-relaxed text-ink-secondary">

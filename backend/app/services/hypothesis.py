@@ -1754,8 +1754,12 @@ def run_hypothesis_test(
             }
             for g in groups
         ]
+        # CCR #18: a cluster-robust rate test is referred to t(G - 1), so it reports its own name.
+        result_test = (
+            "two_proportion_t_clustered" if power_cluster is not None else "two_proportion_z"
+        )
         result_dict: dict[str, Any] = {
-            "test": "two_proportion_z",
+            "test": result_test,
             "reason": reason,
             "groups": group_dicts,
             "diff_pp": diff_pp,

@@ -57,6 +57,11 @@ const CONTROL =
   'mt-1.5 w-full rounded-md border border-border bg-surface-subtle px-3 py-2 text-[13px] font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent';
 
 /** An analytic p-value as the pins display it: `< 0.001` below 0.001, never 0. */
+/** t(G - 1) is a whole number; the Welch-Satterthwaite df used with few weeks is not. */
+function formatDf(df: number): string {
+  return Number.isInteger(df) ? String(df) : df.toFixed(1);
+}
+
 function pText(value: number | null | undefined): string {
   if (!isFiniteNumber(value)) return 'p not defined';
   if (value < 0.001) return 'p < 0.001';
@@ -589,7 +594,7 @@ function EventImpactResult({
           </span>
           <span className="rounded-sm border border-border bg-surface px-2 py-0.5 text-[13px] text-ink-muted">
             <Term id="cluster_robust_se">{response.n_clusters} relative-week clusters</Term> · t(
-            {response.df ?? response.n_clusters - 1})
+            {formatDf(response.df ?? response.n_clusters - 1)})
           </span>
           <span
             data-testid="event-impact-pretrend-badge"

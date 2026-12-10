@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from app import schemas as s
-from app.services.viz_economics import economics_period_verdict
+from app.services.viz_economics import VERDICT_FLOOR_USD, economics_period_verdict
 
 NOVACART = {"dataset": "novacart"}
 
@@ -219,11 +219,9 @@ def test_economics_spend_is_prorated_by_days_inside_the_window(api_client, level
     )
     nov_spend = whole_nov.overall.spend
     assert nov_spend == pytest.approx(5257.0)  # a whole month keeps its full monthly spend
-    if level == "channel":
-        assert first.overall.spend == pytest.approx(nov_spend * 15 / 30)
-        assert second.overall.spend == pytest.approx(nov_spend * 15 / 30)
-    # (Campaign rows only exist where the campaign had sessions in the window, so a campaign
-    # with none in one half drops out of that half's total; its other rows still pro-rate.)
+    # Campaign level too: a campaign with no sessions in one half keeps its spend there (W7a).
+    assert first.overall.spend == pytest.approx(nov_spend * 15 / 30)
+    assert second.overall.spend == pytest.approx(nov_spend * 15 / 30)
 
     # Whole months: no pro-rating note; partial months: the note explains the pro-rating.
     assert "pro-rated" not in (whole_nov.spend_note or "")
@@ -261,6 +259,7 @@ def test_economics_verdict_threshold_is_five_percent_of_previous_value(api_clien
     )
     prev = oct_view.overall.net_contribution_per_session
     assert prev is not None
+    assert 0.05 * abs(prev) > VERDICT_FLOOR_USD  # the live window is far above break-even
     assert window.verdict.threshold == pytest.approx(0.05 * abs(prev), rel=1e-9)
     assert window.verdict.tost_p is not None
     assert "threshold" in window.verdict.method and "5%" in window.verdict.method
@@ -327,7 +326,8 @@ def test_economics_verdict_small_cell_and_zero_baseline_guards():
     assert few["state"] == "insufficient_data"
     assert "orders" in few["method"]
 
-    # A previous value of exactly zero gives no scale: no threshold, no equivalence test.
+    # A previous value of exactly zero has no relative scale: the floor is the threshold (W7a;
+    # this used to drop the equivalence test altogether).
     zero = economics_period_verdict(
         prev_sessions=2_000,
         prev_spend=1_000.0,
@@ -338,8 +338,42 @@ def test_economics_verdict_small_cell_and_zero_baseline_guards():
         spend_hidden=False,
         n_boot=199,
     )
-    assert zero["threshold"] is None and zero["tost_p"] is None
-    assert zero["state"] != "no_meaningful_change"
+    assert zero["threshold"] == VERDICT_FLOOR_USD and zero["tost_p"] is not None
+    assert zero["state"] != "no_meaningful_change"  # +$0.50 / session is above the floor
+
+
+def test_economics_verdict_threshold_has_an_absolute_floor_near_break_even():
+    """Previous net contribution $0.04 / session, current $0.08: a +100% change worth four
+    cents. 5% of $0.04 is $0.002, so the old threshold called it a clear change if the interval
+    cleared zero; with the $0.25 floor it is no meaningful change."""
+    verdict = economics_period_verdict(
+        prev_sessions=20_000,
+        prev_spend=19_200.0,
+        prev_margins=_orders(2_000, 10.0),
+        curr_sessions=20_000,
+        curr_spend=18_400.0,
+        curr_margins=_orders(2_000, 10.0),
+        spend_hidden=False,
+        n_boot=999,
+    )
+    assert verdict["estimate"] == pytest.approx(0.04)
+    assert verdict["relative_pct"] == pytest.approx(100.0)
+    assert verdict["threshold"] == VERDICT_FLOOR_USD == 0.25
+    assert verdict["state"] == "no_meaningful_change"
+    assert "per session floor" in verdict["method"]
+    # Where 5% of the previous value is above the floor, the percentage still rules.
+    above = economics_period_verdict(
+        prev_sessions=20_000,
+        prev_spend=0.0,
+        prev_margins=_orders(10_000, 20.0),  # $10.00 / session
+        curr_sessions=20_000,
+        curr_spend=0.0,
+        curr_margins=_orders(10_000, 20.0),
+        spend_hidden=False,
+        n_boot=199,
+    )
+    assert above["threshold"] == pytest.approx(0.5)
+    assert "per session floor" not in above["method"]
 
 
 def test_row_ci_is_identical_in_filtered_and_full_views(api_client):
@@ -501,3 +535,19 @@ def test_kpi_sparklines_include_monthly_points_with_retail_aov(api_client, novac
     ).fetchone()[0]
     sep_spark = next(p for p in by_id["aov"].sparkline or [] if p.period == "2026-09")
     assert sep_spark.value == pytest.approx(sep_retail, abs=1e-3)
+
+
+def test_campaign_level_keeps_the_spend_of_campaigns_without_sessions_in_a_one_day_window(
+    api_client,
+):
+    one_day = _econ(
+        api_client,
+        level="campaign",
+        lens="traditional",
+        filters=NOVACART | {"date_from": "2026-08-01", "date_to": "2026-08-01"},
+    )
+    assert one_day.overall.spend == pytest.approx(5257.0 / 31.0)  # was 87.65: 9 of 18 campaigns
+    assert len(one_day.rows) == 18
+    idle = [r for r in one_day.rows if r.sessions == 0]
+    assert len(idle) == 9 and all(r.spend and r.spend > 0 for r in idle)
+    assert all(r.roas == 0.0 for r in idle)  # spent and earned nothing: a real zero, not missing
