@@ -705,14 +705,14 @@ First flagship NovaCart case: the **2026-08-12** mobile checkout latency step (`
 - **Estimation & inference model (weekly treated−control gap series):**
   - **Relative-week bins (also the clusters):** every row is assigned `rel_period = floor((date - event_date) / 7)` for
     `rel_period in [-pre_weeks, post_weeks - 1]`. These `G = pre_weeks + post_weeks` relative-week bins are the clusters
-    (`cluster_unit: "week"`, `n_clusters = G`, `df = G - 1`) — not Monday-aligned calendar weeks, so the event boundary
+    (`cluster_unit: "week"`, `n_clusters = G`, `df = G - 1` when `G >= 12`, Welch–Satterthwaite below) — not Monday-aligned calendar weeks, so the event boundary
     never splits a cluster.
   - **Weekly gap series:** for each bin `w`, compute `gap_w = y_bar(treated, w) - y_bar(control, w)` (difference in arm
     means or conversion rates in bin `w`).
   - **Static ATT:** `att = mean(gap_w for w >= 0) - mean(gap_w for w < 0)` with Welch / cluster-robust SE across the
     relative-week bins (`se = sqrt(s_pre^2 / n_pre + s_post^2 / n_post)`), `t(G - 1)` CI and p-value when `G >= 12`. When
-    `G < 12` the CI, p-value and TOST use Welch–Satterthwaite df instead of `t(G - 1)`, which holds size at 3.5–5.2% for
-    G = 5–11 in simulation; a wild cluster bootstrap was tried and over-rejected like `t(G - 1)` (6–8%), so it is not used
+    `G < 12` the CI, p-value and TOST use Welch–Satterthwaite df instead of `t(G - 1)`, which holds size at 3.5–5.2% for G = 5–11 with similar pre/post variances (up to 7.4% at G = 5 when the shorter side is 3×
+    noisier, vs 15% for `t(G - 1)`) in simulation; a wild cluster bootstrap was tried and over-rejected like `t(G - 1)` (6–8%), so it is not used
     (CCR #22 revised, orchestrator 2026-12-09). `df` reports the df actually used (a float; CCR #24). (This equals the
     static TWFE DiD estimate on equal-weight weekly cells and is invariant to within-week shared shocks.)
   - **Event-study leads & lags:** do **not** run saturated arm×week dummies with week-clustered SEs (which yields
