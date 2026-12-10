@@ -609,9 +609,16 @@ def test_unequal_skewed_groups_carry_a_caution_and_similar_ones_do_not():
     small, large = rng.lognormal(3, 1, 40), rng.lognormal(3, 1, 400)
     flagged, action = _caveat(run_hypothesis_test(small, large, unit="usd"))
     assert flagged and "very unequal (40 vs 400 observations)" in action
+    flagged, action = _caveat(
+        run_hypothesis_test(rng.pareto(2.5, 50), rng.pareto(2.5, 1000), unit="usd")
+    )
+    assert flagged and "very unequal (50 vs 1,000 observations)" in action
     for a, b in (
         (rng.lognormal(3, 1, 400), rng.lognormal(3, 1, 400)),  # skewed, similar sizes
         (rng.normal(50, 5, 40), rng.normal(50, 5, 400)),  # unequal, not skewed
+        (rng.lognormal(3, 1, 500), rng.lognormal(3, 1, 5000)),  # unequal, smaller group large
+        (rng.pareto(2.5, 300), rng.pareto(2.5, 1000)),
+        (rng.lognormal(3, 1, 60), rng.lognormal(3, 1, 60)),  # skewed and small, but balanced
     ):
         flagged, action = _caveat(run_hypothesis_test(a, b, unit="usd"))
         assert not flagged and "very unequal" not in action

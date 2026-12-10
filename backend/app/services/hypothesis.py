@@ -42,6 +42,9 @@ SKEW_LIMIT = 2.0  # |skewness| above this makes the mean a poor summary: use ran
 SMALL_N = 30
 UNEQUAL_RATIO = 3.0  # larger / smaller group from which skew makes the mean test's size drift
 COCHRAN = 25.0  # the smaller group needs about this many times skewness squared (Cochran 1977)
+# ...and only below this size: sample skew grows with n on heavy tails, so Cochran's rule alone
+# also flagged 500 vs 5,000, where false positives are near 6%.
+SMALL_GROUP_FOR_SKEW = 200
 MIN_EXPECTED = 10
 N_BOOT = 5000
 TARGET_POWER = 0.8
@@ -1958,7 +1961,7 @@ def run_hypothesis_test(
         if (
             large_units >= UNEQUAL_RATIO * small_units
             and max_skew > SKEW_LIMIT
-            and small_units < COCHRAN * max_skew**2
+            and small_units < min(COCHRAN * max_skew**2, SMALL_GROUP_FOR_SKEW)
         ):
             what = f"{cluster_by} clusters" if clustered_by_out else "observations"
             sizes = f"{units[0]:,} vs {units[1]:,} {what}"

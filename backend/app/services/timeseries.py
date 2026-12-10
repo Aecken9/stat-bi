@@ -55,7 +55,7 @@ DATING_REACH = 2  # farthest a shift is re-dated from its CUSUM split, in minimu
 DATING_ROUNDS = 10  # most passes of re-dating over the changepoints; they settle well before
 STEP_PENALTY = 1.5  # of log(n), that a level step alone must beat a straight line by
 NESTED_PENALTY = 3.5  # of log(n), that adding a step to a straight line must improve the fit by
-QUADRATIC_PENALTY = 2.0  # of log(n), that line plus step must beat a quadratic by
+QUADRATIC_PENALTY = 3.0  # of log(n), that line plus step must beat a quadratic by
 # Per frequency: STL period, forecast season (1 = none), CUSUM block and minimum segment.
 FREQUENCIES = {"D": (7, 7, 7, 14), "W": (4, 1, 4, 6)}
 
@@ -466,7 +466,7 @@ def _trend_step(values: np.ndarray, margin: int) -> _TrendStep:
     simulation) rather than BIC's log(n), after dividing out the variance inflation
     (1 + rho) / (1 - rho) of the residuals' positive lag-1 autocorrelation rho. A curved trend is
     also better fitted by a line plus a step than by a line, so the pair must beat a quadratic
-    too, by 2 log(n).
+    too, by 3 log(n).
     """
     n = values.size
     t = np.arange(n, dtype=float)

@@ -604,7 +604,7 @@ def _stl_shift_dates(series: pd.Series) -> list[date]:
 def test_trend_false_alarms_stay_under_six_percent_and_steps_are_still_found():
     rng = np.random.default_rng(timeseries.SEED)
     alarms = sum(bool(_stl_shift_dates(_drift_series(rng, trend_sd=2.0))) for _ in range(300))
-    assert alarms == 9
+    assert alarms == 8
     assert alarms / 300 <= 0.06  # without the margin: about 15%
     truth = date(2026, 4, 11)
     found = sum(
@@ -641,7 +641,7 @@ def test_a_curved_trend_with_no_break_is_rarely_called_a_step():
     rng = np.random.default_rng(timeseries.SEED)
     x = np.arange(180) / 180
     alarms = sum(bool(_stl_shift_dates(_drift_series(rng) + 4 * x**2)) for _ in range(200))
-    assert alarms == 11
+    assert alarms == 4
     assert alarms / 200 <= 0.08  # without the guard: about 77%
 
 
