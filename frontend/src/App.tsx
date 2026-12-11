@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { get, isUsingMocks, post } from './api/client';
 import { describeError } from './api/errors';
+import { DEFAULT_SERVER_INFO, formatUploadLimit, serverInfoFromHeaders } from './api/serverInfo';
 import type { components } from './api/types';
 import { CsvUploadModal } from './components/CsvUploadModal';
+import { DemoUploadNotice } from './components/DemoUploadNotice';
 import {
   DashboardGrid,
   type ChartId,
@@ -191,6 +193,7 @@ export default function App() {
   }, [methodsOpen]);
 
   const [healthLabel, setHealthLabel] = useState<string>('Checking connection…');
+  const [serverInfo, setServerInfo] = useState(DEFAULT_SERVER_INFO);
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [datasetsError, setDatasetsError] = useState<string | null>(null);
   // Bumped by every Retry button: whatever failed is asked for again.
@@ -285,7 +288,10 @@ export default function App() {
 
     setDatasetsError(null);
 
-    get<HealthResponse>('/api/health', { signal: controller.signal })
+    get<HealthResponse>('/api/health', {
+      signal: controller.signal,
+      onHeaders: (headers) => setServerInfo(serverInfoFromHeaders(headers)),
+    })
       .then((res) => {
         setHealthLabel(`${res.status.toUpperCase()} · ${res.dataset_version}`);
       })
@@ -892,10 +898,16 @@ export default function App() {
                         Upload Custom CSV (BYO Data)
                       </div>
                       <p className="mt-1 text-xs text-ink-muted">
-                        Drag and drop any UTF-8 CSV (≤ 50 MB) with a header row.
+                        Drag and drop any UTF-8 CSV (≤{' '}
+                        {formatUploadLimit(serverInfo.maxUploadBytes)}) with a header row.
                         DuckDB auto-profiles columns, flags skew, small-n, missingness,
                         and multiple-testing checks, and unlocks all Stat Lab studios.
                       </p>
+                      {serverInfo.demo && (
+                        <div className="mt-2">
+                          <DemoUploadNotice />
+                        </div>
+                      )}
                     </div>
                     <div className="mt-3">
                       <button
@@ -919,6 +931,7 @@ export default function App() {
         open={uploadModalOpen}
         onClose={() => setUploadModalOpen(false)}
         onSuccess={handleUploadSuccess}
+        server={serverInfo}
       />
 
       <SqlDrawer

@@ -59,6 +59,12 @@ DEFAULT_WARM_WORKERS = 1
 # The public demo (`STATLENS_DEMO=1`) shares one small machine: fewer, smaller workers.
 DEMO_MEMORY_CAP_MB = 1024
 DEMO_POOL_SIZE = 2
+# The small profile (`STATLENS_PROFILE=small`) fits the whole app in 512 MB on a fraction of a CPU:
+# one worker, none started ahead, and time for a slow start.
+SMALL_MEMORY_CAP_MB = 200
+SMALL_MIN_MEMORY_CAP_MB = 128
+SMALL_POOL_SIZE = 1
+SMALL_INLINE_READY_TIMEOUT_S = 45.0
 READY_TIMEOUT_S = 60.0  # background warm-up: a first start on a busy Windows machine can be slow
 # A request that has to start its own worker waits at most this long: it holds a server thread.
 INLINE_READY_TIMEOUT_S = 10.0
@@ -223,6 +229,15 @@ def _apply_posix_cap(cap_bytes: int) -> bool:
     return enforced
 
 
+def _prefer_as_oom_victim() -> None:
+    """Linux: if the machine runs out of memory, the kernel should kill a query, not the API."""
+    try:
+        with open("/proc/self/oom_score_adj", "w", encoding="ascii") as handle:
+            handle.write("1000")
+    except OSError:  # no /proc here
+        pass
+
+
 class _Engine:
     """Runs requests on a DuckDB read-only connection; one open export at most."""
 
@@ -384,6 +399,7 @@ def _worker_main(cap_bytes: int) -> int:
     import duckdb  # only the child (and the parent's own dashboards) load it
 
     capped = _apply_posix_cap(cap_bytes)
+    _prefer_as_oom_victim()
     # Keep the real stdout for frames; point fd 1 at the null device so stray output (a library
     # printing) can never corrupt the protocol or reach the API's console.
     frames_fd = os.dup(1)
@@ -900,8 +916,10 @@ class WorkerPool:
         *,
         warm: int = DEFAULT_WARM_WORKERS,
         config: Mapping[str, Any] | None = None,
+        inline_ready_timeout_s: float | None = None,
     ) -> None:
         self.size = size
+        self.inline_ready_timeout_s = inline_ready_timeout_s
         self.memory_cap_bytes = memory_cap_bytes
         self.warm_target = min(warm, size)
         self._config = dict(config or {})
@@ -965,10 +983,12 @@ class WorkerPool:
         if not self._slots.acquire(timeout=max(wait_s, 0.0)):
             raise PoolBusy
         try:
-            worker = self._take_idle() or self._spawn(INLINE_READY_TIMEOUT_S)
+            worker = self._take_idle() or self._spawn(
+                self.inline_ready_timeout_s or INLINE_READY_TIMEOUT_S
+            )
         except SpawnTimeout:
             self._slots.release()
-            self.warm()  # keep starting one in the background, with the longer allowance
+            self.warm()  # keeps one starting in the background, unless none are kept warm
             raise
         except BaseException:
             self._slots.release()
@@ -1023,20 +1043,35 @@ def configured_pool(config: Mapping[str, Any]) -> WorkerPool:
 
     `STATLENS_SQL_WORKERS` (concurrent workbench queries, default 4), `STATLENS_SQL_WORKERS_WARM`
     (workers kept ready, default 1) and `STATLENS_SQL_WORKER_MEMORY_MB` (cap per worker, default
-    1536) tune it. In demo mode the defaults are 2 workers of 1024 MB.
+    1536) tune it. In demo mode the defaults are 2 workers of 1024 MB; the small profile, which
+    wins over demo mode, has 1 worker of 200 MB and starts none ahead.
     """
     global _POOL
     with _POOL_LOCK:
         if _SHUT_DOWN:
             raise SandboxUnavailable("the SQL Workbench is shut down")
         if _POOL is None or _POOL._closed:
-            demo = demo_mode()
-            default_size = DEMO_POOL_SIZE if demo else DEFAULT_POOL_SIZE
-            default_cap = DEMO_MEMORY_CAP_MB if demo else DEFAULT_MEMORY_CAP_MB
-            size = max(1, _env_int("STATLENS_SQL_WORKERS", default_size))
-            cap_mb = max(256, _env_int("STATLENS_SQL_WORKER_MEMORY_MB", default_cap))
-            warm = max(0, _env_int("STATLENS_SQL_WORKERS_WARM", DEFAULT_WARM_WORKERS))
-            _POOL = WorkerPool(size, cap_mb * 1024 * 1024, warm=warm, config=config)
+            size, cap_mb, floor_mb = DEFAULT_POOL_SIZE, DEFAULT_MEMORY_CAP_MB, 256
+            warm, ready_s = DEFAULT_WARM_WORKERS, None
+            if small_profile():
+                size, cap_mb, floor_mb = (
+                    SMALL_POOL_SIZE,
+                    SMALL_MEMORY_CAP_MB,
+                    SMALL_MIN_MEMORY_CAP_MB,
+                )
+                warm, ready_s = 0, SMALL_INLINE_READY_TIMEOUT_S
+            elif demo_mode():
+                size, cap_mb = DEMO_POOL_SIZE, DEMO_MEMORY_CAP_MB
+            size = max(1, _env_int("STATLENS_SQL_WORKERS", size))
+            cap_mb = max(floor_mb, _env_int("STATLENS_SQL_WORKER_MEMORY_MB", cap_mb))
+            warm = max(0, _env_int("STATLENS_SQL_WORKERS_WARM", warm))
+            _POOL = WorkerPool(
+                size,
+                cap_mb * 1024 * 1024,
+                warm=warm,
+                config=config,
+                inline_ready_timeout_s=ready_s,
+            )
         return _POOL
 
 
@@ -1060,6 +1095,11 @@ def shutdown_pool() -> None:
 def demo_mode() -> bool:
     """True on the public demo (`STATLENS_DEMO=1`), which runs with tighter limits."""
     return os.environ.get("STATLENS_DEMO") == "1"
+
+
+def small_profile() -> bool:
+    """True on a very small host (`STATLENS_PROFILE=small`): about 512 MB of RAM in all."""
+    return os.environ.get("STATLENS_PROFILE") == "small"
 
 
 def _env_int(name: str, default: int) -> int:

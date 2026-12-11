@@ -15,6 +15,9 @@ concurrency:
 
 jobs:
   deploy:
+    # A tag on a repository without a Space skips the job instead of failing a check, which would
+    # also hold back Render's deploy-after-checks (render.yaml). A manual run always reports.
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.HF_SPACE != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
