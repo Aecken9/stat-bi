@@ -84,7 +84,7 @@ const CONTINUOUS_METHOD_OPTIONS: readonly {
   value: ContinuousMethod;
   label: string;
 }[] = [
-  { value: 'welch_bca', label: 'Mean (Welch + BCa CI)' },
+  { value: 'welch_bca', label: 'Mean (Welch t; cluster-robust if clustered)' },
   { value: 'quantile', label: 'Median difference (Quantile)' },
   { value: 'mann_whitney', label: 'Rank tendency (Mann–Whitney)' },
 ];
@@ -95,7 +95,7 @@ function testDisplayName(test: string, clusteredBy?: string | null): string {
     case 'two_proportion_t_clustered':
       return clusteredBy ? 'Cluster-Robust Rate Test' : 'Two-Proportion Rate Test';
     case 'welch_t':
-      return clusteredBy ? 'Welch Mean + Cluster BCa CI' : 'Welch Mean + BCa CI';
+      return clusteredBy ? 'Cluster-Robust t on the Mean' : 'Welch t on the Mean';
     case 'quantile_diff':
       return 'Median Difference (Quantile)';
     case 'mann_whitney_u':
@@ -977,8 +977,8 @@ function ContinuousResultView({
               : isMedianTest
                 ? 'Bootstrap Median Difference Distribution'
                 : isClustered
-                  ? 'Cluster BCa Bootstrap Distribution'
-                  : 'BCa Bootstrap Difference Distribution'}
+                  ? 'Cluster Bootstrap Distribution'
+                  : 'Bootstrap Difference Distribution'}
           </h4>
           {bootstrapPlot && (
             <BootstrapLegend

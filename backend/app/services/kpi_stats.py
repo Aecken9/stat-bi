@@ -18,8 +18,10 @@ interval with the p-value and TOST p that invert it, and maps the result onto `V
   plain difference. deff is floored at 1, a deliberate conservative choice: a raw deff below 1
   (e.g. one order per customer per month, or the same customers in both months) would narrow
   the interval below the binomial one, and the floor keeps it at least that wide.
-- **AOV** compares retail means (wholesale accounts left out) with a BCa bootstrap interval and
-  the p-value and TOST p that invert it (`inference.bca_mean_difference`).
+- **AOV** compares retail means (wholesale accounts left out) with Welch's t interval, test and
+  TOST (`inference.welch_mean_difference`; a BCa bootstrap interval of a skewed mean rejects too
+  often). Orders are treated as independent: the order queries carry no customer id, and on the
+  default story the customer design effect is 1.0-1.1 (cluster-robust SE within 0.2% of Welch's).
 """
 
 from __future__ import annotations
@@ -37,7 +39,6 @@ from app.services import InsufficientDataError
 from app.services import inference as inf
 
 CI_LEVEL = 0.95
-N_BOOT_AOV = 4000
 N_BOOT_BRIDGE = 2000
 MIN_N = 30  # API.md: fewer than 30 observations is too little to test (blindspots.MIN_N)
 DEFAULT_THRESHOLDS: dict[str, float] = {
@@ -296,31 +297,33 @@ def _ids(column: Any) -> list[Any]:
     return [None if pd.isna(v) else int(v) for v in column.tolist()]
 
 
-# --- Average order value: retail mean with BCa --------------------------------------------
+# --- Average order value: retail mean with Welch's t --------------------------------------
 
 
 def aov_verdict(values_a: np.ndarray, values_b: np.ndarray, threshold_usd: float) -> dict:
-    """Change in the retail mean order value (USD): BCa interval, its ASL p and TOST p."""
+    """Change in the retail mean order value (USD): Welch t interval, p-value and TOST p."""
     a, b = np.asarray(values_a, dtype=float), np.asarray(values_b, dtype=float)
     if min(a.size, b.size) < MIN_N:
         return insufficient(
             "usd", "mean", threshold_usd, f"Too few retail orders to test (fewer than {MIN_N})"
         )
-    boot = inf.bca_mean_difference(
-        a, b, threshold=threshold_usd, n_boot=N_BOOT_AOV, alpha=1 - CI_LEVEL
-    )
+    try:
+        welch = inf.welch_mean_difference(a, b, threshold=threshold_usd, alpha=1 - CI_LEVEL)
+    except InsufficientDataError:
+        return insufficient(
+            "usd", "mean", threshold_usd, "Retail order values do not vary, so no test is possible"
+        )
     method = (
-        f"BCa bootstrap interval on the difference in mean retail order value "
-        f"({boot.n_boot:,} resamples, seed {boot.seed}); p-value and TOST invert the same "
-        f"interval (floor {boot.p_floor:g}), {a.size:,} vs {b.size:,} orders"
+        "Welch t interval on the difference in mean retail order value; p-value and TOST use the "
+        f"same t distribution, {a.size:,} vs {b.size:,} orders"
     )
     return _verdict(
-        boot.estimate,
-        boot.ci_low,
-        boot.ci_high,
+        welch.estimate,
+        welch.ci_low,
+        welch.ci_high,
         threshold_usd,
-        float(boot.p_value),
-        float(boot.tost_p),
+        welch.p_value,
+        welch.tost_p,
         unit="usd",
         basis="mean",
         method=method,

@@ -78,6 +78,27 @@ def git_sha() -> str:
         return "unknown"
 
 
+#: Paths whose contents decide a result, relative to the repository root.
+RESULT_SOURCES = ("backend/app", "backend/pyproject.toml", "backend/uv.lock")
+
+
+def uncommitted_sources(root: Path = REPO_ROOT) -> list[str]:
+    """`git status` lines for changed or untracked result sources; empty when all are committed.
+
+    A published run records `git_sha()`, which only identifies the code that produced it when
+    this is empty. Raises if git cannot be asked.
+    """
+    out = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=all", "--", *RESULT_SOURCES],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    return out.stdout.splitlines()
+
+
 @dataclass
 class CheckResult:
     """One row of results.json. `estimate` and the band are proportions in 0..1."""

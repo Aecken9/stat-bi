@@ -199,7 +199,7 @@ const PRESET_VALUE_LABELS: Record<string, Record<string, string>> = {
   freq: { D: 'daily', W: 'weekly', M: 'monthly' },
   segment_by: { device: 'Device', channel: 'Channel', region: 'Region', tier: 'Customer Tier' },
   continuous_method: {
-    welch_bca: 'Mean (Welch + BCa)',
+    welch_bca: 'Mean (Welch t)',
     quantile: 'Median difference',
     mann_whitney: 'Mann–Whitney rank',
   },
