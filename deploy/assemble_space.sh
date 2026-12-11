@@ -17,7 +17,7 @@ git -C "$root" archive HEAD -- \
   Dockerfile .dockerignore sql \
   backend/pyproject.toml backend/uv.lock backend/app \
   frontend/index.html frontend/package.json frontend/package-lock.json frontend/vite.config.ts \
-  frontend/tsconfig.json frontend/tsconfig.app.json frontend/tsconfig.node.json \
+  frontend/tsconfig.json frontend/tsconfig.app.json frontend/tsconfig.node.json frontend/tsconfig.e2e.json \
   frontend/tailwind.config.ts frontend/postcss.config.js frontend/src |
   tar -x -C "$out"
 cp "$root/deploy/space-README.md" "$out/README.md"

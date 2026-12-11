@@ -10,6 +10,8 @@
 !frontend/package-lock.json
 !frontend/vite.config.ts
 !frontend/tsconfig.json
+# Vite reads every project that tsconfig.json references; the e2e suite itself stays out.
+!frontend/tsconfig.e2e.json
 !frontend/tsconfig.app.json
 !frontend/tsconfig.node.json
 !frontend/tailwind.config.ts
