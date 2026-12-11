@@ -37,9 +37,9 @@ blindspot.
 | ![Chart cards, traditional](docs/img/w7-cards-traditional.png) | ![Chart cards, statistical lens](docs/img/w7-cards-lens.png) |
 
 ### Explore and "What changed"
-**What changed** sums up the latest period in plain sentences. **Explore** scans every dimension, applies one
-false-discovery correction across all tests (33 on NovaCart, 4 survive), prices findings in dollars per month, and
-breaks any change into rate and mix.
+**What changed** sums up the latest period in plain sentences. **Explore** tests a set of candidate findings,
+applies one false-discovery correction across all of them (33 on NovaCart, 4 survive), prices them in dollars per
+month where it can, and breaks changes into rate and mix.
 
 ![Explore view](docs/img/w7-explore.png)
 
@@ -71,7 +71,7 @@ for skew, small groups, missing values and multiple comparisons, each handing of
 | ![CSV overview](docs/img/w7-csv-traditional.png) | ![CSV overview with checks](docs/img/w7-csv-lens.png) |
 
 ### Methods: how often are we wrong?
-A simulation harness runs the production functions on data with a known truth, thousands of times:
+A simulation harness runs the production functions on data with a known truth, 500 to 2,000 times per check:
 **84 of 95** guarantees within target, **7 borderline**, **4 outside**, plus 10 deliberately naive contrast cases
 that show what each safeguard buys. The app publishes every row on its **Methods** page
 ([how it works](docs/validation/README.md), [per method](docs/methodology.md)).

@@ -1,6 +1,6 @@
 # Statistical methodology
 
-How every number in StatLens BI is computed, as shipped. The statistics live in `backend/app/services/` as pure
+How the statistics in StatLens BI are computed, as shipped. The statistics live in `backend/app/services/` as pure
 functions (arrays or DataFrames in, dataclasses or dicts out; no FastAPI imports), and every random step uses a seeded
 `numpy.random.Generator` (`SEED = 20261203`).
 
@@ -39,7 +39,8 @@ smallest change worth acting on (the threshold, $\delta$):
 
 When an interval both excludes 0 and fits inside $\pm\delta$, *no meaningful change* wins: a real change smaller than
 the one worth acting on is not worth acting on. Default thresholds: conversion 0.5 pp; sessions, revenue and net profit
-5% per day; average order value and order-level money $5; checkout latency 25 ms (Event Impact). Without a threshold
+5% per day; average order value and Stat Lab gross revenue per order $5; checkout latency 25 ms (Event Impact). Other
+Stat Lab metrics, such as net margin, have no default. Without a threshold
 there is no TOST and the state is never *no meaningful change*.
 
 Each answer also carries an **evidence level** (descriptive, adjusted association, quasi-experimental, randomized), and
@@ -113,7 +114,8 @@ $t_{G-1}$ above when rows cluster. No pre-test picks the method; median and rank
 An earlier version used a BCa bootstrap interval for money differences. The harness showed it rejected a true null too
 often on skewed order values (7.4% lognormal, 9.1% Pareto): a bootstrap of a heavy-tailed mean is too narrow in exactly
 the samples whose mean is far from the truth. Welch divides by the standard error of the same sample, which offsets
-that. So: **differences of means use t intervals**; a **single group's** mean keeps a BCa interval; the histogram of
+that. So: **differences of means use t intervals**. Each group's own mean gets a BCa interval when rows are
+independent, and a cluster-robust one when they cluster (NovaCart's two-group tests always do). The histogram of
 resampled differences is an illustration, not the source of the interval or p-value.
 
 **Known miss:** with very unequal groups of skewed values (40 vs 400, 50 vs 1,000) the small group's skew no longer
@@ -223,11 +225,15 @@ test), the all-groups Stat Lab scan, Explore, What changed and the session budge
 
 **Code:** `services/insights_explore.py`, `insights_what_changed.py`, `insights_root_cause.py`; `routers/insights.py`
 
-**Explore** scans every eligible dimension and metric for four families of finding (rate vs mix, segment difference,
-level shift, adjusted association), then applies **one BH-FDR pass over all of them**. A raw "clear change" that does not
+**Explore** tests a list of candidates in four families (rate vs mix, segment difference, level shift, adjusted
+association), then applies **one BH-FDR pass over all of them**. On NovaCart the list is chosen by hand: rate vs mix
+by dimension, order value and margin across the window, each campaign's conversion against the other campaigns'
+(customer-clustered standard error, since customers return through several campaigns), level shifts in latency and
+daily metrics, and the promo association. On uploads it is built from the eligible columns. A raw "clear change" that does not
 survive the pass is reported as inconclusive. Slices under 30 rows are greyed out, shown with a shrunk estimate and
-never counted as significant. Findings are ordered by significance, then dollars per month at stake, then standardized
-effect.
+never counted as significant. Findings are ordered by significance, then dollars per month at stake (only some
+findings can be priced; campaign findings cannot), then standardized effect. The `explore-fdr-*` rows below exercise
+the segment-against-rest scan that uploads use, not NovaCart's candidate list.
 
 **Level-shift scan** (sup-t). For every split date at least 30 days from either edge, fit
 
@@ -311,8 +317,8 @@ pooled within-channel change. "All six rose" and "by how much" are different cla
 Fits `outcome ~ predictors` and `outcome ~ predictors + controls` on the same complete rows (OLS or logit). Categorical
 inputs are dummy-coded by hand, never through formula strings, so uploaded column names are safe.
 
-- **Standard errors:** customer-clustered (CR1) when rows cluster; otherwise HC3 when Breusch-Pagan rejects constant
-  variance.
+- **Standard errors (OLS):** customer-clustered (CR1) for NovaCart's per-order outcomes; otherwise HC3 when
+  Breusch-Pagan rejects constant variance. Session-level outcomes are not clustered. Logit uses classical errors.
 - **Diagnostics:** VIF (limit 5, GVIF for factors), the treatment's own VIF, E-value (VanderWeele & Ding), Cook's
   distance, and refits (Huber, without wholesale, per exposed customer) as sensitivity rows.
 - **Warnings:** a control measured after the treatment (mediator or collider), and effects too large to be plausible.
@@ -389,18 +395,28 @@ drifts more reliably than small ones.
 1. **STL** (Cleveland et al. 1990), additive, non-robust: robust weighting would let the trend bend around an abrupt
    step and hide it. Daily data use period 7, weekly data period 4.
 2. **CUSUM with binary segmentation** on the deseasonalized series, $S_k = \sum_{i \le k}(x_i - \bar x)$, up to three
-   shifts, at least 14 days (6 weeks) apart from segment ends. The p-value is a **moving-block bootstrap** (999
-   resamples, block length from the AR(1) coefficient); acceptance needs $p \le 0.01$ and a shift of at least one noise
-   standard deviation. Fewer than 8 blocks is reported as tentative.
+   shifts. Each tested split lies at least 14 days (6 weeks) from its segment's ends and is checked by a **block
+   permutation test** (999 permutations, blocks of 7 days or 4 weeks); acceptance needs $p \le 0.01$, a shift of at
+   least one noise standard deviation, and step 3.
 3. **Is it a step, or a slope?** A candidate is accepted if either test passes:
    - a two-level step alone beats a straight line: $n \log(\text{SSE}_{\text{line}} / \text{SSE}_{\text{step}}) > 1.5\log n$;
    - **nested line + step test**, for a step riding on a trend: $y = a + bt + d\,\mathbb 1[t \ge k]$ must beat
      $y = a + bt$ by more than $3.5 \log n$ (supremum over $k$, after dividing out positive residual autocorrelation) and
      beat a quadratic by $3 \log n$, so a bend is less likely to read as a step.
-4. Accepted shifts are re-dated by least squares between their neighbours.
+4. Shifts accepted by the first of those tests are re-dated by least squares between their neighbours (which can move
+   one to within 3 periods of an end or another shift). Shifts only the nested test found keep their date.
+5. **Whole-series check:** a **moving-block bootstrap** (999 resamples, block length from the AR(1) coefficient) must
+   also give $p \le 0.01$, or every shift is dropped. Its p-value is the one reported for the first shift. Fewer than
+   8 blocks is reported as tentative.
 
 **Magnitude:** the difference of the two segment means, except for a step only the nested test found, which is sized
 **net of the slope**.
+
+**The size shown on the Time Series tab** comes from one further regression with a trend, seasonal indicators and a
+step at each detected date (Newey-West errors). The headline gives the first step and its 95% interval, which
+ignores that the date was searched for; the steps are then removed and STL is rerun, so the trend line does not smear
+the jump. **Change in spread** is tested separately: a moving-block bootstrap CUSUM of the residuals' absolute
+deviations from their median, flagged at $p \le 0.01$ unless too few blocks fit. Neither has a harness row.
 
 **Limits:** the worst case found is autocorrelation and trend *together*: AR(1) noise (φ = 0.5) on a straight drift of
 2 SD over 180 days, with no break, raises a false alarm on about **24-29%** of series, although either alone is within
@@ -461,19 +477,26 @@ Mean, median, skewness and excess kurtosis (also without the extreme tail); hist
 Silverman-bandwidth KDE; Q-Q plot (log scale for positive money); outlier fences adjusted for skew by the medcouple
 (Hubert & Vandervieren 2008) with classic and log-IQR counts alongside; Lorenz curve and top-share concentration; and a
 top-tail sensitivity table. Trimming is a **robustness check**, not a better answer: the mean is what adds up to revenue,
-the median is the typical order.
+the median is the typical order. These are descriptive; the harness has no rows for them.
 
 ## 15. Dashboard: KPI tiles, economics and blindspot rules
 
-**Code:** `services/kpi_stats.py`, `services/viz_economics.py`, `services/blindspots.py`
+**Code:** `services/kpi_stats.py`, `services/viz_economics.py`, `services/blindspots.py`,
+`services/inference.py` (`revenue_bridge()`). The harness has no rows for the rules in this section; the interval
+methods behind the tiles are the ones measured in sections 2 and 3.
 
-**KPI tiles** compare the last two full calendar months in the filtered range:
+**KPI tiles** compare the last two full calendar months in the filtered range by default (month-over-month,
+quarter-over-quarter and custom windows can be chosen):
 
 | Tile | Method |
 |---|---|
 | Sessions, revenue, net profit | change in the **per-day** average (31 vs 30 days), Welch t on daily values, delta-method percent interval |
 | Conversion | Newcombe interval on design-effect-adjusted counts (section 2) |
 | Average order value | Welch t on retail orders (wholesale excluded), with the medians alongside |
+
+**Revenue bridge:** revenue = days × sessions per day × conversion × order value, so the log of the change splits
+into those parts exactly (net profit adds a margin step). Intervals are percentiles over 2,000 resamples of days
+within each period, treating days as independent; dollar effects use log-mean (LMDI) weights.
 
 **Channel economics** judges the change in net contribution per session with a seeded session bootstrap. The change
 worth acting on is 5% of the previous value, **but never less than $0.25 per session**, so a channel near break-even

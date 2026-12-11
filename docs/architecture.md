@@ -37,6 +37,7 @@ flowchart TB
   end
 
   Dash --> R1
+  Dash --> R2
   Data --> R1
   Explore --> R2
   Lab --> R2
