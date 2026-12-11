@@ -196,10 +196,10 @@ def test_conversion_is_newcombe_on_effective_counts_clustered_by_customer(kpis, 
     assert verdict["tost_p"] > 0.5  # |−0.71| pp is past the 0.5 pp threshold
 
 
-# --- AOV: retail mean with BCa (D8) ---------------------------------------------------------
+# --- AOV: retail mean with Welch's t (D8) ----------------------------------------------------
 
 
-def test_aov_is_the_retail_mean_with_a_bca_interval(kpis, novacart):
+def test_aov_is_the_retail_mean_with_a_welch_interval(kpis, novacart):
     orders = novacart.execute(
         "SELECT month(date) AS m, CAST(gross_revenue AS DOUBLE) AS v, is_wholesale "
         "FROM vw_sessions WHERE order_id IS NOT NULL "
@@ -215,16 +215,14 @@ def test_aov_is_the_retail_mean_with_a_bca_interval(kpis, novacart):
     assert aov["segment_note"] == "retail orders; no wholesale orders in Oct or Nov 2026"
     verdict = aov["verdict"]
     assert verdict["estimate"] == pytest.approx(november.mean() - october.mean())
-    reference = stats.bootstrap(
-        (november, october),
-        lambda b, a, axis: b.mean(axis=axis) - a.mean(axis=axis),
-        n_resamples=4000,
-        method="BCa",
-        random_state=np.random.default_rng(7),
-    ).confidence_interval
-    # Two independent bootstraps of the same BCa interval agree up to Monte Carlo error.
-    assert verdict["ci_low"] == pytest.approx(reference.low, abs=0.75)
-    assert verdict["ci_high"] == pytest.approx(reference.high, abs=0.75)
+    welch = stats.ttest_ind(november, october, equal_var=False)
+    reference = welch.confidence_interval(0.95)
+    assert (verdict["ci_low"], verdict["ci_high"]) == pytest.approx((reference.low, reference.high))
+    assert (verdict["ci_low"], verdict["ci_high"]) == pytest.approx((-14.479, 8.546), abs=0.001)
+    assert verdict["p_value"] == pytest.approx(welch.pvalue)
+    assert verdict["p_value"] == pytest.approx(0.6132, abs=0.0001)
+    assert verdict["tost_p"] == pytest.approx(0.3645, abs=0.0001)
+    assert verdict["method"].startswith("Welch t interval")
     assert (verdict["unit"], verdict["basis"], verdict["threshold"]) == ("usd", "mean", 5.0)
     assert verdict["state"] == "inconclusive"
 

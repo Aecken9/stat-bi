@@ -93,7 +93,7 @@
         "threshold": 5.0,
         "p_value": 0.7018,
         "tost_p": 0.2057,
-        "method": "BCa bootstrap interval on the difference in mean retail order value (4,000 resamples, seed 20261203); p-value and TOST invert the same interval (floor 0.00025), 600 vs 550 orders",
+        "method": "Welch t interval on the difference in mean retail order value; p-value and TOST use the same t distribution, 600 vs 550 orders",
         "basis": "mean",
         "relative_pct": -1.81
       },

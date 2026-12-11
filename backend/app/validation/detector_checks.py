@@ -198,10 +198,33 @@ def _near_break(dates: list[dt.date]) -> bool:
 
 def check_changepoint_stl(ctx: Context) -> list[CheckResult]:
     """STL + moving-block-bootstrap CUSUM (Time Series studio, Lens changepoint)."""
-    return _changepoint_rows(
-        ctx, prefix="cp-stl", method="STL + block-bootstrap CUSUM",
-        detect=_stl_cusum_shifts, speed="slow",
-    )  # fmt: skip
+    method = "STL + block-bootstrap CUSUM"
+    rows = _changepoint_rows(
+        ctx, prefix="cp-stl", method=method, detect=_stl_cusum_shifts, speed="slow"
+    )
+    n_reps = ctx.reps("slow")
+    # The floors are what a step alone against a straight line, with no margin, detected here.
+    for step, trend, floor in ((1.5, 2.0, 0.70), (3.0, 4.0, 0.87)):
+        cid = f"cp-stl-trend-step{step:g}"
+        hits = np.array(
+            [
+                _near_break(
+                    _stl_cusum_shifts(
+                        _series(rep_rng(cid, r), step_sd=step, trend_sd=trend), rep_seed(cid, r)
+                    )
+                )
+                for r in range(n_reps)
+            ]
+        )
+        rows.append(
+            rate_result(
+                ctx, id=f"{cid}-det", module=MODULE_CP, method=method, metric="detection",
+                scenario=f"Planted step of {step:g} SD at day {BREAK_DAY} of 180 on a steady drift "
+                f"of {trend:g} SD, dated within {LOCATE_WITHIN} days",
+                outcomes=hits, band=(floor, 1.0),
+            )
+        )  # fmt: skip
+    return rows
 
 
 def check_changepoint_explore(ctx: Context) -> list[CheckResult]:

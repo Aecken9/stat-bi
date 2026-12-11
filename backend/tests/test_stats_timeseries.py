@@ -243,11 +243,24 @@ def checks(result) -> dict[str, bool]:
 def test_rejected_trend_is_not_called_normal_variation():
     rng = np.random.default_rng(0)
     values = 100 + 0.3 * np.arange(365) + rng.normal(0, 10, 365)
-    values[250:] += 60
     result = cusum_changepoints(daily(values))
     assert result.changepoints == [] and result.p_value <= 0.01
     assert headline(result) == "The level moves, but not as one clean step"
     assert checks(result)["Weak autocorrelation"] is False
+
+
+def test_step_riding_on_a_trend_is_dated_and_sized_net_of_the_slope():
+    rng = np.random.default_rng(0)
+    values = 100 + 0.3 * np.arange(365) + rng.normal(0, 10, 365)
+    values[250:] += 60
+    result = cusum_changepoints(daily(values))
+    (shift,) = result.changepoints
+    assert shift.date == daily(values).index[250].date()
+    assert shift.magnitude == pytest.approx(60.35, abs=0.01)  # the two means differ by 115
+    assert (
+        "the p-value is for a change in level overall" in result.interpretation.executive.takeaway
+    )
+    assert "line-plus-step fit" in result.interpretation.details.notes
 
 
 def test_shift_inside_the_edge_margin_is_not_misdated():
@@ -600,3 +613,72 @@ def test_trend_false_alarms_stay_under_six_percent_and_steps_are_still_found():
     )
     assert found == 97
     assert found >= 90
+
+
+# --- L-STATS-FIX3: line plus step is tested against the line (nested) ----------------------------
+
+
+def _found_near_break(rng, **kwargs) -> bool:
+    return any(
+        abs((d - date(2026, 4, 11)).days) <= 7
+        for d in _stl_shift_dates(_drift_series(rng, **kwargs))
+    )
+
+
+@pytest.mark.parametrize(
+    ("step_sd", "trend_sd", "expected", "floor"),
+    [(1.5, 2.0, 89, 70), (3.0, 4.0, 100, 87)],  # step alone against line: 59 and 79
+)
+def test_a_step_riding_on_a_trend_is_detected(step_sd, trend_sd, expected, floor):
+    rng = np.random.default_rng(timeseries.SEED)
+    found = sum(_found_near_break(rng, step_sd=step_sd, trend_sd=trend_sd) for _ in range(100))
+    assert found == expected
+    assert found >= floor
+
+
+def test_a_curved_trend_with_no_break_is_rarely_called_a_step():
+    """A line plus a step also fits a bend better than a line does; the quadratic guard stops it."""
+    rng = np.random.default_rng(timeseries.SEED)
+    x = np.arange(180) / 180
+    alarms = sum(bool(_stl_shift_dates(_drift_series(rng) + 4 * x**2)) for _ in range(200))
+    assert alarms == 4
+    assert alarms / 200 <= 0.08  # without the guard: about 77%
+
+
+def test_steps_on_a_trend_are_sized_together_with_one_slope():
+    t = np.arange(180)
+    values = 0.05 * t + 4.0 * (t >= 60) + 3.0 * (t >= 120)
+    heights = timeseries._steps_on_a_common_slope(values, [60, 120])
+    assert heights == pytest.approx([4.0, 3.0])
+
+
+@pytest.mark.parametrize(("n", "margin"), [(12, 6), (53, 6), (180, 14)])
+def test_trend_step_matches_a_brute_force_least_squares_search(n, margin):
+    rng = np.random.default_rng(timeseries.SEED)
+    t = np.arange(n)
+    values = 0.1 * t + 2.0 * (t >= n // 2) + rng.normal(0, 1, n)
+    fits = {}
+    for k in range(margin, n - margin + 1):
+        design = np.column_stack([np.ones(n), t, t >= k]).astype(float)
+        coef = np.linalg.lstsq(design, values, rcond=None)[0]
+        fits[k] = (float(np.sum((values - design @ coef) ** 2)), float(coef[2]))
+    split = min(fits, key=lambda k: fits[k][0])
+    fit = timeseries._trend_step(values, margin)
+    assert fit.split == split
+    assert fit.size == pytest.approx(fits[split][1])
+
+
+def test_the_studio_takeaway_does_not_call_a_step_on_a_trend_a_raw_mean_shift():
+    rng = np.random.default_rng(0)
+    values = 100 + 0.3 * np.arange(365) + rng.normal(0, 10, 365)
+    values[250:] += 60
+    analysis = analyze_timeseries(daily(values), "D", 14)
+    takeaway = analysis.interpretation.executive.takeaway
+    assert analysis.changepoints[0].magnitude == pytest.approx(60.0, abs=0.5)
+    assert "raw deseasonalized mean shift" not in takeaway
+    assert "not for the step alone" in takeaway
+
+    flat = 100 + rng.normal(0, 10, 365)
+    flat[250:] += 60
+    takeaway = analyze_timeseries(daily(flat), "D", 14).interpretation.executive.takeaway
+    assert "raw deseasonalized mean shift" in takeaway

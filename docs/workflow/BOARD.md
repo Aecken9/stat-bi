@@ -67,7 +67,7 @@ From 2026-12-05 (user): lean on Gemini again (quota full): Gemini reviews and fi
 | L-STATS-FIX | W7a | C / Sonnet | `backend/app/services/{hypothesis,blindspots,viz_economics,insights_explore,did}.py`, `inference.py` (shrinkage + wild bootstrap only), named campaign queries in `bi_queries.py`, hypothesis handler in `statlab.py`, `routers/{channel_economics,event_impact}.py`, their tests, mock values | W6b done | `briefs/W7-L-STATS-FIX.md` | done |
 | L-UI-A11Y | W7a | C / Sonnet | `frontend/src/**` except `components/methods/**`, `methods/**`, `api/types.ts`, `mocks/**`; `frontend/e2e/**` except `methods.spec.ts`; `@axe-core/playwright` devDep; `docs/img/w7-l-ui-a11y-*.png` | W6b done | `briefs/W7-L-UI-A11Y.md` | done |
 | L-STATS-FIX2 | W7a | C / Sonnet (main sub again, user 2026-12-10; Antigravity limits out) | `backend/app/services/{inference,hypothesis,distributions,did,blindspots,timeseries}.py`, matching handlers in `routers/{statlab,event_impact,charts}.py`, their tests, `KNOWN_FAILING`/xfail removal + `--full` results in `backend/app/validation/**`, mock values | L-STATS-FIX (#39), L-VALIDATE (#40) | `briefs/W7-L-STATS-FIX2.md` | done (#41) |
-| L-STATS-FIX3 | W7a | C / Sonnet (main sub) | `backend/app/services/{inference,hypothesis,did,timeseries,kpi_stats}.py` + handlers, their tests, `backend/app/validation/**`, CCR #26 label files (StatLab `HypothesisModule.tsx`/`vocabulary.ts` strings, `docs/validation/README.md`, API.md §6 `welch_bca` wording; pre-authorized), mock values | L-STATS-FIX2 (#41) | `briefs/W7-L-STATS-FIX3.md` | doing |
+| L-STATS-FIX3 | W7a | C / Sonnet (main sub) | `backend/app/services/{inference,hypothesis,did,timeseries,kpi_stats}.py` + handlers, their tests, `backend/app/validation/**`, CCR #26 label files (StatLab `HypothesisModule.tsx`/`vocabulary.ts` strings, `docs/validation/README.md`, API.md §6 `welch_bca` wording; pre-authorized), mock values | L-STATS-FIX2 (#41) | `briefs/W7-L-STATS-FIX3.md` | review |
 | L-DEPLOY | W7b | C / Sonnet | new `Dockerfile`, `.dockerignore`, `deploy/**`, `docs/deploy.md`, `.github/workflows/deploy-hf.yml`; `docker` job in `ci.yml`; additive static serving + demo settings in `main.py`; env-configurable limits in `routers/datasets*.py`, `services/{sql_worker,sql_workbench}.py`; pre-authorized `demo_limit` ErrorCode | L-SQL-SANDBOX | `briefs/W7-L-DEPLOY.md` | doing |
 | L-DOCS-W7 | W7b | C / Sonnet | `README.md`, `docs/{methodology,architecture}.md`, `docs/img/**`, CCR #28 wording (`explain/concepts.ts`, `StatLab/StatLabWorkbench.tsx` strings, API.md ~90, `Changepoint.magnitude` description) | L-STATS-FIX3 (merge master before the final numbers) | `briefs/W7-L-DOCS-W7.md` | doing |
 
@@ -101,6 +101,7 @@ From 2026-12-05 (user): lean on Gemini again (quota full): Gemini reviews and fi
 | 25 | L-STATS-FIX2 | Default story number (Stat Lab hypothesis, `gross_revenue`, Q3 vs Q2) | The verdict moves from `clear_change` (95% CI [+$3.40, +$58.05], p = 0.016) to `inconclusive` ([-$2.84, +$47.93], p = 0.082). Estimate unchanged (+$22.54); T1-T6 unchanged. | The BCa interval it came from rejects a true null 7.8-10.6% of the time on clustered skewed money. The live Explore scan already calls this comparison inconclusive (p = 0.081), so the two now agree. |accepted 2026-12-10 (user) |
 | 26 | L-STATS-FIX2 | `docs/contracts/API.md` §6 (`welch_bca` wording, ~line 360); `frontend/src/components/StatLab/{HypothesisModule.tsx (~87, ~98, ~980), vocabulary.ts (~202)}`; `backend/app/validation/{hypothesis_checks,model_checks}.py` method labels; `docs/validation/README.md` | Say "Welch t (cluster-robust t when clustered)" instead of "BCa"; the histogram is a plain (cluster) bootstrap, not BCa; the DiD label should mention the AR(1)-widened SE and the balanced-window df. The enum value `welch_bca` can stay. Harness labels need a `--full` rerun. | The labels now describe a method that is no longer used, including on the Methods page. Not owned by this lane. | accepted → L-STATS-FIX3 (orchestrator, 2026-12-10) |
 | 27 | L-STATS-FIX2 | `backend/app/services/kpi_stats.py` (~309, AOV tile) | Move the AOV tile from `inference.bca_mean_difference` to `inference.welch_mean_difference` (or the cluster-robust t). | Same over-rejection as CCR #25; the file is not owned by this lane. | accepted → L-STATS-FIX3 (orchestrator, 2026-12-10) |
+| 28 | L-STATS-FIX3 | `frontend/src/explain/concepts.ts` (~134), `frontend/src/components/StatLab/StatLabWorkbench.tsx` (~48); `docs/contracts/API.md` (~90) and `backend/app/schemas.py` `Changepoint.magnitude` description | UI: say mean comparisons show t intervals (medians keep bootstrap ranges). Contract wording: for a step on a trend, `magnitude` is the step net of the slope rather than a difference of means. | The UI strings are stale since the mean left BCa, and the changepoint wording reads "after − before". Neither file set is owned by this lane. No shape change. | open |
 
 ## Handoff Log
 <!-- Append one block per finished lane, via docs/workflow/playbooks/lane-handoff.md -->
@@ -1471,3 +1472,29 @@ threshold defaults, any generator change).
   - Very lopsided windows still over-reject (13% at 2 + 10 weeks; predates this lane).
 - Deviations / new deps: none new. Merged `origin/master` instead of rebasing. The full validation run outlasted the 10-minute foreground limit and finished in the background.
 - Open: #26 (stale "BCa" labels), #27 (AOV tile still BCa).
+
+### L-STATS-FIX3 — 2026-12-10 — Claude Code / Sonnet 5.5
+- Delivered (all six brief items):
+  - `services/timeseries.py`: a step riding on a trend is found by a nested test (line + step vs line, sup-F over the date, 3.5 log n after AR(1) deflation, and 3 log n better than a quadratic). It runs only when the old step-vs-line margin rejects, so a shift that rule accepted is dated and sized as before. Rescued shifts are dated by the fit and sized net of the slope. Two new harness rows.
+  - DiD: the df reduction is **not shipped**; `did-null-ar1-*` rows say "Improved, target not met" (harness note, results, Methods page) and API.md pin 3 says the widening is partial.
+  - `services/hypothesis.py`: caution (assumption + action) for very unequal, skewed groups whose smaller group is under 200; four harness rows as strict xfails. Johnson and Hall corrections were tried and rejected (balanced groups 4-4.5% -> 7-9%).
+  - CCR #26 labels (StatLab, API.md §6, harness, `docs/validation/README.md`).
+  - CCR #27: the AOV tile uses `inference.welch_mean_difference`.
+  - Overflow RuntimeWarning silenced; `--full` refuses to run or write unless `backend/app`, `pyproject.toml` and `uv.lock` are committed.
+- Verified: `pytest -q` 1529 passed, 4 xfailed, 0 skipped; `ruff check` / `format --check` clean; `npm run lint`, `build`, `VITE_USE_MOCKS=1 build` ok; e2e 72 passed on 8025/5195; `tests/test_traps.py` green (T1-T6 unchanged); `--full` at 3b015e7 (the last commit touching code); stats-verifier and cross-reviewer run, findings fixed.
+- Measured (harness, master -> this branch):
+  - 1.5 SD step on 2 SD drift detected: 62.8% -> 86.4% (floor 70%); 3 SD on 4 SD: 78.2% -> 100% (floor 87%). The "before" figures are master's code run on the new rows' seeds.
+  - No-break drift false alarms: 4.2% -> 4.4% (<= 6%). Flat-series detection 97.6% / 100%: unchanged.
+  - DiD AR(1) weeks: 6.45% -> 6.45% (borderline, labelled).
+  - Unequal groups (new rows): lognormal 40/400 8.6% false positives, Pareto 50/1000 11.2% (**fail**, method unchanged).
+  - 99 -> 105 checks; guarantees 89/89 -> 91/95; 7 borderline both times.
+- Card numbers that changed: AOV tile (Nov vs Oct retail), 95% CI [-14.76, +8.52] -> [-14.48, +8.55], p 0.617 -> 0.613, TOST p 0.373 -> 0.364; estimate -2.97 and "inconclusive" unchanged. Method text on that tile and its mock. Stat Lab mean-test labels. No other card number moved.
+- Costs and limits:
+  - Bends can read as steps: curved drifts of 2 / 4 SD (180 days, no break) alarm on about 12% / 2% (master 11% / 1%); a 4 SD bend in weekly series 4-11% (master 4-10%).
+  - AR(1) 0.5 noise on a 2 SD linear drift (180 days, no break) alarms on about 24-27% of series, on master too.
+  - Short straight drifts still alarm above 6% (about 8-14% at 52 weeks, as before). Steps against the drift are still mostly missed.
+  - A step the old rule accepts on a drifting series is still sized as a difference of means, so it includes the drift. Extra changepoints on 1.5-on-2 series rose from about 4% to 9%.
+  - DiD under 12 weeks has no autocorrelation correction: about 7% at 4 + 4 when AR(1) shocks are part of the noise, about 18% if the whole gap series is AR(1) 0.5 (the review quoted 15.9%; two independent derivations give 17-18%).
+- Deviations / new deps: no new dependencies. `ui-qa` not run (the dispatch limited subagents); 1440 and 1024 px screenshots taken by script, `docs/img/w7-lfix3-*.png`. AOV uses plain Welch, not cluster-robust: the order queries carry no customer id (outside this lane) and the design effect is 1.0-1.1.
+- Open: CCR #28 (stale "bootstrap" strings; changepoint `magnitude` wording).
+- Opus review of PR #42 (orchestrator): quadratic guard 2 -> 3 log n, caution gated on the smaller group, AR(1)-trend limit disclosed.

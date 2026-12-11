@@ -2,11 +2,13 @@
 
 import json
 import math
+import subprocess
 
 import numpy as np
 import pytest
 
 from app.services import SEED
+from app.validation import core, run
 from app.validation.core import (
     COVERAGE_BAND,
     FPR_BAND,
@@ -171,3 +173,23 @@ def test_build_document_counts_guarantees_and_contrasts():
     assert summary == {"checks": 2, "guarantees": 1, "guarantees_passed": 1,
                        "guarantees_borderline": 0,
                        "contrasts": 1, "contrasts_passed": 0}  # fmt: skip
+
+
+def test_a_published_run_refuses_uncommitted_code(tmp_path, monkeypatch, capsys):
+    """The recorded git sha must describe the code that ran."""
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    source = tmp_path / "backend" / "app" / "x.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("A = 1\n")
+    subprocess.run([*git, "init", "-q"], cwd=tmp_path, check=True)
+    assert core.uncommitted_sources(tmp_path) == ["?? backend/app/x.py"]
+    subprocess.run([*git, "add", "-A"], cwd=tmp_path, check=True)
+    subprocess.run([*git, "commit", "-qm", "x"], cwd=tmp_path, check=True)
+    assert core.uncommitted_sources(tmp_path) == []
+    source.write_text("A = 2\n")
+    assert core.uncommitted_sources(tmp_path) == [" M backend/app/x.py"]
+
+    monkeypatch.setattr(run, "uncommitted_sources", lambda: [" M backend/app/x.py"])
+    monkeypatch.setattr(run, "run_checks", lambda *a, **k: pytest.fail("must not run"))
+    assert run.main(["--full"]) == 2
+    assert "commit first" in capsys.readouterr().out
