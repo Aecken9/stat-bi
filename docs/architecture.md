@@ -132,14 +132,15 @@ flowchart LR
     direction TB
     U["uvicorn + FastAPI"] -->|"/"| SPA["built React app<br/>(frontend/dist)"]
     U -->|"/api/*"| App["routers + services"]
-    App --> DB[("novacart.duckdb<br/>seeded at build")]
+    App --> DB[("novacart.duckdb<br/>seeded at build,<br/>copied at startup")]
     App --> Tmp[("temporary uploads")]
     App --> Workers["SQL workers"]
   end
 ```
 
-The demo caps upload size, the number of kept uploads and the SQL worker pool. Build, run and Space setup, with the
-exact limits, are in [`deploy.md`](deploy.md).
+Demo mode (`STATLENS_DEMO=1`) lowers the limits: 5 MB uploads, at most 20 kept, 2 SQL workers with a 1 GB cap each.
+Uploads are shared by every visitor and vanish on restart; there is no authentication. Build, run and Space setup are in
+[`deploy.md`](deploy.md).
 
 ## 8. Determinism
 
