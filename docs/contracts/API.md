@@ -88,7 +88,8 @@ in v1. The Wave 2 lanes pin them down via Contract Change Requests once the real
 - **Request validation failures** return HTTP 422 with the error shape above: `upload_invalid` on the
   upload route, otherwise `bad_filter`.
 - **Changepoints:** `date` is the first day of the new level; `magnitude` is the signed level shift
-  (after − before) in the metric's own units (ms for `checkout_latency_ms`).
+  (after − before) in the metric's own units (ms for `checkout_latency_ms`). For a step found riding on a trend (one a
+  step alone could not separate from a straight line), it is the step net of the slope.
 - **SQL traces in fixtures are illustrative.** They use the DATA_SPEC view names, but their column
   names are not a contract.
 
