@@ -2,9 +2,10 @@
 
     python3 deploy/small_host_test.py <image>
 
-512 MB with no swap, a quarter of a CPU, and the environment from `render.yaml`. Fails on a wrong
-status, on any out-of-memory kill, or if the container stops. Reports peak memory and the slowest
-endpoint. Needs Docker and curl, and only the standard library.
+512 MB with no swap, a quarter of a CPU, and the environment from `render.yaml`; the dashboard is
+then loaded again at 0.1 CPU, which is what Render's free plan gives. Fails on a wrong status, on
+any out-of-memory kill, on a health check over Render's 5 s timeout, or if the container stops.
+Reports peak memory and the slowest endpoint. Needs Docker and curl, and only the standard library.
 """
 
 import json
@@ -200,6 +201,64 @@ class MemorySampler(threading.Thread):
                 self.peak_mb = max(self.peak_mb, used)
 
 
+HUNGRY_SQL = {
+    "dataset": "novacart",
+    "sql": "SELECT COUNT(*) FROM (SELECT DISTINCT range FROM range(200000000))",
+}
+# Inside the container: each SQL worker's pid, memory and place in the kernel's kill order.
+WORKER_STATE = """
+import json, pathlib
+found = []
+for proc in pathlib.Path('/proc').glob('[0-9]*'):
+    try:
+        argv = (proc / 'cmdline').read_bytes().split(b'\\0')
+        if b'-I' not in argv or not any(a.endswith(b'sql_worker.py') for a in argv):
+            continue
+        status = dict(l.split(':', 1) for l in (proc / 'status').read_text().splitlines())
+        score = (proc / 'oom_score_adj').read_text().strip()
+    except OSError:
+        continue
+    data_mb = int(status['VmData'].split()[0]) // 1024
+    found.append({'pid': proc.name, 'data_mb': data_mb, 'oom_score_adj': score})
+print(json.dumps(found))
+"""
+
+
+def opening_burst(label: str, also: list[tuple] = ()) -> None:
+    """The dashboard's requests all at once, with Render's health check running alongside."""
+    calls = {name: (path, body) for name, path, body in CALLS}
+    jobs = [(f"{name} ({label})", *calls[name]) for name in OPENING] + list(also)
+    health_times: list[float] = []
+    with ThreadPoolExecutor(len(jobs)) as pool:
+        futures = [pool.submit(call, *job) for job in jobs]
+        while not all(future.done() for future in futures):
+            before = time.monotonic()
+            check(request("/api/health")[0] == 200, "health answers while the dashboard loads")
+            health_times.append(time.monotonic() - before)
+            time.sleep(1)
+        for future in futures:
+            future.result()
+    slowest = max(health_times, default=0.0)
+    TIMINGS[f"(slowest health check, {label})"] = slowest
+    check(slowest < 5, f"{label}: health stays under Render's 5 s timeout ({slowest:.2f} s)")
+
+
+def check_workers() -> None:
+    """One worker is reused from query to query, and the kernel would kill it before the API."""
+    query = {"dataset": "novacart", "sql": "SELECT COUNT(*) FROM fact_sessions"}
+    seen = []
+    for _ in range(2):
+        call("SQL query, again", "/api/sql/query", query)
+        seen.append(json.loads(docker("exec", NAME, "python", "-c", WORKER_STATE)))
+    print("SQL workers after each of two queries:", seen)
+    check(all(seen), "the worker is kept for the next query, not started again each time")
+    check(seen[0][0]["pid"] == seen[1][0]["pid"], "the same worker serves both")
+    check(
+        all(w["oom_score_adj"] == "1000" for workers in seen for w in workers),
+        "a SQL worker is the kernel's first choice if memory runs out",
+    )
+
+
 def run_checks(folder: Path) -> None:
     started = time.monotonic()
     smoke_test.wait_for_health(started, limit=300)
@@ -215,21 +274,7 @@ def run_checks(folder: Path) -> None:
     bundle = re.search(rb'src="(/assets/[^"]+\.js)"', page).group(1).decode()
     call("UI: script bundle", bundle)
 
-    # A visitor opening the dashboard on a cold instance, with Render's health check alongside.
-    calls = {label: (path, body) for label, path, body in CALLS}
-    health_times: list[float] = []
-    with ThreadPoolExecutor(len(OPENING)) as pool:
-        futures = [pool.submit(call, f"{name} (all at once)", *calls[name]) for name in OPENING]
-        while not all(future.done() for future in futures):
-            before = time.monotonic()
-            check(request("/api/health")[0] == 200, "health answers while the dashboard loads")
-            health_times.append(time.monotonic() - before)
-            time.sleep(1)
-        for future in futures:
-            future.result()
-    slowest_health = max(health_times, default=0.0)
-    TIMINGS["(slowest health check under load)"] = slowest_health
-    check(slowest_health < 5, f"health stays under Render's 5 s timeout ({slowest_health:.2f} s)")
+    opening_burst("cold, all at once")  # a visitor reaching a freshly started instance
 
     for label, path, body in CALLS:
         call(label, path, body)
@@ -238,10 +283,7 @@ def run_checks(folder: Path) -> None:
         "SQL export", "/api/sql/export", {"dataset": "novacart", "sql": "SELECT * FROM fact_orders"}
     )
     check(export.count(b"\n") > 1000, "the CSV export holds the rows")
-    big_query = "SELECT COUNT(*) FROM (SELECT DISTINCT range FROM range(200000000))"
-    refused = call(
-        "SQL over the memory cap", "/api/sql/query", {"dataset": "novacart", "sql": big_query}, 422
-    )
+    refused = call("SQL over the memory cap", "/api/sql/query", HUNGRY_SQL, 422)
     check(b"sql_resource_limit" in refused, "refused as sql_resource_limit")
     call("SQL after the refusal", "/api/sql/query", {"dataset": "novacart", "sql": "SELECT 1"})
 
@@ -297,6 +339,15 @@ def run_checks(folder: Path) -> None:
     for label, path, body in CALLS:  # again, warm and with everything loaded
         call(label, path, body)
 
+    # A heavy query while someone else opens the dashboard: the largest memory use to expect.
+    heavy = ("SQL over the memory cap (during a load)", "/api/sql/query", HUNGRY_SQL, 422)
+    opening_burst("with a heavy query", [heavy])
+
+    docker("update", "--cpus=0.1", NAME)  # the free plan's CPU
+    opening_burst("0.1 CPU", [(f"{heavy[0]} (0.1 CPU)", *heavy[1:])])
+    one = {"dataset": "novacart", "sql": "SELECT 1"}
+    call("SQL query needing a new worker (0.1 CPU)", "/api/sql/query", one)
+
 
 def main(image: str) -> None:
     subprocess.run(["docker", "rm", "-f", NAME], capture_output=True)
@@ -321,8 +372,10 @@ def main(image: str) -> None:
     try:
         with tempfile.TemporaryDirectory() as folder:
             run_checks(Path(folder))
-        events = dict(line.split() for line in cgroup("memory.events").splitlines())
         peak = int(cgroup("memory.peak")) / 2**20
+        sampler.stopped.set()
+        check_workers()
+        events = dict(line.split() for line in cgroup("memory.events").splitlines())
     finally:
         sampler.stopped.set()
         state = json.loads(
@@ -345,13 +398,18 @@ def main(image: str) -> None:
     check("Traceback" not in logs.stdout + logs.stderr, "the container log has no traceback")
 
     endpoints = {k: v for k, v in TIMINGS.items() if not k.startswith("(")}
-    slowest = max(endpoints, key=endpoints.__getitem__)
+    slow = {k: v for k, v in endpoints.items() if "0.1 CPU" in k}
+    quarter = {k: v for k, v in endpoints.items() if k not in slow}
+    slowest = max(quarter, key=quarter.__getitem__)
+    slowest_slow = max(slow, key=slow.__getitem__)
+    health = {k: v for k, v in TIMINGS.items() if k.startswith("(slowest health")}
     summary = (
         f"512 MB / 0.25 CPU: peak memory {sampler.peak_mb:.0f} MiB (docker stats), "
         f"{peak:.0f} MiB (cgroup, with file cache). "
-        f"Slowest endpoint: {slowest}, {endpoints[slowest]:.1f} s. "
+        f"Slowest endpoint: {slowest}, {quarter[slowest]:.1f} s. "
+        f"At 0.1 CPU: {slowest_slow}, {slow[slowest_slow]:.1f} s. "
         f"Cold start {TIMINGS['(cold start to /api/health)']:.1f} s; "
-        f"slowest health check under load {TIMINGS['(slowest health check under load)']:.1f} s."
+        f"slowest health check under load {max(health.values()):.1f} s."
     )
     print(summary)
     print(f"::notice title=Small host::{summary}")

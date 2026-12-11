@@ -217,6 +217,22 @@ def test_health_headers_tell_the_ui_about_the_demo(
     assert demo.json() == plain.json()
 
 
+def test_health_computes_the_dataset_version_once_per_build(
+    api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = []
+    real = health.dataset_version
+    monkeypatch.setattr(health, "_VERSIONS", {})
+    monkeypatch.setattr(health, "dataset_version", lambda q: calls.append(1) or real(q))
+    first = api_client.get("/api/health").json()
+    assert api_client.get("/api/health").json() == first
+    assert len(calls) == 1
+    data_dir = Path(os.environ["STATLENS_DATA_DIR"])
+    os.utime(data_dir / "novacart.duckdb", (1_000_000, 1_000_000))  # as after a rebuild
+    assert api_client.get("/api/health").json() == first
+    assert len(calls) == 2
+
+
 # --- The built UI -----------------------------------------------------------------------------
 
 

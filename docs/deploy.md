@@ -10,8 +10,9 @@ run and no state to keep.
 docker build -t statlens-bi . && docker run --rm -p 7860:7860 statlens-bi
 ```
 
-Then open <http://localhost:7860>. This runs with the normal limits. Add `-e STATLENS_DEMO=1` to
-`docker run` to try the public demo's limits.
+Then open <http://localhost:7860>. This runs with the normal limits. To try the public demo on
+Render, add `-e STATLENS_DEMO=1 -e STATLENS_PROFILE=small` to `docker run`; demo mode alone gives
+the Hugging Face limits (below).
 
 ## Render (free plan): the public demo
 
@@ -117,5 +118,7 @@ against the latter with 2 CPUs: health, dashboard, UI and SPA fallback, uid 1000
 their memory cap, upload limits. Its summary reports the image size and the cold-start time.
 
 It then runs [`deploy/small_host_test.py`](../deploy/small_host_test.py): the image with 512 MB, no
-swap, 0.25 CPU and the variables from `render.yaml`, using every main endpoint. It fails on a wrong
-status or any out-of-memory kill, and reports peak memory and the slowest request.
+swap, 0.25 CPU and the variables from `render.yaml`, using every main endpoint, including a heavy
+SQL query while the dashboard loads; the dashboard load is then repeated at 0.1 CPU. It fails on a
+wrong status, any out-of-memory kill or a health check over 5 s, and reports peak memory and the
+slowest request.

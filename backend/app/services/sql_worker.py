@@ -229,6 +229,15 @@ def _apply_posix_cap(cap_bytes: int) -> bool:
     return enforced
 
 
+def _prefer_as_oom_victim() -> None:
+    """Linux: if the machine runs out of memory, the kernel should kill a query, not the API."""
+    try:
+        with open("/proc/self/oom_score_adj", "w", encoding="ascii") as handle:
+            handle.write("1000")
+    except OSError:  # no /proc here
+        pass
+
+
 class _Engine:
     """Runs requests on a DuckDB read-only connection; one open export at most."""
 
@@ -390,6 +399,7 @@ def _worker_main(cap_bytes: int) -> int:
     import duckdb  # only the child (and the parent's own dashboards) load it
 
     capped = _apply_posix_cap(cap_bytes)
+    _prefer_as_oom_victim()
     # Keep the real stdout for frames; point fd 1 at the null device so stray output (a library
     # printing) can never corrupt the protocol or reach the API's console.
     frames_fd = os.dup(1)
@@ -978,7 +988,7 @@ class WorkerPool:
             )
         except SpawnTimeout:
             self._slots.release()
-            self.warm()  # keep starting one in the background, with the longer allowance
+            self.warm()  # keeps one starting in the background, unless none are kept warm
             raise
         except BaseException:
             self._slots.release()
