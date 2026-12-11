@@ -186,7 +186,7 @@ def run_checks(image: str, started: float) -> dict[str, float]:
 def main(image: str) -> None:
     subprocess.run(["docker", "rm", "-f", NAME], capture_output=True)
     started = time.monotonic()
-    # --cpus 2 is the free Space hardware.
+    # --cpus 2 matches the Space's CPU Basic hardware.
     docker("run", "-d", "--name", NAME, "--cpus", "2", "-p", "127.0.0.1:7860:7860", image)
     try:
         measured = run_checks(image, started)
