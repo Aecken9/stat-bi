@@ -55,7 +55,15 @@ def sql(query: str, status: int = 200) -> dict:
 def upload(path: Path) -> tuple[int, dict]:
     """curl waits for the server before sending a large body, so a 413 arrives intact."""
     out = subprocess.run(
-        ["curl", "-sS", "-w", "\n%{http_code}", "-F", f"file=@{path}", f"{BASE}/api/datasets/upload"],
+        [
+            "curl",
+            "-sS",
+            "-w",
+            "\n%{http_code}",
+            "-F",
+            f"file=@{path}",
+            f"{BASE}/api/datasets/upload",
+        ],
         check=True,
         capture_output=True,
         text=True,
@@ -164,8 +172,12 @@ def run_checks(image: str, started: float) -> dict[str, float]:
         check("5 MB" in body["error"]["message"], "and the message names the limit")
 
     check(request("/api/health")[0] == 200, "still healthy at the end")
+    # `inspect` gives the compressed size on Docker's containerd store and the unpacked size on the
+    # older store, so the layers (always unpacked) are added up as well.
+    layers = docker("history", "--human=false", "--format", "{{.Size}}", image).split()
     return {
-        "image_mb": int(docker("image", "inspect", "--format", "{{.Size}}", image)) / 1e6,
+        "image_mb": sum(int(size) for size in layers) / 1e6,
+        "inspect_mb": int(docker("image", "inspect", "--format", "{{.Size}}", image)) / 1e6,
         "cold_start_s": cold_start,
         "first_dashboard_s": first_dashboard,
     }
@@ -184,7 +196,8 @@ def main(image: str) -> None:
         subprocess.run(["docker", "rm", "-f", NAME], capture_output=True)
     check("Traceback" not in logs.stdout + logs.stderr, "the container log has no traceback")
     summary = (
-        f"Image size: {measured['image_mb']:.0f} MB. "
+        f"Image size: {measured['image_mb']:.0f} MB unpacked "
+        f"(`docker image inspect`: {measured['inspect_mb']:.0f} MB). "
         f"Cold start (docker run to /api/health): {measured['cold_start_s']:.2f} s. "
         f"First KPI request: {measured['first_dashboard_s']:.2f} s."
     )
