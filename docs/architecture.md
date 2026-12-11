@@ -140,6 +140,8 @@ flowchart LR
 ```
 
 Demo mode (`STATLENS_DEMO=1`) lowers the limits: 5 MB uploads, at most 20 kept, 2 SQL workers with a 1 GB cap each.
+The demo is hosted on Render's free plan ([`render.yaml`](../render.yaml): 512 MB, about 0.1 CPU), which adds
+`STATLENS_PROFILE=small`: 2 MB uploads, 5 kept, 1 SQL worker with a 200 MB cap, and one DuckDB thread with 256 MB.
 Uploads are shared by every visitor and vanish on restart; there is no authentication. Build, run and hosting setup are in
 [`deploy.md`](deploy.md).
 

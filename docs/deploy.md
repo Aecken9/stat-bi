@@ -37,8 +37,8 @@ What to expect from the free plan
   show it to someone.
 - Its filesystem is cleared on every spin-down and deploy, so uploads disappear.
 - 750 instance hours a month per workspace.
-- It is slow: about 0.1 CPU. CI runs the image with 0.25 CPU, so expect requests to take longer on
-  Render than the times CI reports.
+- It is slow: about 0.1 CPU. At that limit in CI the dashboard takes about 15 s to fill on a fresh
+  instance; Render itself has not been measured.
 
 ## Hugging Face Space (paid alternative)
 
