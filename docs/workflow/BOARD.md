@@ -24,7 +24,7 @@ From 2026-12-05 (user): lean on Gemini again (quota full): Gemini reviews and fi
 | W6a Contract pins | L-CONTRACT-W6 (G) | Wave 6 pins in `API.md`, `schemas.py`, hardened `database.py`, `services/{sql_guard,comparison}.py`, stub routers, mocks, regenerated `types.ts`, and W6b briefs merged; cross-provider review (Claude) to pass before W6b |
 | W6b Insight engine & SQL | L-VIZ · L-INSIGHTS · L-DID · L-SQL-API · L-SQL-UI | Explore mode, What-changed brief, Event Impact studio, core charts with cross-filtering and the SQL Workbench live; workbench security review passed — PASSED 2026-12-09 (#32–#36) |
 | W7a Proof & hardening | L-VALIDATE (C) · L-SQL-SANDBOX (C) · L-STATS-FIX (C) · L-UI-A11Y (C) — Claude-only (user, 2026-12-09; Gemini quota out) | full validation run in band (or failures routed); SQL worker sandbox + security review passed; axe 0 serious/critical; e2e green |
-| W7b Docs & release | L-DOCS-W7 (C) · L-DEPLOY (C, HF Space; user 2026-12-10) · release v1.0 (orchestrator). Claude-only, Gemini quota out | live public demo on HF Spaces; README/methodology/architecture match shipped numbers; Phase 5 checklist in DESIGN.md §5 ticked; tag v1.0 |
+| W7b Docs & release | L-DOCS-W7 (C) · L-DEPLOY (C, HF Space; user 2026-12-10) · release v1.0 (orchestrator). Claude-only, Gemini quota out | live public demo on HF Spaces; README/methodology/architecture match shipped numbers; Phase 5 checklist in DESIGN.md §5 ticked; tag v1.0  **DONE 2026-12-10:** v1.0 tagged, live at https://statlens-bi.onrender.com/ |
 
 ## Lanes
 | ID | Wave | Prov / model | Owns (may edit) | Depends on | Brief | Status |
