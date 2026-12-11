@@ -780,7 +780,12 @@ class StlPoint(ApiModel):
 
 class Changepoint(ApiModel):
     date: dt.date
-    magnitude: float = Field(description="Signed level shift (after minus before), metric units")
+    magnitude: float = Field(
+        description=(
+            "Signed level shift (after minus before), metric units; for a step found riding on a "
+            "trend, the step net of the slope"
+        )
+    )
     p_value: Probability
 
 

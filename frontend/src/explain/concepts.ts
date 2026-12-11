@@ -131,7 +131,7 @@ export const CONCEPTS = {
       'Choose the outcome you want to test—either a yes/no rate (like conversion) or a numeric amount (like order value).',
     keyPoints: [
       'Binary (0/1) metrics compare conversion rates in percentage points and unlock all-groups scanning.',
-      'Continuous metrics (dollars, milliseconds) compare group averages or medians and show bootstrap ranges.',
+      'Continuous metrics (dollars, milliseconds) compare group averages, shown with t intervals, or medians, shown with bootstrap ranges.',
     ],
     example:
       'Selecting Conversion tests sessions that placed an order (12.99% vs. 12.28%); selecting Gross Revenue compares dollar order values across orders.',

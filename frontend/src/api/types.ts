@@ -174,7 +174,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/insights/explore": {
+    "/api/insights/session-budget": {
         parameters: {
             query?: never;
             header?: never;
@@ -183,25 +183,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Explore */
-        post: operations["explore_api_insights_explore_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/insights/what-changed": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** What Changed */
-        post: operations["what_changed_api_insights_what_changed_post"];
+        /**
+         * Session Budget
+         * @description Stateless BH-FDR adjustment across all session tests plus concatenated SQL audit trail.
+         */
+        post: operations["session_budget_api_insights_session_budget_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -217,7 +203,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Root Cause */
+        /**
+         * Root Cause
+         * @description Generalized Kitagawa rate-and-mix decomposition across every eligible dimension.
+         */
         post: operations["root_cause_api_insights_root_cause_post"];
         delete?: never;
         options?: never;
@@ -225,7 +214,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/insights/session-budget": {
+    "/api/insights/what-changed": {
         parameters: {
             query?: never;
             header?: never;
@@ -234,8 +223,31 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Session Budget */
-        post: operations["session_budget_api_insights_session_budget_post"];
+        /**
+         * What Changed
+         * @description Top N movements strictly scoped to the active comparison window.
+         */
+        post: operations["what_changed_api_insights_what_changed_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/insights/explore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Explore
+         * @description Multi-family dataset-wide BH-FDR scan with small-cell protection and studio handoffs.
+         */
+        post: operations["explore_api_insights_explore_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -500,7 +512,7 @@ export interface components {
             date: string;
             /**
              * Magnitude
-             * @description Signed level shift (after minus before), metric units
+             * @description Signed level shift (after minus before), metric units; for a step found riding on a trend, the step net of the slope
              */
             magnitude: number;
             /** P Value */
@@ -1858,7 +1870,7 @@ export interface components {
         PreTrendCheck: {
             /**
              * Joint P Value
-             * @description p-value from pre-period gap slope t-test (df = pre_weeks - 2) or equal-gap F-test
+             * @description p-value from pre-gap slope t-test (df = pre_weeks - 2) or equal-gap F-test
              */
             joint_p_value: number | null;
             /** Passed */
@@ -3183,7 +3195,7 @@ export interface operations {
             };
         };
     };
-    explore_api_insights_explore_post: {
+    session_budget_api_insights_session_budget_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -3192,7 +3204,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ExploreRequest"];
+                "application/json": components["schemas"]["SessionBudgetRequest"];
             };
         };
         responses: {
@@ -3202,49 +3214,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ExploreResponse"];
-                };
-            };
-            /** @description Client error */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Server error */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    what_changed_api_insights_what_changed_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["WhatChangedRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WhatChangedResponse"];
+                    "application/json": components["schemas"]["SessionBudgetResponse"];
                 };
             };
             /** @description Client error */
@@ -3309,7 +3279,7 @@ export interface operations {
             };
         };
     };
-    session_budget_api_insights_session_budget_post: {
+    what_changed_api_insights_what_changed_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -3318,7 +3288,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SessionBudgetRequest"];
+                "application/json": components["schemas"]["WhatChangedRequest"];
             };
         };
         responses: {
@@ -3328,7 +3298,49 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SessionBudgetResponse"];
+                    "application/json": components["schemas"]["WhatChangedResponse"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    explore_api_insights_explore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExploreRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExploreResponse"];
                 };
             };
             /** @description Client error */
