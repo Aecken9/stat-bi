@@ -24,7 +24,7 @@ From 2026-12-05 (user): lean on Gemini again (quota full): Gemini reviews and fi
 | W6a Contract pins | L-CONTRACT-W6 (G) | Wave 6 pins in `API.md`, `schemas.py`, hardened `database.py`, `services/{sql_guard,comparison}.py`, stub routers, mocks, regenerated `types.ts`, and W6b briefs merged; cross-provider review (Claude) to pass before W6b |
 | W6b Insight engine & SQL | L-VIZ · L-INSIGHTS · L-DID · L-SQL-API · L-SQL-UI | Explore mode, What-changed brief, Event Impact studio, core charts with cross-filtering and the SQL Workbench live; workbench security review passed — PASSED 2026-12-09 (#32–#36) |
 | W7a Proof & hardening | L-VALIDATE (C) · L-SQL-SANDBOX (C) · L-STATS-FIX (C) · L-UI-A11Y (C) — Claude-only (user, 2026-12-09; Gemini quota out) | full validation run in band (or failures routed); SQL worker sandbox + security review passed; axe 0 serious/critical; e2e green |
-| W7b Docs & release | L-DOCS-W7 (README, methodology, architecture, screenshots) · Gemini re-review of #35/#36 when quota returns · release (orchestrator) | Phase 5 checklist in DESIGN.md §5 all ticked |
+| W7b Docs & release | L-DOCS-W7 (C) · L-DEPLOY (C, HF Space; user 2026-12-10) · release v1.0 (orchestrator). Claude-only, Gemini quota out | live public demo on HF Spaces; README/methodology/architecture match shipped numbers; Phase 5 checklist in DESIGN.md §5 ticked; tag v1.0 |
 
 ## Lanes
 | ID | Wave | Prov / model | Owns (may edit) | Depends on | Brief | Status |
@@ -68,6 +68,8 @@ From 2026-12-05 (user): lean on Gemini again (quota full): Gemini reviews and fi
 | L-UI-A11Y | W7a | C / Sonnet | `frontend/src/**` except `components/methods/**`, `methods/**`, `api/types.ts`, `mocks/**`; `frontend/e2e/**` except `methods.spec.ts`; `@axe-core/playwright` devDep; `docs/img/w7-l-ui-a11y-*.png` | W6b done | `briefs/W7-L-UI-A11Y.md` | done |
 | L-STATS-FIX2 | W7a | C / Sonnet (main sub again, user 2026-12-10; Antigravity limits out) | `backend/app/services/{inference,hypothesis,distributions,did,blindspots,timeseries}.py`, matching handlers in `routers/{statlab,event_impact,charts}.py`, their tests, `KNOWN_FAILING`/xfail removal + `--full` results in `backend/app/validation/**`, mock values | L-STATS-FIX (#39), L-VALIDATE (#40) | `briefs/W7-L-STATS-FIX2.md` | done (#41) |
 | L-STATS-FIX3 | W7a | C / Sonnet (main sub) | `backend/app/services/{inference,hypothesis,did,timeseries,kpi_stats}.py` + handlers, their tests, `backend/app/validation/**`, CCR #26 label files (StatLab `HypothesisModule.tsx`/`vocabulary.ts` strings, `docs/validation/README.md`, API.md §6 `welch_bca` wording; pre-authorized), mock values | L-STATS-FIX2 (#41) | `briefs/W7-L-STATS-FIX3.md` | review |
+| L-DEPLOY | W7b | C / Sonnet | new `Dockerfile`, `.dockerignore`, `deploy/**`, `docs/deploy.md`, `.github/workflows/deploy-hf.yml`; `docker` job in `ci.yml`; additive static serving + demo settings in `main.py`; env-configurable limits in `routers/datasets*.py`, `services/{sql_worker,sql_workbench}.py`; pre-authorized `demo_limit` ErrorCode | L-SQL-SANDBOX | `briefs/W7-L-DEPLOY.md` | doing |
+| L-DOCS-W7 | W7b | C / Sonnet | `README.md`, `docs/{methodology,architecture}.md`, `docs/img/**`, CCR #28 wording (`explain/concepts.ts`, `StatLab/StatLabWorkbench.tsx` strings, API.md ~90, `Changepoint.magnitude` description) | L-STATS-FIX3 (merge master before the final numbers) | `briefs/W7-L-DOCS-W7.md` | doing |
 
 ## Contract Change Requests
 | # | Lane | File | Change | Why | Decision |
