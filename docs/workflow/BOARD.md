@@ -69,7 +69,7 @@ From 2026-12-05 (user): lean on Gemini again (quota full): Gemini reviews and fi
 | L-STATS-FIX2 | W7a | C / Sonnet (main sub again, user 2026-12-10; Antigravity limits out) | `backend/app/services/{inference,hypothesis,distributions,did,blindspots,timeseries}.py`, matching handlers in `routers/{statlab,event_impact,charts}.py`, their tests, `KNOWN_FAILING`/xfail removal + `--full` results in `backend/app/validation/**`, mock values | L-STATS-FIX (#39), L-VALIDATE (#40) | `briefs/W7-L-STATS-FIX2.md` | done (#41) |
 | L-STATS-FIX3 | W7a | C / Sonnet (main sub) | `backend/app/services/{inference,hypothesis,did,timeseries,kpi_stats}.py` + handlers, their tests, `backend/app/validation/**`, CCR #26 label files (StatLab `HypothesisModule.tsx`/`vocabulary.ts` strings, `docs/validation/README.md`, API.md §6 `welch_bca` wording; pre-authorized), mock values | L-STATS-FIX2 (#41) | `briefs/W7-L-STATS-FIX3.md` | done (#42) |
 | L-DEPLOY | W7b | C / Sonnet | new `Dockerfile`, `.dockerignore`, `deploy/**`, `docs/deploy.md`, `.github/workflows/deploy-hf.yml`; `docker` job in `ci.yml`; additive static serving + demo settings in `main.py`; env-configurable limits in `routers/datasets*.py`, `services/{sql_worker,sql_workbench}.py`; pre-authorized `demo_limit` ErrorCode | L-SQL-SANDBOX | `briefs/W7-L-DEPLOY.md` | done (#43); Render follow-up (user 2026-12-10: HF Docker Spaces need PRO; chose Render free) on `lane/L-DEPLOY-render`: `render.yaml`, low-memory profile, upload-cap/shared-uploads UI strings | doing |
-| L-DOCS-W7 | W7b | C / Sonnet | `README.md`, `docs/{methodology,architecture}.md`, `docs/img/**`, CCR #28 wording (`explain/concepts.ts`, `StatLab/StatLabWorkbench.tsx` strings, API.md ~90, `Changepoint.magnitude` description) | L-STATS-FIX3 (merge master before the final numbers) | `briefs/W7-L-DOCS-W7.md` | doing |
+| L-DOCS-W7 | W7b | C / Sonnet | `README.md`, `docs/{methodology,architecture}.md`, `docs/img/**`, CCR #28 wording (`explain/concepts.ts`, `StatLab/StatLabWorkbench.tsx` strings, API.md ~90, `Changepoint.magnitude` description) | L-STATS-FIX3 (merge master before the final numbers) | `briefs/W7-L-DOCS-W7.md` | review |
 
 ## Contract Change Requests
 | # | Lane | File | Change | Why | Decision |
@@ -1511,3 +1511,21 @@ threshold defaults, any generator change).
 - Cross-review (`cross-reviewer`): fixed the blocker (smoke query refused by the SQL guard) and the NovaCart symlink that stopped DuckDB spilling (now copied at startup). Left as is: with `STATIC_DIR` set some wrong-method requests answer 404/405 differently; narrow eviction races give an error, not wrong data; two slow exports can hold both demo workers for up to 600 s; `deploy-hf` does not itself wait for CI.
 - Deviations: edited `routers/registry.py` and `routers/limits.py` (outside `datasets*.py`; the upload cap lives there). No `demo_limit` code, so no contract or frontend change. The image runs `tsc -b` + `vite build` rather than `npm run build` (no e2e sources in the context). The Space tree sets `STATLENS_DEMO=1` itself. No new deps.
 - Open follow-ups (UI, outside this lane): the app never tells visitors that uploads are shared by everyone (only the Space README does), and the upload dialog and empty state still say 50 MB (`CsvUploadModal.tsx`, `App.tsx`). Worth fixing before the link is shared widely.
+
+### L-DOCS-W7 — 2026-12-10 — Claude Code / Sonnet 5.5
+- Delivered (PR #44):
+  - `README.md`, `docs/methodology.md`, `docs/architecture.md` rewritten; `<!-- DEMO_URL -->` left in the README for the live link.
+  - `docs/img/`: 13 `w7-*.png` at 1440 px and `w7-hero.gif`, all linked from the README. 122 unlinked older images removed (earlier entries that name them now point into git history).
+  - CCR #28 wording: `explain/concepts.ts`, `StatLab/StatLabWorkbench.tsx`, API.md changepoint bullet, `Changepoint.magnitude` description; `types.ts` regenerated (also picked up older docstring and ordering drift).
+- Verified: `pytest -q` 1556 passed, 4 xfailed (merged tree incl. #43); `ruff check` / `format --check` clean; `npm run lint`, `build`, `VITE_USE_MOCKS=1 build` ok; e2e 72 passed on 8031/5198 (before merging #43, which changed no frontend source); 53 relative links and anchors, 0 broken; `cross-reviewer`: no blockers, accuracy findings fixed.
+- How the numbers were checked: a script asserted 32 README claims against live API responses on master with #42 (0 failures; #43 changed no statistics); methodology validation tables are generated from `docs/validation/results.json`.
+- Measured, changed from the old README:
+  - Phantom crisis CI [-2.10, +0.63] -> [-2.09, +0.67] pp, p 0.308 -> 0.31 (customer-clustered; the Blindspot card still shows the unclustered interval), MDE 1.91 -> 2.08 pp; observed power removed.
+  - Whale skew +17.65% / -3.97% unchanged; mean change now inconclusive, +$22.54 [-$2.84, +$47.93].
+  - Promo +$6.47 / -$41.41 unchanged; now with the customer-clustered CI [-$49.88, -$32.95] (max VIF 2.31).
+  - New: Explore 33 tests, 4 survive; Event Impact +172 ms; validation 84/95 within target, 7 borderline, 4 outside, 10 contrasts.
+- Deviations / new deps: no new dependencies (Pillow run once through `uv run --with pillow`). Merged `origin/master` instead of rebasing. `ui-qa` not run (the dispatch limited subagents); screenshots taken by script.
+- Open follow-ups:
+  - AR(1) 0.5 noise on a 2 SD drift: this lane measured 29.1% false alarms (2,000 reps) against the "about 24-27%" in `docs/validation/README.md`. Methodology gives 24-29% and says how it was measured; the README says "a quarter to 30%".
+  - Render follow-up (L-DEPLOY): if the low-memory profile changes the demo limits or hosting, update `docs/architecture.md` section 7 and add the URL at `<!-- DEMO_URL -->`.
+  - CCR #28's row in this file still reads `open` (orchestrator's to close).
