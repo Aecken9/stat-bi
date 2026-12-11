@@ -60,14 +60,16 @@ The assembled Space tree sets `STATLENS_DEMO=1`. A Space variable with one of th
 | `STATLENS_SQL_WORKER_MEMORY_MB` | 1024 | 1536 | memory cap per query |
 | `STATLENS_SQL_TIMEOUT_S` | 10 | 10 | time limit per query |
 
-- NovaCart is opened read-only, and the file in the image is not writable.
-- Uploads and DuckDB's spill files live under `/tmp/statlens` and vanish when the container
-  restarts.
+- NovaCart is opened read-only. The server uses a copy of the database made at startup; the
+  original in the image is not writable.
+- Uploads and DuckDB's spill files live under `/tmp/statlens`. They are gone once the container is
+  replaced, which includes every Space restart.
 - Uploads are **shared by every visitor**: anyone can see and query them. Do not upload private
   data to a public demo.
 - The upload dialog still says 50 MB; in demo mode the server refuses a larger file than 5 MB with
   a message that names the limit.
 - There is no authentication and no rate limit.
+- The app itself does not warn visitors that uploads are shared; only the Space README does.
 
 ## Other settings
 
@@ -75,7 +77,7 @@ The assembled Space tree sets `STATLENS_DEMO=1`. A Space variable with one of th
 |---|---|---|
 | `PORT` | 7860 | port the server listens on |
 | `STATIC_DIR` | `/srv/statlens/static` | built UI to serve; unset (development) serves none |
-| `STATLENS_DATA_DIR` | `/tmp/statlens` | NovaCart link and uploads |
+| `STATLENS_DATA_DIR` | `/tmp/statlens` | NovaCart copy and uploads |
 
 ## What CI checks
 

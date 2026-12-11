@@ -75,6 +75,15 @@ def wait_for_health(started: float) -> float:
     raise AssertionError("the container did not answer /api/health within 90 s")
 
 
+# Runs inside the container: DuckDB spills next to the (resolved) database file.
+SPILL_FOLDER = """
+import os, pathlib
+database = pathlib.Path(os.environ['STATLENS_DATA_DIR'], 'novacart.duckdb').resolve()
+folder = database.with_name(database.name + '.probe')
+folder.mkdir()
+folder.rmdir()
+"""
+
 # Runs inside the container: the SQL workers' uid and kernel limit.
 WORKERS = """
 import json, pathlib
@@ -120,7 +129,9 @@ def run_checks(image: str, started: float) -> dict[str, float]:
     writable = subprocess.run(
         ["docker", "exec", NAME, "test", "-w", "/srv/statlens/seed/novacart.duckdb"]
     ).returncode
-    check(writable != 0, "the NovaCart database is not writable")
+    check(writable != 0, "the NovaCart database in the image is not writable")
+    docker("exec", NAME, "python", "-c", SPILL_FOLDER)
+    print("ok  DuckDB can create its spill folder next to NovaCart")
 
     check(sql("SELECT COUNT(*) FROM fact_orders")["rows"][0][0] > 0, "a SQL worker answers")
     workers = json.loads(docker("exec", NAME, "python", "-c", WORKERS))
@@ -129,7 +140,8 @@ def run_checks(image: str, started: float) -> dict[str, float]:
         all(w == {"data_limit": str(1024**3), "uid": "1000"} for w in workers),
         f"workers run as uid 1000 under a 1 GB RLIMIT_DATA ({workers})",
     )
-    error = sql("SELECT length(repeat('a', 2000000000))", status=422)["error"]
+    spill = sql("SELECT COUNT(*) FROM (SELECT DISTINCT range FROM range(200000000))", status=422)
+    error = spill["error"]
     check(error["code"] == "sql_resource_limit", "a query over the cap is refused cleanly")
     check(sql("SELECT 7")["rows"] == [[7]], "and the workbench still answers")
 

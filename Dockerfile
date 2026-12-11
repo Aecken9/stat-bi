@@ -34,11 +34,13 @@ RUN python -m compileall -q app \
     && STATLENS_DATA_DIR=/srv/statlens/seed python -m app.db.seed_novacart \
     && chmod 0444 /srv/statlens/seed/novacart.duckdb
 COPY --from=ui /build/frontend/dist /srv/statlens/static
-# Uploads and DuckDB spill files go under /tmp; the two thread caps match a 2 vCPU machine.
+# Everything the app writes goes under /tmp; the two thread caps match a 2 vCPU machine.
 ENV STATIC_DIR=/srv/statlens/static \
     STATLENS_DATA_DIR=/tmp/statlens \
     OMP_NUM_THREADS=2 \
     OPENBLAS_NUM_THREADS=2
 USER 1000
 EXPOSE 7860
-CMD ["sh", "-c", "mkdir -p \"$STATLENS_DATA_DIR\" && ln -sfn /srv/statlens/seed/novacart.duckdb \"$STATLENS_DATA_DIR/novacart.duckdb\" && exec uvicorn app.main:app --host 0.0.0.0 --port \"${PORT:-7860}\""]
+# NovaCart is copied (not linked) next to a writable folder: DuckDB resolves a link and would put
+# its spill files beside the root-owned original, where it cannot create them.
+CMD ["sh", "-c", "mkdir -p \"$STATLENS_DATA_DIR\" && cp --remove-destination /srv/statlens/seed/novacart.duckdb \"$STATLENS_DATA_DIR/novacart.duckdb\" && exec uvicorn app.main:app --host 0.0.0.0 --port \"${PORT:-7860}\""]
