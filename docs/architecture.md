@@ -129,7 +129,7 @@ process that answers `/api/*`, and NovaCart is seeded while the image is built.
 ```mermaid
 flowchart LR
   Browser -->|"HTTPS, one origin"| C
-  subgraph C["One Docker image (Hugging Face Docker Space, port 7860, non-root)"]
+  subgraph C["One Docker image (non-root, port from PORT, default 7860)"]
     direction TB
     U["uvicorn + FastAPI"] -->|"/"| SPA["built React app<br/>(frontend/dist)"]
     U -->|"/api/*"| App["routers + services"]
@@ -140,7 +140,7 @@ flowchart LR
 ```
 
 Demo mode (`STATLENS_DEMO=1`) lowers the limits: 5 MB uploads, at most 20 kept, 2 SQL workers with a 1 GB cap each.
-Uploads are shared by every visitor and vanish on restart; there is no authentication. Build, run and Space setup are in
+Uploads are shared by every visitor and vanish on restart; there is no authentication. Build, run and hosting setup are in
 [`deploy.md`](deploy.md).
 
 ## 8. Determinism
