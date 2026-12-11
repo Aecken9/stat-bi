@@ -13,6 +13,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.db.database import READ_ONLY_CONFIG, db_session, read_only_config, write_config
 from app.main import app, serve_frontend
 from app.routers import datasets_limits, health, registry
 from app.services import sql_workbench as wb
@@ -27,6 +28,7 @@ LIMIT_VARS = (
     "STATLENS_SQL_WORKER_MEMORY_MB",
     "STATLENS_SQL_WORKERS_WARM",
     "STATLENS_SQL_TIMEOUT_S",
+    "STATLENS_PROFILE",
 )
 MB = 1024 * 1024
 
@@ -154,6 +156,65 @@ def test_sql_timeout_variable(monkeypatch: pytest.MonkeyPatch) -> None:
     for unusable in ("0", "-1", "inf", "soon"):
         monkeypatch.setenv("STATLENS_SQL_TIMEOUT_S", unusable)
         assert wb.query_timeout_s() == wb.QUERY_TIMEOUT_S
+
+
+# --- The small profile (a 512 MB host) -------------------------------------------------------
+
+
+def setting(conn, name: str) -> object:
+    return conn.execute("SELECT current_setting(?)", [name]).fetchone()[0]
+
+
+def test_duckdb_settings_are_unchanged_without_the_small_profile() -> None:
+    assert read_only_config() == READ_ONLY_CONFIG
+    assert (read_only_config()["memory_limit"], read_only_config()["threads"]) == ("1GB", 2)
+    assert write_config() == {}
+
+
+def test_small_profile_limits_every_connection(csv_api, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STATLENS_PROFILE", "small")
+    dataset = csv_api.upload(csv_body(7))["dataset_id"]
+    for read_only in (True, False):
+        with db_session(dataset, read_only=read_only) as conn:
+            assert setting(conn, "threads") == 1
+            assert setting(conn, "memory_limit") == "244.1 MiB"  # 256MB
+
+
+def test_small_profile_caps_uploads_at_2_mb_and_5_datasets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("STATLENS_DEMO", "1")
+    monkeypatch.setenv("STATLENS_PROFILE", "small")
+    assert registry.max_upload_bytes() == 2 * MB
+    assert datasets_limits.max_uploads() == 5
+    monkeypatch.setenv("STATLENS_MAX_UPLOAD_MB", "3")
+    assert registry.max_upload_bytes() == 3 * MB
+
+
+def test_small_profile_has_one_worker_and_no_spare(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STATLENS_DEMO", "1")
+    monkeypatch.setenv("STATLENS_PROFILE", "small")
+    pool = configured(monkeypatch)
+    assert (pool.size, pool.memory_cap_bytes, pool.warm_target) == (1, 200 * MB, 0)
+    assert pool.inline_ready_timeout_s == 45.0
+
+    monkeypatch.setattr(sql_worker, "_POOL", None)
+    pool = wb.get_pool()
+    assert (pool._config["memory_limit"], pool._config["threads"]) == ("128MB", 1)
+    assert pool._config["enable_external_access"] is False
+
+
+def test_health_headers_tell_the_ui_about_the_demo(
+    api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plain = api_client.get("/api/health")
+    assert not [name for name in plain.headers if name.startswith("x-statlens")]
+    monkeypatch.setenv("STATLENS_DEMO", "1")
+    monkeypatch.setenv("STATLENS_PROFILE", "small")
+    demo = api_client.get("/api/health")
+    assert demo.headers["x-statlens-demo"] == "1"
+    assert demo.headers["x-statlens-max-upload-bytes"] == str(2 * MB)
+    assert demo.json() == plain.json()
 
 
 # --- The built UI -----------------------------------------------------------------------------

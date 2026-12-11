@@ -8,16 +8,17 @@ import {
   type DragEvent,
 } from 'react';
 import { ApiError, postForm } from '../api/client';
+import { formatUploadLimit, type ServerInfo } from '../api/serverInfo';
 import type { components } from '../api/types';
+import { DemoUploadNotice } from './DemoUploadNotice';
 
 type DatasetUploadResponse = components['schemas']['DatasetUploadResponse'];
-
-export const MAX_CSV_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB
 
 export interface CsvUploadModalProps {
   open: boolean;
   onClose: () => void;
   onSuccess: (response: DatasetUploadResponse, fileName: string) => void;
+  server: ServerInfo;
 }
 
 interface UploadErrorState {
@@ -31,7 +32,7 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function validateCsvFile(file: File): UploadErrorState | null {
+function validateCsvFile(file: File, maxBytes: number): UploadErrorState | null {
   const lower = file.name.trim().toLowerCase();
   if (!lower.endsWith('.csv')) {
     return {
@@ -45,10 +46,10 @@ function validateCsvFile(file: File): UploadErrorState | null {
       message: `File "${file.name}" is empty (0 bytes). Provide a UTF-8 CSV with a header row.`,
     };
   }
-  if (file.size > MAX_CSV_SIZE_BYTES) {
+  if (file.size > maxBytes) {
     return {
       code: 'upload_invalid',
-      message: `File "${file.name}" (${formatFileSize(file.size)}) exceeds the 50 MB limit.`,
+      message: `File "${file.name}" (${formatFileSize(file.size)}) exceeds the ${formatUploadLimit(maxBytes)} limit.`,
     };
   }
   return null;
@@ -59,11 +60,12 @@ function isAbortError(err: unknown): boolean {
 }
 
 /** The API sends `upload_invalid` with a message; a proxy or a dead server does not. */
-function toUploadError(err: unknown): UploadErrorState {
+function toUploadError(err: unknown, maxBytes: number): UploadErrorState {
   if (err instanceof ApiError) {
     if (err.code === 'upload_invalid') return { code: err.code, message: err.message };
     if (err.status === 413) {
-      return { code: 'upload_invalid', message: 'The server rejected the file as too large (50 MB limit).' };
+      const message = `The server rejected the file as too large (${formatUploadLimit(maxBytes)} limit).`;
+      return { code: 'upload_invalid', message };
     }
     return {
       code: err.code,
@@ -83,7 +85,7 @@ function toUploadError(err: unknown): UploadErrorState {
 }
 
 /** Native modal dialog; the form inside mounts per opening, so no state carries over. */
-export function CsvUploadModal({ open, onClose, onSuccess }: CsvUploadModalProps) {
+export function CsvUploadModal({ open, onClose, onSuccess, server }: CsvUploadModalProps) {
   const titleId = useId();
   const descId = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -132,6 +134,7 @@ export function CsvUploadModal({ open, onClose, onSuccess }: CsvUploadModalProps
           onClose={onClose}
           onSuccess={onSuccess}
           onBusyChange={setBusy}
+          server={server}
         />
       )}
     </dialog>
@@ -144,12 +147,14 @@ function UploadForm({
   onClose,
   onSuccess,
   onBusyChange,
+  server,
 }: {
   titleId: string;
   descId: string;
   onClose: () => void;
   onSuccess: CsvUploadModalProps['onSuccess'];
   onBusyChange: (busy: boolean) => void;
+  server: ServerInfo;
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -169,7 +174,7 @@ function UploadForm({
 
   const startUpload = async (file: File) => {
     if (uploading) return;
-    const invalid = validateCsvFile(file);
+    const invalid = validateCsvFile(file, server.maxUploadBytes);
     setError(invalid);
     if (invalid) return;
 
@@ -189,7 +194,7 @@ function UploadForm({
     } catch (err: unknown) {
       if (isAbortError(err) || controller.signal.aborted) return;
       setUploadingFile(null);
-      setError(toUploadError(err));
+      setError(toUploadError(err, server.maxUploadBytes));
     }
   };
 
@@ -240,7 +245,7 @@ function UploadForm({
             Upload CSV Dataset
           </h2>
           <p id={descId} className="mt-0.5 text-xs text-ink-muted">
-            UTF-8 CSV with a header row (≤ 50 MB). Columns are auto-profiled for
+            UTF-8 CSV with a header row (≤ {formatUploadLimit(server.maxUploadBytes)}). Columns are auto-profiled for
             Statistical Lens checks and Stat Lab analysis.
           </p>
         </div>
@@ -256,6 +261,7 @@ function UploadForm({
 
       {/* Body */}
       <div className="space-y-4 p-6">
+        {server.demo && <DemoUploadNotice />}
         <button
           type="button"
           data-testid="csv-drop-zone"
@@ -303,7 +309,7 @@ function UploadForm({
             </span>
           </span>
           <span className="mt-2 block font-mono text-[13px] text-ink-muted">
-            .csv only · UTF-8 header row · max 50 MB
+            .csv only · UTF-8 header row · max {formatUploadLimit(server.maxUploadBytes)}
           </span>
         </button>
 

@@ -1,0 +1,25 @@
+# Render Blueprint for the public demo on the free plan: 512 MB RAM, about 0.1 CPU, spins down
+# after 15 minutes without traffic (docs/deploy.md). In the Render dashboard: New > Blueprint.
+# deploy/small_host_test.py runs the image in CI with exactly these environment variables.
+services:
+  - type: web
+    name: statlens-bi
+    runtime: docker
+    plan: free
+    branch: master
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    # Deploy every push to master once its GitHub checks pass.
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: STATLENS_DEMO # shared public demo: capped uploads and SQL
+        value: "1"
+      - key: STATLENS_PROFILE # fit in 512 MB
+        value: small
+      - key: OMP_NUM_THREADS
+        value: "1"
+      - key: OPENBLAS_NUM_THREADS
+        value: "1"
+      - key: MALLOC_ARENA_MAX # fewer glibc memory pools across the request threads
+        value: "2"

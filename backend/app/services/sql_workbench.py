@@ -32,7 +32,7 @@ from typing import Any, Literal
 
 import duckdb
 
-from app.db.database import READ_ONLY_CONFIG
+from app.db.database import read_only_config
 from app.services import sql_worker
 from app.services.profiler import is_date_type, is_id_name, is_numeric_type
 from app.services.sql_guard import SqlGuardError, error_position
@@ -58,6 +58,7 @@ MAX_EXPORT_SECONDS = 600.0
 EXPORT_IDLE_SECONDS = 60.0
 # Grace for a worker to acknowledge "close" before it is killed instead.
 CLOSE_GRACE_S = 2.0
+SMALL_WORKER_DUCKDB_MEMORY = "128MB"  # DuckDB's limit inside a small profile's 200 MB worker
 
 ColumnRole = Literal["numeric", "date", "categorical", "boolean", "id"]
 # A path inside quotes may hold spaces: redact up to the closing quote. Unquoted, a path runs to
@@ -190,7 +191,11 @@ def _error_from(kind: str, text: str, original_sql: str) -> SqlGuardError:
 
 def get_pool() -> sql_worker.WorkerPool:
     """The process-wide worker pool (created on first use)."""
-    return sql_worker.configured_pool(READ_ONLY_CONFIG)
+    config = read_only_config()
+    if sql_worker.small_profile():
+        # Below the worker's own cap, so DuckDB refuses cleanly before the kernel has to.
+        config["memory_limit"] = SMALL_WORKER_DUCKDB_MEMORY
+    return sql_worker.configured_pool(config)
 
 
 def warm_pool() -> None:

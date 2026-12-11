@@ -29,7 +29,7 @@ def request(path: str, body: dict | None = None) -> tuple[int, dict, bytes]:
     headers = {"Content-Type": "application/json"} if data else {}
     try:
         with urllib.request.urlopen(
-            urllib.request.Request(BASE + path, data=data, headers=headers), timeout=60
+            urllib.request.Request(BASE + path, data=data, headers=headers), timeout=180
         ) as response:
             return response.status, dict(response.headers), response.read()
     except urllib.error.HTTPError as error:
@@ -72,15 +72,15 @@ def upload(path: Path) -> tuple[int, dict]:
     return int(status), json.loads(body)
 
 
-def wait_for_health(started: float) -> float:
-    while time.monotonic() - started < 90:
+def wait_for_health(started: float, limit: float = 90) -> float:
+    while time.monotonic() - started < limit:
         try:
             if request("/api/health")[0] == 200:
                 return time.monotonic() - started
         except OSError:
             pass
         time.sleep(0.1)
-    raise AssertionError("the container did not answer /api/health within 90 s")
+    raise AssertionError(f"the container did not answer /api/health within {limit:g} s")
 
 
 # Runs inside the container: DuckDB spills next to the (resolved) database file.

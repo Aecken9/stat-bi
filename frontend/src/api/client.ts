@@ -14,6 +14,8 @@ export interface RequestOptions {
   params?: Record<string, string | number | boolean | undefined>;
   signal?: AbortSignal;
   headers?: Record<string, string>;
+  /** Called with the headers of a successful `get` response; never in mock mode. */
+  onHeaders?: (headers: Headers) => void;
 }
 
 const mockModules = import.meta.glob<{ default: unknown }>('../mocks/*.json');
@@ -139,6 +141,7 @@ export async function get<T>(path: string, options: RequestOptions = {}): Promis
     throw await parseErrorResponse(res);
   }
 
+  options.onHeaders?.(res.headers);
   return (await res.json()) as T;
 }
 

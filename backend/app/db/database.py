@@ -14,6 +14,8 @@ from pathlib import Path
 
 import duckdb
 
+from app.services.sql_worker import small_profile
+
 NOVACART_DATASET = "novacart"
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_DATA_DIR = BACKEND_DIR / "data"
@@ -115,6 +117,18 @@ READ_ONLY_CONFIG: dict[str, str | int | bool] = {
     "max_temp_directory_size": "128MB",
     "lock_configuration": True,
 }
+# On a very small host (`STATLENS_PROFILE=small`) every database gets less memory and one thread.
+SMALL_CONFIG: dict[str, str | int | bool] = {"memory_limit": "256MB", "threads": 1}
+
+
+def read_only_config() -> dict[str, str | int | bool]:
+    """`READ_ONLY_CONFIG`, with the small profile's limits when it is on."""
+    return {**READ_ONLY_CONFIG, **write_config()}
+
+
+def write_config() -> dict[str, str | int | bool]:
+    """Settings for a writable (or in-memory) database: DuckDB's own unless the profile is small."""
+    return dict(SMALL_CONFIG) if small_profile() else {}
 
 
 def get_conn(dataset: str = NOVACART_DATASET, read_only: bool = True) -> duckdb.DuckDBPyConnection:
@@ -140,10 +154,10 @@ def get_conn(dataset: str = NOVACART_DATASET, read_only: bool = True) -> duckdb.
         return duckdb.connect(
             str(db_path),
             read_only=True,
-            config=READ_ONLY_CONFIG,
+            config=read_only_config(),
         )
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    return duckdb.connect(str(db_path), read_only=False)
+    return duckdb.connect(str(db_path), read_only=False, config=write_config())
 
 
 @contextmanager
@@ -228,7 +242,7 @@ def load_csv(
             raise InvalidUploadError("Temporary staging path contains unsupported glob characters")
         shutil.copyfile(csv_path, tmp_csv_path)
 
-        conn = duckdb.connect(str(tmp_db_path), read_only=False)
+        conn = duckdb.connect(str(tmp_db_path), read_only=False, config=write_config())
         try:
             conn.execute(
                 f'CREATE TABLE "{safe_table}" AS '

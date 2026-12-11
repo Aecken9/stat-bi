@@ -35,6 +35,8 @@ from typing import Any, Literal
 
 import duckdb
 
+from app.db.database import write_config
+
 SqlGuardCode = Literal["sql_forbidden", "sql_syntax_error"]
 
 ALLOWED_SELECT_LEADERS: frozenset[str] = frozenset({"select", "with", "describe", "desc", "show"})
@@ -985,7 +987,7 @@ def _validate(
     else:
         normalized_allowed = frozenset(name.lower() for name in allowed_tables)
 
-    con = duckdb.connect(":memory:", config=_PARSER_CONFIG)
+    con = duckdb.connect(":memory:", config={**_PARSER_CONFIG, **write_config()})
     try:
         statements = _extract_statements(con, stripped)
         if len(statements) == 0:

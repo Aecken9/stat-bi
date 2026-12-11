@@ -43,4 +43,4 @@ USER 1000
 EXPOSE 7860
 # NovaCart is copied (not linked) next to a writable folder: DuckDB resolves a link and would put
 # its spill files beside the root-owned original, where it cannot create them.
-CMD ["sh", "-c", "mkdir -p \"$STATLENS_DATA_DIR\" && cp --remove-destination /srv/statlens/seed/novacart.duckdb \"$STATLENS_DATA_DIR/novacart.duckdb\" && exec uvicorn app.main:app --host 0.0.0.0 --port \"${PORT:-7860}\""]
+CMD ["sh", "-c", "mkdir -p \"$STATLENS_DATA_DIR\" && cp --remove-destination /srv/statlens/seed/novacart.duckdb \"$STATLENS_DATA_DIR/novacart.duckdb\" && exec uvicorn app.main:app --host 0.0.0.0 --port \"${PORT:-7860}\" --workers 1"]
