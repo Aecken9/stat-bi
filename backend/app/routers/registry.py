@@ -7,6 +7,7 @@ A database without a readable sidecar is not a dataset.
 import csv
 import hashlib
 import json
+import logging
 import os
 import re
 import tempfile
@@ -24,9 +25,12 @@ from app.db.database import (
     list_datasets,
     load_csv,
 )
+from app.routers import datasets_limits
 from app.services import upload_queries
 from app.services.profiler import TableProfile, looks_headerless, profile_columns
+from app.services.sql_worker import demo_mode
 
+LOG = logging.getLogger("statlens.uploads")
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_COLUMNS = 500  # every column costs a query and a card
 MAX_NAME = 200
@@ -43,8 +47,16 @@ class UploadRejected(Exception):
         self.status = status
 
 
+def max_upload_bytes() -> int:
+    """`MAX_UPLOAD_BYTES`, unless the environment (or demo mode) sets another cap."""
+    return datasets_limits.max_upload_bytes(MAX_UPLOAD_BYTES)
+
+
 def too_large() -> UploadRejected:
-    return UploadRejected(f"The file is larger than {MAX_UPLOAD_BYTES / 1024 / 1024:g} MB.", 413)
+    message = f"The file is larger than {max_upload_bytes() / 1024 / 1024:g} MB."
+    if demo_mode():
+        message += " That is the public demo's limit; run StatLens locally for larger files."
+    return UploadRejected(message, 413)
 
 
 @dataclass(frozen=True)
@@ -75,8 +87,14 @@ def find(dataset: str) -> Upload | None:
 
 def list_uploads() -> list[Upload]:
     """Every stored upload, oldest first."""
-    found = [(upload, _sidecar(upload.id)) for i in list_datasets() if (upload := find(i))]
-    return [upload for upload, path in sorted(found, key=lambda f: (f[1].stat().st_mtime, f[0].id))]
+    found = []
+    for dataset in list_datasets():
+        if upload := find(dataset):
+            try:
+                found.append((_sidecar(dataset).stat().st_mtime, dataset, upload))
+            except FileNotFoundError:  # evicted since `find`
+                continue
+    return [upload for _, _, upload in sorted(found, key=lambda f: f[:2])]
 
 
 def file_name(raw: str | None) -> str:
@@ -96,10 +114,10 @@ def table_name(name: str) -> str:
 
 def _spool(source: BinaryIO, target: BinaryIO) -> str:
     """Copy the upload to `target`, enforcing the size cap; returns the content's SHA-256."""
-    digest, size = hashlib.sha256(), 0
+    digest, size, limit = hashlib.sha256(), 0, max_upload_bytes()
     while chunk := source.read(CHUNK):
         size += len(chunk)
-        if size > MAX_UPLOAD_BYTES:
+        if size > limit:
             raise too_large()
         digest.update(chunk)
         target.write(chunk)
@@ -163,6 +181,19 @@ def _remove(dataset: str) -> None:
         path.unlink(missing_ok=True)
 
 
+def _evict(keep: str) -> None:
+    """Drop the oldest uploads beyond the configured number (none by default), never `keep`."""
+    limit = datasets_limits.max_uploads()
+    if limit is None:
+        return
+    others = [upload.id for upload in list_uploads() if upload.id != keep]
+    for dataset in others[: max(len(others) + 1 - limit, 0)]:
+        try:
+            _remove(dataset)
+        except OSError:  # a file still open (Windows): the sidecar is gone, so it is unlisted
+            LOG.warning("could not remove all files of evicted upload %s", dataset)
+
+
 def create(source: BinaryIO, raw_name: str | None) -> Upload:
     """Store, load and profile an uploaded CSV. A rejected file leaves nothing behind."""
     name = file_name(raw_name)
@@ -192,6 +223,7 @@ def create(source: BinaryIO, raw_name: str | None) -> Upload:
             except BaseException:
                 _remove(dataset)
                 raise
+            _evict(keep=upload.id)
         return upload
     finally:
         temp_path.unlink(missing_ok=True)

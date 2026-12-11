@@ -93,6 +93,22 @@ jobs:
             frontend/test-results
           retention-days: 14
 
+  # The one-container demo (docs/deploy.md): build it as a user would and as Hugging Face will,
+  # then run it and check the API, the UI, the SQL sandbox and the demo limits.
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build from the repository
+        run: docker build -t statlens-bi:ci .
+      - name: Build from the assembled Space tree
+        run: |
+          bash deploy/assemble_space.sh "$RUNNER_TEMP/space"
+          docker build -t statlens-bi:space "$RUNNER_TEMP/space"
+      - name: Smoke test
+        run: python3 deploy/smoke_test.py statlens-bi:space
+
   lane-ownership:
     if: ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'lane/') }}
     runs-on: ubuntu-latest
