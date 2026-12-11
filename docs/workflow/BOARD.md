@@ -1473,24 +1473,26 @@ threshold defaults, any generator change).
 
 ### L-STATS-FIX3 — 2026-12-10 — Claude Code / Sonnet 5.5
 - Delivered (all six brief items):
-  - `services/timeseries.py`: a step riding on a trend is found by a nested test (line + step vs line, sup-F over the date, 3.5 log n after AR(1) deflation, and 2 log n better than a quadratic). It runs only when the old step-vs-line margin rejects, so a shift that rule accepted is dated and sized as before. Rescued shifts are dated by the fit and sized net of the slope. Two new harness rows.
+  - `services/timeseries.py`: a step riding on a trend is found by a nested test (line + step vs line, sup-F over the date, 3.5 log n after AR(1) deflation, and 3 log n better than a quadratic). It runs only when the old step-vs-line margin rejects, so a shift that rule accepted is dated and sized as before. Rescued shifts are dated by the fit and sized net of the slope. Two new harness rows.
   - DiD: the df reduction is **not shipped**; `did-null-ar1-*` rows say "Improved, target not met" (harness note, results, Methods page) and API.md pin 3 says the widening is partial.
-  - `services/hypothesis.py`: caution (assumption + action) for very unequal, skewed groups; four harness rows as strict xfails. Johnson and Hall corrections were tried and rejected (balanced groups 4-4.5% -> 7-9%).
+  - `services/hypothesis.py`: caution (assumption + action) for very unequal, skewed groups whose smaller group is under 200; four harness rows as strict xfails. Johnson and Hall corrections were tried and rejected (balanced groups 4-4.5% -> 7-9%).
   - CCR #26 labels (StatLab, API.md §6, harness, `docs/validation/README.md`).
   - CCR #27: the AOV tile uses `inference.welch_mean_difference`.
   - Overflow RuntimeWarning silenced; `--full` refuses to run or write unless `backend/app`, `pyproject.toml` and `uv.lock` are committed.
-- Verified: `pytest -q` 1529 passed, 4 xfailed, 0 skipped; `ruff check` / `format --check` clean; `npm run lint`, `build`, `VITE_USE_MOCKS=1 build` ok; e2e 72 passed on 8025/5195; `tests/test_traps.py` green (T1-T6 unchanged); `--full` at b4c581d (the last commit touching code); stats-verifier and cross-reviewer run, findings fixed.
+- Verified: `pytest -q` 1529 passed, 4 xfailed, 0 skipped; `ruff check` / `format --check` clean; `npm run lint`, `build`, `VITE_USE_MOCKS=1 build` ok; e2e 72 passed on 8025/5195; `tests/test_traps.py` green (T1-T6 unchanged); `--full` at 3b015e7 (the last commit touching code); stats-verifier and cross-reviewer run, findings fixed.
 - Measured (harness, master -> this branch):
-  - 1.5 SD step on 2 SD drift detected: 62.8% -> 88.0% (floor 70%); 3 SD on 4 SD: 78.2% -> 100% (floor 87%). The "before" figures are master's code run on the new rows' seeds.
-  - No-break drift false alarms: 4.2% -> 4.6% (<= 6%). Flat-series detection 97.6% / 100%: unchanged.
+  - 1.5 SD step on 2 SD drift detected: 62.8% -> 86.4% (floor 70%); 3 SD on 4 SD: 78.2% -> 100% (floor 87%). The "before" figures are master's code run on the new rows' seeds.
+  - No-break drift false alarms: 4.2% -> 4.4% (<= 6%). Flat-series detection 97.6% / 100%: unchanged.
   - DiD AR(1) weeks: 6.45% -> 6.45% (borderline, labelled).
   - Unequal groups (new rows): lognormal 40/400 8.6% false positives, Pareto 50/1000 11.2% (**fail**, method unchanged).
   - 99 -> 105 checks; guarantees 89/89 -> 91/95; 7 borderline both times.
 - Card numbers that changed: AOV tile (Nov vs Oct retail), 95% CI [-14.76, +8.52] -> [-14.48, +8.55], p 0.617 -> 0.613, TOST p 0.373 -> 0.364; estimate -2.97 and "inconclusive" unchanged. Method text on that tile and its mock. Stat Lab mean-test labels. No other card number moved.
 - Costs and limits:
-  - Bends can read as steps: curved drifts of 2 / 4 SD (180 days, no break) alarm on about 12% / 5% (was 10% / 0.6%); a 4 SD bend in weekly series 10-17% (was 5-12%).
+  - Bends can read as steps: curved drifts of 2 / 4 SD (180 days, no break) alarm on about 12% / 2% (master 11% / 1%); a 4 SD bend in weekly series 4-11% (master 4-10%).
+  - AR(1) 0.5 noise on a 2 SD linear drift (180 days, no break) alarms on about 24-27% of series, on master too.
   - Short straight drifts still alarm above 6% (about 8-14% at 52 weeks, as before). Steps against the drift are still mostly missed.
-  - A step the old rule accepts on a drifting series is still sized as a difference of means, so it includes the drift. Extra changepoints on 1.5-on-2 series rose from about 4% to 8%.
+  - A step the old rule accepts on a drifting series is still sized as a difference of means, so it includes the drift. Extra changepoints on 1.5-on-2 series rose from about 4% to 9%.
   - DiD under 12 weeks has no autocorrelation correction: about 7% at 4 + 4 when AR(1) shocks are part of the noise, about 18% if the whole gap series is AR(1) 0.5 (the review quoted 15.9%; two independent derivations give 17-18%).
 - Deviations / new deps: no new dependencies. `ui-qa` not run (the dispatch limited subagents); 1440 and 1024 px screenshots taken by script, `docs/img/w7-lfix3-*.png`. AOV uses plain Welch, not cluster-robust: the order queries carry no customer id (outside this lane) and the design effect is 1.0-1.1.
 - Open: CCR #28 (stale "bootstrap" strings; changepoint `magnitude` wording).
+- Opus review of PR #42 (orchestrator): quadratic guard 2 -> 3 log n, caution gated on the smaller group, AR(1)-trend limit disclosed.
