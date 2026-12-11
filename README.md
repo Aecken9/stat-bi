@@ -5,7 +5,7 @@
 **A BI dashboard that audits itself.** Flip one switch and the same charts show which changes are real, which are noise,
 and which say the opposite of the truth. DuckDB + FastAPI + React/Plotly.
 
-**Live demo:** <!-- DEMO_URL -->
+**Live demo:** [statlens-bi.onrender.com](https://statlens-bi.onrender.com/) (Render free tier: it sleeps when idle, so the first visit takes about a minute to wake and the dashboard can take a minute more to fill; after that it's quick).
 
 ![The same dashboard in Traditional BI and with the Statistical Lens](docs/img/w7-hero.gif)
 

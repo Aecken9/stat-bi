@@ -166,6 +166,11 @@ Every Stat Lab result includes a **Dual-Audience Interpretation Card**:
    (`npm run build`), and a live run verifying every chart, blindspot alert, Stat Lab calculation, and
    CSV upload flow.
 
+> **Phase 5 status (v1.0, 2026-12-10):** done. Backend `pytest` (1,556+ passed, 4 disclosed strict xfails), frontend
+> lint/build, 72 Playwright e2e tests and the CI `docker` 512 MB smoke test are green on master. The simulation harness
+> (`docs/validation/`) passes 84 of 95 guarantees with 7 borderline and 4 disclosed failures. The live demo runs at
+> https://statlens-bi.onrender.com/ (Render free tier, `render.yaml`, demo mode).
+
 > The multi-agent build re-cuts these phases into parallel **waves** (see `docs/workflow/WORKFLOW.md`).
 > The phases above still describe *what* gets built; the waves describe *who builds it when*.
 
