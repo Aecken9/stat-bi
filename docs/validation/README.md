@@ -21,15 +21,16 @@ uv run python -m app.validation.run --full --jobs 8                     # worker
 
 On Windows run it as `uv run python -m ...` (never an `.exe` shim). A full run takes roughly 10-15 minutes on 4
 workers. Commit the code first, then run `--full`, then commit the two JSON files: the `git_sha` recorded in
-the file is the code that produced it.
+the file is the code that produced it. `--full` refuses to run (or to write) while anything under `backend/app`,
+`backend/pyproject.toml` or `backend/uv.lock` is uncommitted.
 
 ## What is checked
 
 | Module | Checks (each runs the production function) |
 |---|---|
-| Hypothesis studio | `run_hypothesis_test`: two-proportion (Newcombe), clustered proportion and mean, Welch with BCa on normal, lognormal and Pareto data, median difference, Mann-Whitney / Brunner-Munzel, three-state verdict with a threshold; false-positive rate, coverage, power curves |
+| Hypothesis studio | `run_hypothesis_test`: two-proportion (Newcombe), clustered proportion and mean, Welch t (cluster-robust t when clustered) on normal, lognormal and Pareto data, with similar and very unequal group sizes, the single-group BCa mean interval, median difference, Mann-Whitney / Brunner-Munzel, three-state verdict with a threshold; false-positive rate, coverage, power curves |
 | Simpson detector | `blindspots.simpson` on a six-channel funnel: planted paradox vs three non-paradoxes |
-| Changepoint detector | `stl_decompose` + `cusum_changepoints` as `blindspots.latency_shifts` runs them (STL + block-bootstrap CUSUM, seeded per replicate) and `insights_explore.analytic_level_shift` on flat, trending and autocorrelated series, and on planted steps |
+| Changepoint detector | `stl_decompose` + `cusum_changepoints` as `blindspots.latency_shifts` runs them (STL + block-bootstrap CUSUM, seeded per replicate) and `insights_explore.analytic_level_shift` on flat, trending and autocorrelated series, and on planted steps (for STL + CUSUM, also steps riding on a drift) |
 | Explore scan (BH-FDR) | `segment_vs_rest_candidates` (the uploaded-CSV scan; the NovaCart scan builds its own candidates, so only the shared pass is covered for it) + `finalize_explore_response` (rate and numeric metrics), global-null family-wise rate, and `bh_fdr` on independent and equicorrelated tests |
 | Driver (regression) | `modeling.naive_vs_adjusted` under confounding, heteroskedastic noise and customer clustering |
 | Event Impact | `did.weekly_cells` + `did.estimate_did`: no effect, autocorrelated weeks, few weeks, planted effect, non-parallel trends, the pre-trend check |
@@ -115,5 +116,14 @@ Each entry of `checks`:
 - Bootstrap-based methods are run with 1,000 bootstrap draws in the full run and 300 in the fast run (the app
   uses 5,000), to keep a run affordable.
 - The Explore level-shift scan is run with 399 simulations (the app uses 999).
+- The trend scenarios are straight drifts. The STL + CUSUM detector can also read a bend as a step: on curved
+  (quadratic) drifts of 2 and 4 SD with no break it raised a false alarm on about 12% and 2% of 180-day series, and
+  on a 4 SD bend in weekly series on 4-11% (26 to 104 weeks); each is within about a point of the detector before
+  L-STATS-FIX3. Short straight drifts also alarm above 6% (about 9-14% at 52 weeks, as before). The thresholds were
+  calibrated on 180 days; none of these are harness rows.
+- STL + CUSUM on 180 daily points with AR(1) 0.5 noise and a 2 SD linear drift, no break, raises a false alarm on
+  about 24-27% of series. This predates L-STATS-FIX3 and is not a harness row.
+- The same detector misses steps that run against the drift. A shift size is net of the slope only when a step
+  alone could not beat a straight line; otherwise it is the difference of the two means and includes any drift.
 - The STL + CUSUM detector is run stage by stage, as `latency_shifts` runs it, so that each replicate can be
   seeded.

@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from scipy import stats
+from scipy.signal import lfilter
 
 from app.schemas import EventImpactResponse
 from app.services import SEED, InsufficientDataError, did
@@ -295,6 +296,19 @@ def test_autocorrelated_weeks_no_longer_over_reject():
     quiet = _gap_rejections(8, 8, 0.0, 4000)  # no correlation: slightly conservative
     assert quiet == 179
     assert 0.033 <= quiet / 4000 <= 0.05
+
+
+def test_short_windows_get_no_correction_for_autocorrelated_weeks():
+    """The disclosed limit: with the whole gap series AR(1) 0.5, 4 + 4 weeks reject 17.6% of true
+    nulls (400,000 vectorized replicates); the same series at independent weeks rejects 5%."""
+    rng = np.random.default_rng(SEED)
+    rejected = {}
+    for phi in (0.5, 0.0):
+        gaps = lfilter([1.0], [1.0, -phi], rng.normal(0, 1, (2000, 68)), axis=1)[:, 60:]
+        fits = [did.estimate_did(_gap_cells(row, 4)) for row in gaps]
+        assert {f.serial_rho for f in fits} == {0.0}
+        rejected[phi] = sum(f.p_value < 0.05 for f in fits)
+    assert rejected == {0.5: 339, 0.0: 84}  # 17.0% and 4.2%
 
 
 def test_few_clusters_say_which_df_they_used_and_fail_enough_clusters():

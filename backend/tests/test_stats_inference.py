@@ -1186,6 +1186,7 @@ def test_cluster_ratio_difference_near_zero_mean_leaves_relative_change_undefine
     )
 
 
+@pytest.mark.filterwarnings("error::RuntimeWarning")  # the overflow is expected: no warning
 def test_cluster_ratio_difference_overflowing_values_report_insufficient_data():
     big = np.array([1e200, -1e200, 1e200, 3e200])
     with pytest.raises(InsufficientDataError, match="not finite"):

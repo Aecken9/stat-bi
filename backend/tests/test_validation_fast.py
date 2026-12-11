@@ -19,7 +19,16 @@ from app.validation.run import RESULTS_PATH, run_checks
 COMMITTED = json.loads(RESULTS_PATH.read_text(encoding="utf-8"))
 CHECK_IDS = [c["id"] for c in COMMITTED["checks"]]
 #: Guarantees known to miss their band in the committed full run. Edit by hand, on purpose.
-KNOWN_FAILING: dict[str, str] = {}
+_UNBALANCED = (
+    "Welch t on skewed values with very unequal groups (n = 40 vs 400 lognormal, 50 vs 1,000 "
+    "Pareto): about 9-12% false positives. Skewness corrections did not fix size (L-STATS-FIX3); "
+    "the Stat Lab warns on such comparisons."
+)
+KNOWN_FAILING: dict[str, str] = {
+    f"welch-{tail}-unbal-{metric}": _UNBALANCED
+    for tail in ("lognormal", "pareto")
+    for metric in ("fpr", "cov")
+}
 COPY = RESULTS_PATH.parents[2] / "frontend" / "src" / "methods" / "validation-results.json"
 DESCRIBED_BY = ("module", "method", "scenario", "metric", "role")
 
@@ -74,6 +83,14 @@ def test_check_is_within_its_band(fast_results, check_id):
         f"{row.module} / {row.method}: {row.scenario}: {row.metric} = {row.estimate:.3f} "
         f"+/- {row.mc_se:.3f} outside {row.target_lo:.3f}-{row.target_hi:.3f}"
     )
+
+
+def test_only_the_single_group_mean_is_still_labelled_bca(fast_results):
+    """CCR #26: every mean difference is a Welch or cluster-robust t; one interval is still BCa."""
+    labelled = {
+        cid for cid, r in fast_results.items() if "BCa" in f"{r.method} {r.scenario} {r.curve}"
+    }
+    assert labelled == {"bcamean-lognormal", "bcamean-pareto"}
 
 
 def test_results_do_not_depend_on_the_number_of_workers(fast_results):

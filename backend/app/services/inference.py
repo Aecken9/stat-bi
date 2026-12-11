@@ -525,13 +525,17 @@ def _ratio_rows(y: Any, n: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 
 def _clustered_variance(scores: np.ndarray, codes: np.ndarray) -> tuple[float, int]:
-    """G/(G-1) * sum_g (sum_{i in g} s_i)^2 and G, for per-row linearized scores s_i."""
+    """G/(G-1) * sum_g (sum_{i in g} s_i)^2 and G, for per-row linearized scores s_i.
+
+    Scores too large to square give inf without a warning; callers check for a finite result.
+    """
     _, inverse = np.unique(codes, return_inverse=True)
     totals = np.bincount(inverse, weights=scores)
     g = totals.size
     if g < 2:
         return math.nan, g
-    return float(g / (g - 1) * np.sum(totals**2)), g
+    with np.errstate(over="ignore"):
+        return float(g / (g - 1) * np.sum(totals**2)), g
 
 
 def cluster_ratio(
@@ -679,7 +683,14 @@ def welch_mean_difference(
     difference, because a bootstrap of a heavy-tailed mean is too narrow in exactly the samples
     whose mean is far from the truth. The studentized bootstrap-t did no better on the Pareto
     tail (8.0% false positives). Welch's t divides by the standard error of the same sample, which
-    is what corrects for the skew, and held 3.7-5.0% / 95-96% in the same scenarios.
+    is what corrects for the skew, and held 3.7-5.0% / 95-96% in the same scenarios, all with
+    similar group sizes.
+
+    With very unequal groups of skewed values it does not: 9.4% false positives on lognormal
+    40 vs 400 and 11.8% on a Pareto tail at 50 vs 1,000, because the small group's skew no longer
+    cancels against the large group's. The Johnson (1978) and Hall (1992) skewness corrections
+    were tried and rejected: they lowered those only to 8-10% and raised balanced groups from
+    4-4.5% to 7-9%.
 
     Satterthwaite df = (u + v)^2 / (u^2 / (n_a - 1) + v^2 / (n_b - 1)), u and v the two variances of
     the means (Welch 1947). Raises InsufficientDataError if both groups are constant.
