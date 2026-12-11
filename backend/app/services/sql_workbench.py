@@ -20,6 +20,8 @@ No FastAPI imports.
 
 from __future__ import annotations
 
+import math
+import os
 import re
 import threading
 import time
@@ -202,6 +204,16 @@ def shutdown_pool() -> None:
     sql_worker.shutdown_pool()
 
 
+def query_timeout_s() -> float:
+    """The time budget per request: `STATLENS_SQL_TIMEOUT_S` if it is a positive number, else
+    `QUERY_TIMEOUT_S`."""
+    try:
+        seconds = float(os.environ.get("STATLENS_SQL_TIMEOUT_S", ""))
+    except ValueError:
+        return QUERY_TIMEOUT_S
+    return seconds if math.isfinite(seconds) and seconds > 0 else QUERY_TIMEOUT_S
+
+
 class _Budget:
     """Worker time left for one request; each round trip draws from it."""
 
@@ -303,7 +315,7 @@ def run_query(
     timeout_s: float | None = None,
 ) -> QueryResult:
     """Run a validated query in a worker; at most `limit` rows come back (`limit + 1` fetched)."""
-    seconds = QUERY_TIMEOUT_S if timeout_s is None else timeout_s
+    seconds = query_timeout_s() if timeout_s is None else timeout_s
     original = sql if original_sql is None else original_sql
     started = time.perf_counter()
     lease = _lease(SLOT_WAIT_S)
@@ -396,7 +408,7 @@ class CsvExport:
     ) -> None:
         self._sql = sql if original_sql is None else original_sql
         self.max_rows = MAX_EXPORT_ROWS if max_rows is None else max_rows
-        seconds = QUERY_TIMEOUT_S if timeout_s is None else timeout_s
+        seconds = query_timeout_s() if timeout_s is None else timeout_s
         self._started = time.monotonic()
         self._lease = _lease(SLOT_WAIT_S)
         self._budget = _Budget(seconds)
